@@ -1,0 +1,51 @@
+defaults:
+  - policy: goal              # how each env step's action is chosen: conf/online/policy/
+  - scenario: square          # the stream's blocks of targets: conf/online/scenario/
+  - _self_
+
+hydra:
+  run:
+    dir: eval_outputs/online/${wandb.group}/${policy.name}-${scenario.name}_seed${seed}
+
+ckpt_base_path: null          # released model dir (contains hydra.yaml + checkpoints/)
+model_epoch: latest
+data_root: null               # e.g. <release>/data/pushobj_eval (val_<shape>/plan_targets.pkl)
+
+seed: 0                       # target draw, the policy's draws
+chunks_per_target: 20         # updates per target; a chunk is one model step (frameskip steps)
+checkpoint_steps: [0, 20, 100, 250, 500, 1000, 2000, 3000, 4000]
+
+goals:                        # the eval stage's goals (plan.py's draw), per shape; their
+  seed: 100                   # episodes stay out of the stream
+  n_goals: 50
+
+shape_groups:                 # held-out shapes, by whether the released model trained on them
+  trained: [T, L, Z, "+"]
+  new: [square]
+
+heldout:                      # loss terms on held-out segments of every shape in shape_groups
+  n_segments: 100             # per shape; their episodes stay out of the stream
+  seed: 0                     # segment draw
+  every: 100                  # steps
+  steps: [20]                 # extra steps
+
+video:                        # the stream's frames, x2, with the task's goal drawn in (orange)
+  every: 1000                 # env steps per segment: video/env_step<k>.mp4, wandb video/stream
+
+wandb:
+  project: curiosity
+  entity: null                # your wandb entity; null: your default
+  group: online               # one group per experiment
+
+# AdaJEPA's update, as planner.adapt in adajepa_plan_cem_pushobj.yaml. The stream never resets
+# the weights, and adapts once per chunk.
+adapt:
+  lr: 5e-4
+  steps: 1
+  optimizer: adam
+  replay_buffer: recent5         # 'recent<N>': the last N chunks, merged
+  finetune_encoder: true         # adapt the encoder head too
+  encoder_lr: 1e-5               # separate encoder LR (defaults to lr if null)
+  last_layer_only: true          # predictor's last transformer layer only
+  encoder_last_layer_only: true  # encoder's last submodule only
+  persistent_optimizer: false    # one Adam for the life; false builds a fresh one per chunk

@@ -25,6 +25,7 @@ class AdaJEPATrainer:
         last_layer_only: bool = True,
         encoder_lr: float = None,
         encoder_last_layer_only: bool = True,
+        persistent_optimizer: bool = False,  # one optimizer across finetune() calls until reset()
     ):
         self.wm = wm
         self.lr = lr
@@ -34,6 +35,8 @@ class AdaJEPATrainer:
         self.finetune_encoder = finetune_encoder
         self.last_layer_only = last_layer_only
         self.encoder_last_layer_only = encoder_last_layer_only
+        self.persistent_optimizer = persistent_optimizer
+        self._optimizer = None
         self.device = next(wm.parameters()).device
         self.criterion = nn.MSELoss()
         self._ada_predictor_params = self._select_predictor_params()
@@ -54,6 +57,14 @@ class AdaJEPATrainer:
         """Restore the pre-adaptation values of the adapted tensors."""
         for tensor, saved in self._snapshot:
             tensor.copy_(saved)
+        self._optimizer = None  # the next finetune() builds a fresh optimizer
+
+    @torch.no_grad()
+    def drift(self) -> float:
+        """L2 distance of the adapted parameters from their pre-adaptation values."""
+        params = {id(p) for p in self._ada_predictor_params + self._ada_encoder_params}
+        sq = sum(((t - s) ** 2).sum() for t, s in self._snapshot if id(t) in params)
+        return float(sq) ** 0.5
 
     def finetune(self, obs_seqs: list, act_seqs: list, merge: bool = True) -> list:
         """Run `steps` optimization steps on the given trajectory segments.
@@ -81,7 +92,9 @@ class AdaJEPATrainer:
             if base_model is not None:
                 base_model.eval()  # keep the frozen backbone in eval mode
 
-        optimizer = self._make_optimizer()
+        optimizer = self._optimizer if self._optimizer is not None else self._make_optimizer()
+        if self.persistent_optimizer:
+            self._optimizer = optimizer  # keep its state (Adam's moments, step) for the next call
         detach_src = not self.finetune_encoder
         detach_tgt = True if not self.finetune_encoder else bool(getattr(self.wm, "stop_grad", True))
         step_losses = []

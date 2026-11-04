@@ -1,0 +1,4 @@
+# the trained shapes and the new one, mixed
+name: allshapes
+blocks:                       # in order; each block's targets come from its shapes' pools
+  - {shapes: [T, L, Z, "+", square], n_targets: 200}

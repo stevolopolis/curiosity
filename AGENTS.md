@@ -19,8 +19,24 @@ and merged like any other change.
 
 - `plan.py`: planning evals (Hydra; `conf/adajepa_plan_{cem,gd}_{pushobj,maze,diversemaze}.yaml`).
 - `train.py`: world-model training (`conf/train.yaml`).
+- `online_train.py`: the online phase. AdaJEPA adapts on a stream of targets and is never reset
+  (Hydra; `conf/online/train.yaml`). A scenario, `conf/online/scenario/<name>.yaml`, lists
+  blocks of targets by shape; a policy, `conf/online/policy/<name>.yaml`, picks each env action.
+  After each chunk of one model step, AdaJEPA's update runs once. Per update it logs the model's
+  loss terms on the update batch and on held-out segments of every shape; it saves checkpoints
+  in the released format and video clips of the stream.
+- `online/`: its plug-ins and helpers.
+  - `policies.py`: the data-collection policies: `GoalPolicy` (CEM toward the target's goal
+    frame), `RandomPolicy`.
+  - `buffer.py`: the update buffer, AdaJEPA's merged recent-N chunks (`adapt.replay_buffer`).
+  - `stream.py`: the target pools and draws, and segment replay. The eval goals' and the
+    held-out segments' episodes stay out of the stream.
+  - `evals.py`: the world model's loss terms on the update buffer and held-out segments, and the
+    held-out latents' std and effective rank.
+  - `video.py`: the stream's clips, with the task's goal drawn in.
 - `planning/`:
-  - `adajepa.py`: `AdaJEPATrainer`, the test-time update.
+  - `adajepa.py`: `AdaJEPATrainer`, the test-time update. Each `finetune` call builds a fresh
+    optimizer, unless `persistent_optimizer` keeps one across calls until `reset()`.
   - `adajepa_mpc.py`: `AdaJEPAMPCPlanner`, MPC with the update in the replan loop. It resets the
     weights before every eval sample.
   - `mpc.py`, `cem.py`, `gd.py`: the frozen planners. CEM scores all goals' samples in batched
@@ -57,6 +73,15 @@ and merged like any other change.
     are deterministic, so stepping on reaches the states a replay would. `AdaJEPAMPCPlanner`
     needs the replay.
   - An AdaJEPA eval of 50 samples takes about 30 min on one GPU and up to 13 GB of host RAM.
+- An online run, from the repo root:
+
+  ```bash
+  python online_train.py policy=goal scenario=square \
+      ckpt_base_path=$PWD/checkpoints/pushobj_shape_shift data_root=$PWD/data/pushobj_eval
+  ```
+
+  It logs in wandb's shared mode, so later jobs can log into the same run;
+  `WANDB_MODE=disabled` or `offline` turns that off.
 - `plan.py`'s `load_ckpt` builds a DINOv2 encoder on every load, though no released checkpoint
   uses one. `models/dino.py` pins the hub load to commit `81b2b64`: hub `main` uses
   `float | None` annotations, which fail on Python 3.9. Keep the pin.

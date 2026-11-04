@@ -1,0 +1,3 @@
+# N(0, 1) model actions in normalized space, one draw per chunk
+_target_: online.policies.RandomPolicy
+name: random

@@ -596,9 +596,35 @@ def load_model(model_ckpt, train_cfg, num_action_repeat, device):
         concat_dim=train_cfg.concat_dim,
         num_action_repeat=num_action_repeat,
         num_proprio_repeat=train_cfg.num_proprio_repeat,
+        straighten=train_cfg.training.get("straighten", False),  # as train.py: forward()'s term
     )
     model.to(device)
     return model
+
+
+def segments_dset(model_cfg):
+    """Segment targets carry states+actions; build a stats-only dset stub so
+    no training data is needed at eval time."""
+    from types import SimpleNamespace
+    from datasets.img_transforms import default_transform
+    dataset_transform_cfg = model_cfg.env.dataset.get("transform", None)
+    transform = (
+        hydra.utils.instantiate(dataset_transform_cfg)
+        if dataset_transform_cfg is not None
+        else default_transform()
+    )
+    if model_cfg.env.name not in ("pusht", "pushobj"):
+        raise ValueError(f"segments mode not supported for env '{model_cfg.env.name}'")
+    from datasets.pusht_dset import (
+        ACTION_MEAN, ACTION_STD, STATE_MEAN, STATE_STD, PROPRIO_MEAN, PROPRIO_STD,
+    )
+    return SimpleNamespace(
+        action_dim=2,
+        action_mean=ACTION_MEAN, action_std=ACTION_STD,
+        state_mean=STATE_MEAN[:5], state_std=STATE_STD[:5],
+        proprio_mean=PROPRIO_MEAN[:4], proprio_std=PROPRIO_STD[:4],
+        transform=transform,
+    )
 
 
 class DummyWandbRun:
@@ -646,28 +672,7 @@ def planning_main(cfg_dict):
     
     seed(cfg_dict["seed"])
     if cfg_dict.get("goal_source") == "segments":
-        # Segment targets carry states+actions; build a stats-only dset stub so
-        # no training data is needed at eval time.
-        from types import SimpleNamespace
-        from datasets.img_transforms import default_transform
-        dataset_transform_cfg = model_cfg.env.dataset.get("transform", None)
-        transform = (
-            hydra.utils.instantiate(dataset_transform_cfg)
-            if dataset_transform_cfg is not None
-            else default_transform()
-        )
-        if model_cfg.env.name not in ("pusht", "pushobj"):
-            raise ValueError(f"segments mode not supported for env '{model_cfg.env.name}'")
-        from datasets.pusht_dset import (
-            ACTION_MEAN, ACTION_STD, STATE_MEAN, STATE_STD, PROPRIO_MEAN, PROPRIO_STD,
-        )
-        dset = SimpleNamespace(
-            action_dim=2,
-            action_mean=ACTION_MEAN, action_std=ACTION_STD,
-            state_mean=STATE_MEAN[:5], state_std=STATE_STD[:5],
-            proprio_mean=PROPRIO_MEAN[:4], proprio_std=PROPRIO_STD[:4],
-            transform=transform,
-        )
+        dset = segments_dset(model_cfg)
     else:
         # Allow the plan config to override the eval dataset path / obs layout
         # (e.g. checkpoints trained against a different data root).
