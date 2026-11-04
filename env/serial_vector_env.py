@@ -67,7 +67,7 @@ class SerialVectorEnv:
             rewards.append(reward)
             dones.append(done)
             infos.append(info)
-        obses = np.stack(obses)
+        obses = aggregate_dct(obses)  # dict obs, as SubprocVectorEnv.step_multiple
         rewards = np.stack(rewards)
         dones = np.stack(dones)
         infos = tuple(infos)

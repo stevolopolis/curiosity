@@ -164,6 +164,23 @@ class PlanEvaluator:  # evaluator for planning
 
         return logs, successes, e_obses, e_states
 
+    def step_actions(self, actions):
+        """
+        Step every env on from where it stands by actions (normalized, (b, t, action_dim)) and
+        score the last state. For a deterministic env last driven by eval_actions or by this
+        method, this equals eval_actions' replay of all actions so far from state_0.
+        Returns logs (success_rate only), successes, and the new frames and states.
+        """
+        exec_actions = rearrange(
+            actions.cpu(), "b t (f d) -> b (t f) d", f=self.frameskip
+        )
+        exec_actions = self.preprocessor.denormalize_actions(exec_actions).numpy()
+        e_obses, _, _, infos = self.env.step_multiple(exec_actions)
+        e_obses = self._corrupt(e_obses, random_per_call=True)
+        e_states = np.stack([info["state"] for info in infos])
+        successes = self.env.eval_state(self.state_g, e_states[:, -1])["success"]
+        return {"success_rate": np.mean(successes)}, successes, e_obses, e_states
+
     def _compute_rollout_metrics(self, e_state, e_obs, i_z_obs):
         """
         Args
