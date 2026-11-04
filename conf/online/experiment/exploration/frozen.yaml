@@ -1,0 +1,17 @@
+# @package _global_
+# Exploration on the frozen released model: 2000 steps (100 targets x 20 chunks) in the square's
+# never-reset world. Nothing trains, so nothing is saved, and the held-out losses, which cannot
+# change, log once, at step 0. The arm is the policy: policy=<name> scenario=square_continuous.
+adapt:
+  steps: 0                    # finetune returns at once
+scenario:
+  blocks:
+    - {shapes: [square], n_targets: 100}
+checkpoint_steps: []
+heldout:
+  every: 1000000              # past the run's end: step 0 alone
+  steps: []
+video:
+  every: 1000                 # the default: env steps per clip
+wandb:
+  group: online-exploration-baselines

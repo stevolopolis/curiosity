@@ -28,6 +28,9 @@ and merged like any other change.
   world: `per_task` restarts the env per target and empties the buffer; `never` runs one world
   of one shape, each target starting where the last ended (`square_continuous.yaml`). There the
   loop clips each action into the arena and puts back a block pushed out through a wall.
+  An experiment's settings are `conf/online/experiment/<experiment>/<name>.yaml`, run as
+  `+experiment=<experiment>/<name>`, e.g. `+experiment=exploration/frozen policy=infogain
+  scenario=square_continuous`.
 - `online_eval.py`: frozen-MPC success of one checkpoint step of an online run on the goals the
   stream left out, to `<run_dir>/success/step<k>.json` and into the training's wandb run, while
   it trains or after; one job per step (Hydra; `conf/online/eval.yaml`). With `step=null` it

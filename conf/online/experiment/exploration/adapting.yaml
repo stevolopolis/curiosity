@@ -1,0 +1,13 @@
+# @package _global_
+# Exploration while AdaJEPA adapts: the frozen run's stream, with one update per chunk on one
+# Adam for the run, a checkpoint and the held-out losses every 500 steps.
+defaults:
+  - exploration/frozen
+  - _self_
+
+adapt:
+  steps: 1
+  persistent_optimizer: true
+checkpoint_steps: [0, 500, 1000, 1500, 2000]
+heldout:
+  every: 500
