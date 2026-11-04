@@ -135,7 +135,9 @@ def _log_success(run_dir, run_cfg, step, by_shape, groups):
         return
     run_id = name.split("-")[2]
     done = run_dir / "done"  # find online_train.py's end mark, set just before its finish
-    state = wandb.Api().run(f"{run_cfg.wandb.entity}/{run_cfg.wandb.project}/{run_id}").state
+    api = wandb.Api()
+    entity = run_cfg.wandb.entity or api.default_entity  # null: the default, as wandb.init's
+    state = api.run(f"{entity}/{run_cfg.wandb.project}/{run_id}").state
     finished = done.exists() or state == "finished"
     _attach(run_dir, run_cfg, run_id, step, finished)
     wandb.define_metric("step", summary="none")  # leave the run's summary step to training
