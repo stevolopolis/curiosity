@@ -1,0 +1,174 @@
+"""Success of one checkpoint step of an online run: frozen MPC on the run's eval goals.
+
+The goals are those online_train.py kept out of the stream: per shape of the run's shape_groups,
+plan.py's draw of goals.n_goals from goals.seed, read from the run's own config. Each shape's
+CEM draws restart from goals.seed, so every step plans with the same draws. The result goes to
+<run_dir>/success/step<step>.json; a step whose file exists is skipped, so one SLURM array task
+per step can be requeued. A new result is also logged into the training's wandb run, while it
+trains or after: the success rate per shape and per group, at its step, as one more writer in
+wandb's shared mode. Not when WANDB_MODE is disabled or offline, or the run did not log online.
+Then it prints the run's table: per step and group, successes and the paired sign test against
+step 0. With step=null it prints the table alone.
+
+usage (worktree root, ts env, GPU):
+  python online_eval.py run_dir=<run dir> step=<step>
+"""
+
+import json
+import logging
+import os
+import time
+from pathlib import Path
+
+import gym
+import hydra
+import torch
+import wandb
+from omegaconf import OmegaConf
+
+from env.venv import SubprocVectorEnv
+from online.success import compare_to_step0, make_workspace, read_successes, success_eval
+from plan import load_model, segments_dset
+
+log = logging.getLogger(__name__)
+
+
+def _evaluate(cfg, run_dir, run_cfg):
+    out = run_dir / "success" / f"step{cfg.step}.json"
+    if out.exists():
+        log.info(f"{out} exists, skipped")
+        return False
+    ckpt = run_dir / "checkpoints" / f"model_step{cfg.step}.pth"
+    if not ckpt.exists():
+        raise FileNotFoundError(ckpt)
+    model_cfg = OmegaConf.load(run_dir / "hydra.yaml")  # the released model's, as saved
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    wm = load_model(ckpt, model_cfg, model_cfg.num_action_repeat, device=device)
+    wm.eval()
+    dset = segments_dset(model_cfg)
+    plan_cfg = OmegaConf.load(Path(__file__).resolve().parent / "conf" / cfg.plan_cfg)
+    plan_dict = OmegaConf.to_container(OmegaConf.merge(plan_cfg, {"planner": cfg.planner}))
+    for key in ("defaults", "hydra"):
+        plan_dict.pop(key)
+    goals = run_cfg.goals
+    shapes = [s for group in run_cfg.shape_groups.values() for s in group]
+    envs = {}
+    try:
+        for shape in shapes:
+            envs[shape] = SubprocVectorEnv(
+                [
+                    lambda: gym.make(
+                        model_cfg.env.name, *model_cfg.env.args, **model_cfg.env.kwargs
+                    )
+                    for _ in range(goals.n_goals)
+                ]
+            )
+        workspaces = {
+            s: make_workspace(plan_dict, wm, dset, envs[s], model_cfg, run_cfg.data_root, s, goals)
+            for s in shapes
+        }
+        t0 = time.perf_counter()
+        successes = success_eval(workspaces, goals.seed)
+        t_eval = time.perf_counter() - t0
+    finally:
+        for env in envs.values():
+            env.close()  # stop the workers, else the exit hangs
+    row = {
+        "step": cfg.step,
+        "successes": successes,
+        "gpu": torch.cuda.get_device_name() if device == "cuda" else "cpu",
+        "t_eval_s": t_eval,
+    }
+    out.parent.mkdir(exist_ok=True)
+    tmp = out.with_suffix(".tmp")
+    tmp.write_text(json.dumps(row) + "\n")
+    os.replace(tmp, out)  # a killed job leaves no partial file to skip
+    log.info(f"Wrote {out} ({t_eval:.1f}s, {row['gpu']})")
+    return True
+
+
+def _attach(run_dir, run_cfg, run_id, step, finish):
+    """Join the training's wandb run as a shared-mode secondary; with `finish`, its exit marks the
+    run finished."""
+    eval_dir = run_dir / "wandb" / f"eval-step{step}"  # keep latest-run the training's
+    eval_dir.mkdir(parents=True, exist_ok=True)
+    wandb.init(
+        entity=run_cfg.wandb.entity,
+        project=run_cfg.wandb.project,
+        id=run_id,
+        dir=str(eval_dir),
+        settings=wandb.Settings(
+            mode="shared", x_primary=False, x_label=f"eval-step{step}", x_update_finish_state=finish
+        ),
+    )
+
+
+def _summary(latest, done, row):
+    """The run summary an eval leaves: each shared-mode writer's finish sets the run's summary to
+    its own, so an eval carries the training's, once training's finish has written it. That comes
+    just after the done mark, in place, so once training is done an eval waits for it to parse."""
+    path = latest / "files" / "wandb-summary.json"  # find the training's summary, written at finish
+    for _ in range(300 if done.exists() else 1):  # wait up to 5 min once training is done
+        try:
+            trained = json.loads(path.read_text())
+            break
+        except (FileNotFoundError, json.JSONDecodeError):  # not written yet, or mid-write
+            time.sleep(1)
+    else:
+        trained = {}
+    return {
+        **{k: v for k, v in trained.items() if not k.startswith("_")},  # skip wandb's own keys
+        **{k: v for k, v in row.items() if k != "step"},
+    }
+
+
+def _log_success(run_dir, run_cfg, step, by_shape, groups):
+    """Log the step's success rates into the training's wandb run, beside its other writers. Any
+    writer's attach shows the run as running, and one that exits without finishing it leaves it
+    so, then crashed. So an eval finishes the run once training is done: by online_train.py's done
+    mark, or for a run from before the mark, by its state."""
+    latest = run_dir / "wandb" / "latest-run"  # find the training's dir, run-<time>-<run id>
+    if os.environ.get("WANDB_MODE") in ("disabled", "offline") or not latest.exists():
+        return
+    name = latest.resolve().name
+    if name.startswith("offline-run-"):  # skip a run that logged offline
+        return
+    run_id = name.split("-")[2]
+    done = run_dir / "done"  # find online_train.py's end mark, set just before its finish
+    state = wandb.Api().run(f"{run_cfg.wandb.entity}/{run_cfg.wandb.project}/{run_id}").state
+    finished = done.exists() or state == "finished"
+    _attach(run_dir, run_cfg, run_id, step, finished)
+    wandb.define_metric("step", summary="none")  # leave the run's summary step to training
+    wandb.define_metric("*", step_metric="step")  # plot on the logged step; shared drops step=
+    row = {"step": step, **{f"success/{s}": sum(v) / len(v) for s, v in by_shape.items()}}
+    for r in (r for r in groups if r["step"] == step):
+        row[f"success/{r['group']}"] = r["successes"] / r["n"]  # pool its shapes' goals
+    wandb.log(row)
+    wandb.summary.update(_summary(latest, done, row))
+    wandb.finish()
+    if not finished and done.exists():  # training ended while attached: finish the run again
+        _attach(run_dir, run_cfg, run_id, step, True)
+        wandb.summary.update(_summary(latest, done, row))
+        wandb.finish()
+
+
+@hydra.main(config_path="conf/online", config_name="eval")
+def main(cfg: OmegaConf):
+    run_dir = Path(cfg.run_dir)
+    run_cfg = OmegaConf.load(run_dir / ".hydra" / "config.yaml")
+    new = cfg.step is not None and _evaluate(cfg, run_dir, run_cfg)  # False: its file existed
+    successes = read_successes(run_dir)
+    groups = compare_to_step0(successes, run_cfg.shape_groups)
+    if new:
+        _log_success(run_dir, run_cfg, cfg.step, successes[cfg.step], groups)
+    for step, by_shape in successes.items():
+        line = f"step={step} " + " ".join(f"{s}={sum(v)}" for s, v in by_shape.items())
+        for row in (r for r in groups if r["step"] == step):
+            line += f" {row['group']}={row['successes']}/{row['n']}"
+            if row["p"] is not None:
+                line += f" (lost {row['lost']}, gained {row['gained']}, p={row['p']:.2g})"
+        log.info(line)
+
+
+if __name__ == "__main__":
+    main()
