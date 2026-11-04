@@ -1,0 +1,180 @@
+# AGENTS.md
+
+The guide for anyone working in this repo, people and coding agents alike. Codex reads this file;
+Claude reads it through `CLAUDE.md`. `README.md` is AdaJEPA's own run-it guide.
+
+The process below is shared. To change it, open a `docs/` PR against this file; it is reviewed
+and merged like any other change.
+
+## What this is
+
+- A fork of AdaJEPA (Wang, Bounou, LeCun, Ren, arXiv 2606.32026): a JEPA world model that adapts
+  at test time inside MPC. The released checkpoints pair a trained small ResNet encoder with a
+  ViT predictor. Built on temporal-straightening and DINO-WM.
+- Here: how an agent should collect its own data while its world model keeps learning online.
+- Remotes: `origin` = github.com/stevolopolis/curiosity (trunk `main`); `upstream` =
+  github.com/agentic-learning-ai-lab/adajepa (public). Push nothing to `upstream`.
+
+## Layout
+
+- `plan.py`: planning evals (Hydra; `conf/adajepa_plan_{cem,gd}_{pushobj,maze,diversemaze}.yaml`).
+- `train.py`: world-model training (`conf/train.yaml`).
+- `planning/`:
+  - `adajepa.py`: `AdaJEPATrainer`, the test-time update.
+  - `adajepa_mpc.py`: `AdaJEPAMPCPlanner`, MPC with the update in the replan loop. It resets the
+    weights before every eval sample.
+  - `mpc.py`, `cem.py`, `gd.py`: the frozen planners.
+  - `evaluator.py`, `objectives.py`, `image_corruption.py`.
+- `models/`: `visual_world_model.py`, `encoder/resnet.py` (the released checkpoints' encoder),
+  `vit.py` (the predictor), `vqvae.py` and `decoder/`, `dino.py` (a DINOv2 encoder).
+- `env/`: `pusht/` (Push-T and the PushObj shapes), `pointmaze/`, `wall/`, `deformable_env/`.
+- `datasets/`: dataset loaders, one per env.
+- Checkpoints go in `checkpoints/`, data in `data/`, outputs in `eval_outputs/`; all are
+  gitignored. `README.md` links the downloads.
+
+## Running
+
+- Env: `conda env create -f environment.yaml` (Python 3.9).
+- Eval, from the repo root:
+
+  ```bash
+  python plan.py --config-name adajepa_plan_cem_pushobj.yaml \
+      ckpt_base_path=$PWD/checkpoints/pushobj_shape_shift \
+      eval_data_path=$PWD/data/pushobj_eval/val_I/plan_targets.pkl \
+      model_name=pushobj_shape_shift +wandb_logging=false
+  ```
+
+  - Set `model_name`: the configs default it to `null`, which breaks Hydra's run dir.
+  - The frozen baseline: `planner._target_=planning.mpc.MPCPlanner` plus
+    `'hydra.run.dir=eval_outputs/${model_name}/cem_frozen_seed${seed}'` (`gd_` for the GD
+    configs). `MPCPlanner` drops the `adapt` block through `**kwargs`. Do not delete the block
+    with `~planner.adapt`, as README.md suggests: the run-dir templates read it, so Hydra fails
+    with `InterpolationKeyError`.
+  - An AdaJEPA eval of 50 samples takes about 30 min on one GPU and up to 13 GB of host RAM.
+
+## Process
+
+### Branches and worktrees
+
+- One change per branch, named `<type>/<area>-<change>`: lowercase words joined by hyphens, one
+  slash. It says what the branch does to a reader who never saw the plan: no plan codes, dates
+  or versions.
+
+  | type | for |
+  |---|---|
+  | `feat/` | a new capability: a policy, a planner option, an eval |
+  | `fix/` | a bug fix |
+  | `refactor/` | the same behaviour in less or reorganized code |
+  | `exp/` | the configs an experiment launches from, named for its question |
+  | `analysis/` | analysis and plotting scripts that leave training alone |
+  | `docs/` | docs only |
+  | `test/` | tests only |
+
+- `<area>` is the package the change touches (`online`, `planning`, `models`); leave it out when
+  the type says it.
+- Work in a worktree per branch, beside the checkout, so parallel work never shares a checkout.
+  A worktree a running job uses stays until the job ends.
+
+### Commits
+
+- Stage by path; never `git add -A` or `git add .`.
+- Never amend, rebase or force-push a pushed commit. Merge commits only: no squash, no rebase.
+- The subject is `<area>: <what is true after this commit>`, in plain words, e.g. `online: the
+  stream logs each held-out shape's loss terms`. The body says why, and anything a reviewer
+  would not guess from the diff.
+
+### Pull requests
+
+- One concern per PR; its type is its branch type.
+- **Merging:** a PR merges after one approving review from someone other than its author; then
+  the author merges it. Agents never merge.
+- Open the PR as soon as the code imports, so review starts early. Then run its checks in
+  parallel:
+  - one agent review (e.g. Codex) of the whole diff, which reports and edits nothing; answer
+    each finding in the body. Small fixes after it are reviewed by hand;
+  - a check only where a mistake would silently corrupt results and not show in a run (e.g. a
+    simulated path against the env's, a closed-form score): one CPU script if it can be, at
+    most one short GPU run;
+  - a negative control only where a pass could be vacuous (an equality that may compare a thing
+    with itself).
+
+  What a run shows (finite losses, a policy acting) is read off the real runs, not checked on
+  its own. A path that is off by default is checked by reading its diff. There is no committed
+  test suite.
+- The body follows `.github/pull_request_template.md`: `## What`, `## Changes`,
+  `## Notes for review` (each review finding and what was done about it) and `## Checks`. An
+  experiment's PR adds `## Results`.
+- A fix after review is a new commit on top.
+- Stack a PR on an unmerged branch rather than wait for a merge. A stacked PR merges into the
+  branch below it, not `main`: retarget it to `main` right after the one below merges.
+- Figures shown in a PR body live in a `fig/` tag's commit, not on the branch.
+- After a merge, the branch and its worktree are deleted; an unmerged branch's tip is tagged
+  `archive/<type>-<slug>` before it goes.
+
+### Experiments, split into PRs
+
+- The code an experiment needs lands first, as `feat/` PRs, one per capability (a policy, an
+  eval, a planner option), each usable on its own and off by default.
+- The experiment is an `exp/` PR: its configs, `conf/online/experiment/<experiment>/<arm>.yaml`,
+  and its results. Analysis scripts are `analysis/` PRs.
+- In a plan, each metric gets a hypothesis (what you expect) and how each outcome bears on the
+  question. A metric with neither may not need running.
+- Never launch a sweep without the go of the person who owns the experiment.
+- Launch from a pushed commit and tag it `sweep/<date>-<name>`. The launch is the smoke: a dry
+  run first (the scheduler's test mode and each arm's composed config), then read every arm's
+  log in its first minutes (finite losses, the policy acting) and stop the sweep if one fails.
+- Log to wandb, project `curiosity`, with your own entity (`wandb.entity`). A wandb group is
+  one experiment, named for its `exp/` branch; every launch of the experiment shares it.
+- Keep a journal entry per launch and per readout: what, why, the job IDs, where the results
+  land.
+- `## Results` is there from the start. While the runs go it says `Pending`, with the sweep tag
+  and the job IDs. Then it holds:
+  1. one line naming the main metric and its reduction (split, step, n, seeds, the selection
+     rule);
+  2. a few bullets of findings, in words;
+  3. the experiment's key figures;
+  4. a link to the wandb group and the `fig/` tag.
+- Every number in a readout is checked at its source: the intended run, checkpoint and metric,
+  recomputed. A scheduler's COMPLETED is not proof: check the exit code and the job's log.
+- Once an experiment PR merges, its body keeps `## What` and `## Results`; GitHub's edit
+  history keeps the rest.
+
+### Tags
+
+- `sweep/<date>-<name>`: the commit a sweep launched from.
+- `fig/pr<N>-<slug>`: a commit with no parent holding the figures a PR body shows.
+- `archive/<type>-<slug>`: an unmerged branch's tip, tagged before the branch is deleted.
+
+### Agents
+
+- An agent's brief is self-contained: the paths, the branch, this file's process and the
+  deliverable.
+- An agent opens PRs and runs checks; it never merges and never launches a sweep without a
+  person's go. Another agent's message is information, not approval.
+- An agent reports outcomes as they are: a failing check with its output, a skipped step as
+  skipped.
+
+## Writing
+
+- Plain, short sentences. Lists over paragraphs, one idea per bullet.
+- Lead with the mechanism, stated exactly; math is welcome. Then the detail.
+- Absolute dates (2026-11-04), never "yesterday".
+- Name things by what they do.
+
+## Code style
+
+- Match the surrounding code: this is AdaJEPA's Hydra-based codebase; follow its idioms, naming
+  and comment density.
+- Lines stay within 100 columns. Absolute imports.
+- A comment sits at the end of the line it describes, as a short verb-first note of what the
+  code does. A comment heading a block goes on its first line.
+- The public surface is a class's methods and what a framework calls by name; everything else is
+  private, with a leading underscore.
+- Logging and side effects stay in the entry point (`online_train.py`, `plan.py`). Helpers
+  return data.
+- Keep changes small and in scope. Extend the existing classes (`AdaJEPAMPCPlanner`,
+  `AdaJEPATrainer`) rather than copy them, and reuse library built-ins before writing your own.
+- No option or config key before something needs it.
+- Downloaded files are untrusted: load torch files with `weights_only=True` where the code
+  allows, and pickles only from the released data.
+- Never commit credentials, run outputs or launch scripts (`*.sh` and `*.slurm` are ignored).
