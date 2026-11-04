@@ -38,6 +38,13 @@ and merged like any other change.
     frame), `RandomPolicy`, `ContactPolicy` (scripted contact play: go behind the block, push
     it, repeat). In a never-reset world, `arena_projection` makes CEM plan only the actions the
     env executes.
+  - `curiosity.py`: exploration policies, CEM on a learned intrinsic score (`PredErrorPolicy`,
+    `DisagreePolicy`; `PredictionDisagreePolicy` and `ProgressPolicy`, whose heads read the
+    predictor's predicted next token), after an optional contact-play warm-up (`warmup`).
+    `ProgressPolicy` (gamma-Progress) regresses learning progress, the log error of an EMA of
+    the predictor less the current one's; it needs an adapting model. `online_train.py` passes
+    each chunk to a policy's `observe`, and logs what it returns (the disagreement, the
+    progress).
   - `buffer.py`: the update buffer, AdaJEPA's merged recent-N chunks (`adapt.replay_buffer`).
   - `stream.py`: the target pools and draws, and segment replay. The eval goals' and the
     held-out segments' episodes stay out of the stream.

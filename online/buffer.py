@@ -25,6 +25,10 @@ class UpdateBuffer:
         del self._obs[: -self.size]
         del self._act[: -self.size]
 
+    def chunks(self):
+        """The buffer's chunks, (obs_seqs, act_seqs), as a policy's observe reads them."""
+        return self._obs, self._act
+
     def batch(self):
         """The next update's (obs_seqs, act_seqs); None while the buffer holds no chunk."""
         return (self._obs, self._act) if self._obs else None

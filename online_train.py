@@ -296,7 +296,11 @@ def main(cfg: OmegaConf):
                         preprocessor, aggregate_dct(frames), np.stack(env_actions), frameskip
                     )
                 )
-            row = {"step": step + 1, "target": target_idx, "chunk": chunk}
+            stats = {}
+            if hasattr(policy, "observe"):  # takes the chunk just executed; may return stats
+                stats = policy.observe(*buffer.chunks()) or {}
+
+            row = {"step": step + 1, "target": target_idx, "chunk": chunk, **stats}
             row.update(adapt_once())
             step += 1
             if not per_task:
