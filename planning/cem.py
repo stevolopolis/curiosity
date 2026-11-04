@@ -63,11 +63,15 @@ class CEMPlanner(BasePlanner):
             mu = torch.cat([mu, new_mu.to(device)], dim=1)
         return mu, sigma
 
-    def plan(self, obs_0, obs_g, actions=None, step=None, active=None):
+    def plan(self, obs_0, obs_g, actions=None, step=None, active=None, project=None):
         """
         Args:
             actions: normalized
             active: (B,) bool, the goals to optimize (default all); the rest keep their mu
+            project: maps normalized actions (B, ..., T, action_dim) to the ones the env
+                executes; applied to each sampled batch before scoring, so the top k refit mu
+                and sigma on executable actions, and to the active goals' mu that is evaluated
+                and returned
         Returns:
             actions: (B, T, action_dim) torch.Tensor, T <= self.horizon
         """
@@ -96,6 +100,8 @@ class CEMPlanner(BasePlanner):
             ])
             action = noise.to(self.device) * sigma[:, None] + mu[:, None]
             action[:, 0] = mu  # optional: make the first one mu itself
+            if project is not None:
+                action = project(action)
             losses = []
             for c in range(0, len(goals), chunk):
                 g = goals[c : c + chunk]
@@ -111,7 +117,8 @@ class CEMPlanner(BasePlanner):
             )
             if self.evaluator is not None and self.eval_every != -1 and i % self.eval_every == 0:
                 logs, successes, _, _ = self.evaluator.eval_actions(
-                    mu, filename=f"{self.logging_prefix}_output_{i+1}"
+                    self._projected(mu, goals, project),
+                    filename=f"{self.logging_prefix}_output_{i+1}",
                 )
                 logs = {f"{self.logging_prefix}/{k}": v for k, v in logs.items()}
                 logs.update({"step": i + 1})
@@ -120,7 +127,17 @@ class CEMPlanner(BasePlanner):
                 if np.all(successes):
                     break  # terminate planning if all success
 
-        return mu, np.full(n_evals, np.inf)  # all actions are valid
+        return self._projected(mu, goals, project), np.full(n_evals, np.inf)  # all valid
+
+    @staticmethod
+    def _projected(mu, goals, project):
+        """mu with the goals' plans projected, as a mean of executable plans need not be
+        executable; the other goals keep theirs."""
+        if project is None:
+            return mu
+        mu = mu.clone()
+        mu[goals] = project(mu[goals])
+        return mu
 
     def _rollout_loss(self, z_obs_0, z_obs_g, action, g, step):
         """Objective of every sample of goals g: (len(g), num_samples)."""

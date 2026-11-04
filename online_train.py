@@ -14,7 +14,12 @@ the frames so far, with the task's goal drawn in, go to video/env_step<k>.mp4 an
 success into it while it trains; WANDB_MODE=disabled or offline keeps that mode instead.
 <run_dir>/done marks the end, just before the wandb run finishes.
 
-Each target restarts the env at its segment's start state, and the buffer empties.
+The scenario's reset picks the world:
+- per_task: each target restarts the env at its segment's start state; the buffer empties.
+- never: the env starts once, at the first target's start state, and each target starts where
+  the last ended, with one shape throughout. The buffer slides across targets. The agent's PD
+  target is clipped into the arena, and a block pushed out through a wall is put back (an
+  intervention: the chunk it falls in and the buffer are dropped).
 """
 
 import json
@@ -34,6 +39,7 @@ from omegaconf import OmegaConf
 
 from online.buffer import UpdateBuffer
 from online.evals import buffer_losses, heldout_losses
+from online.policies import clip_to_arena, escape_shift
 from online.stream import model_segment, probe_segments, replay, stream_targets
 from online.video import StreamVideo
 from plan import ALL_MODEL_KEYS, load_model, segments_dset
@@ -59,6 +65,13 @@ def _save_checkpoint(wm, path, step):
     os.replace(tmp, path)  # readers never see a partial file
 
 
+def _observe(env):
+    """The env's observation and state as they stand, as env.step returns them."""
+    state = env._get_obs()
+    proprio = np.concatenate((state[:2], state[5:7])) if env.with_velocity else state[:2]
+    return {"visual": env._render_frame("rgb_array"), "proprio": proprio}, state
+
+
 def _write(f, row):
     f.write(json.dumps(row) + "\n")
     f.flush()
@@ -71,6 +84,12 @@ def main(cfg: OmegaConf):
     files = {  # a rerun into a used run dir fails here
         name: open(run_dir / f"{name}.jsonl", "x") for name in ("updates", "heldout", "stream")
     }
+    if cfg.scenario.reset not in ("per_task", "never"):
+        raise ValueError(f"scenario.reset is per_task or never; got {cfg.scenario.reset!r}")
+    per_task = cfg.scenario.reset == "per_task"
+    shapes = {s for block in cfg.scenario.blocks for s in block.shapes}
+    if not per_task and len(shapes) > 1:
+        raise ValueError(f"a never-reset world keeps one shape; got {sorted(shapes)}")
     seed(cfg.seed)
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 
@@ -137,6 +156,7 @@ def main(cfg: OmegaConf):
         frameskip=frameskip,
         action_dim=dset.action_dim * frameskip,
         seed=cfg.seed,
+        arena_clip=not per_task,  # the loop clips each action into the arena (clip_to_arena)
     )
     video = StreamVideo(cfg.video.every, cfg.policy.name, cfg.scenario.name)
 
@@ -198,7 +218,7 @@ def main(cfg: OmegaConf):
     def adapt_once():
         """One update on the buffer's batch: its row's train/* fields; none without a batch."""
         batch = buffer.batch()
-        if batch is None:  # no chunk yet: no update
+        if batch is None:  # empty after an intervention: no update
             return {}
         obs_seqs, act_seqs = batch
         row = {f"train/{k}": v for k, v in buffer_losses(trainer, obs_seqs, act_seqs).items()}
@@ -222,37 +242,65 @@ def main(cfg: OmegaConf):
         wandb.log({"step": step, "video/stream": wandb.Video(str(path), format="mp4")})
         log.info(f"Saved {path} ({time.perf_counter() - t0:.1f}s)")
 
-    step, loss = 0, None
+    step, env_step, n_interventions, loss = 0, 0, 0, None
     evaluate(step, 0)
     for target_idx, (segment_idx, segment) in enumerate(targets):
         t_target = time.perf_counter()
         start, _, obses, goal_states = replay(goal_env, segment, cfg.seed)
         obs_g = {k: v[None, -1:] for k, v in obses.items()}  # the replay's last frame
-        env.update_env({"shape": segment["shape"]})
-        obs, state = env.prepare(cfg.seed, start)
-        buffer.clear()  # emptied per target, as per sample in AdaJEPA
+        if per_task or target_idx == 0:  # a never-reset world starts once, at the first target
+            env.update_env({"shape": segment["shape"]})
+            obs, state = env.prepare(cfg.seed, start)
+            buffer.clear()  # emptied per target, as per sample in AdaJEPA
+        else:
+            start = state  # the last target's end
         policy.set_task({"obs_g": obs_g})
         video.set_task(target_idx, len(targets), goal_states[-1], segment["shape"])
-        states, executed, chunk_losses = [state], [], []  # the stream record
+        states, executed, chunk_losses, interventions = [state], [], [], []  # the stream record
         for chunk in range(cfg.chunks_per_target):
-            frames, env_actions = [obs], []
+            frames, env_actions, jumped = [obs], [], False
             for _ in range(frameskip):
                 env_action = policy.act(env, obs)
+                if not per_task:
+                    env_action = clip_to_arena(env, env_action)
                 obs, _, _, info = env.step(env_action)
                 state = info["state"]
+                env_step += 1
+                shift = None if per_task else escape_shift(env.block)
+                if shift is not None:
+                    env.block.position += tuple(shift)  # put it back, keeping its angle
+                    env.space.reindex_shapes_for_body(env.block)  # else frames show the old pose
+                    before, (obs, state) = state, _observe(env)
+                    interventions.append(
+                        {
+                            "env_step": env_step,
+                            "shift": shift.tolist(),
+                            "before": before.tolist(),
+                            "after": state.tolist(),
+                        }
+                    )
+                    n_interventions += 1
+                    jumped = True
+                    log.info(f"intervention at env step {env_step}: block moved {shift}")
                 frames.append(obs)
                 env_actions.append(env_action)
                 states.append(state)
                 clip = video.add(obs["visual"], step, loss)
                 if clip:
                     save_video(clip, step)
-            obs_seq, act_seq = model_segment(
-                preprocessor, aggregate_dct(frames), np.stack(env_actions), frameskip
-            )
-            buffer.add(obs_seq, act_seq)
+            if jumped:  # the frames jump inside this chunk: it and the buffer are dropped
+                buffer.clear()
+            else:
+                buffer.add(
+                    *model_segment(
+                        preprocessor, aggregate_dct(frames), np.stack(env_actions), frameskip
+                    )
+                )
             row = {"step": step + 1, "target": target_idx, "chunk": chunk}
             row.update(adapt_once())
             step += 1
+            if not per_task:
+                row["stream/interventions"] = n_interventions  # cumulative
             _write(files["updates"], row)
             wandb.log(row)
             executed += env_actions
@@ -264,7 +312,7 @@ def main(cfg: OmegaConf):
             "shape": segment["shape"],
             "segment_idx": segment_idx,
             "ep_idx": segment["ep_idx"],
-            "init_state": start.tolist(),
+            ("init_state" if per_task else "start_state"): start.tolist(),
             "goal_state": goal_states[-1].tolist(),
             "actions": np.stack(executed).tolist(),
             "states": np.stack(states).tolist(),
@@ -272,6 +320,8 @@ def main(cfg: OmegaConf):
             "adajepa_loss": chunk_losses,
             "steps": [step - cfg.chunks_per_target + 1, step],
         }
+        if not per_task:  # the run replays from the first start_state, each shift re-applied
+            stream_row["interventions"] = interventions  # (and reindexed) after its env_step
         _write(files["stream"], stream_row)
         log.info(
             f"target {target_idx + 1}/{len(targets)} {segment['shape']} step={step} "

@@ -24,10 +24,15 @@ and merged like any other change.
   blocks of targets by shape; a policy, `conf/online/policy/<name>.yaml`, picks each env action.
   After each chunk of one model step, AdaJEPA's update runs once. Per update it logs the model's
   loss terms on the update batch and on held-out segments of every shape; it saves checkpoints
-  in the released format and video clips of the stream.
+  in the released format and video clips of the stream. The scenario's `reset` picks the
+  world: `per_task` restarts the env per target and empties the buffer; `never` runs one world
+  of one shape, each target starting where the last ended (`square_continuous.yaml`). There the
+  loop clips each action into the arena and puts back a block pushed out through a wall.
 - `online/`: its plug-ins and helpers.
   - `policies.py`: the data-collection policies: `GoalPolicy` (CEM toward the target's goal
-    frame), `RandomPolicy`.
+    frame), `RandomPolicy`, `ContactPolicy` (scripted contact play: go behind the block, push
+    it, repeat). In a never-reset world, `arena_projection` makes CEM plan only the actions the
+    env executes.
   - `buffer.py`: the update buffer, AdaJEPA's merged recent-N chunks (`adapt.replay_buffer`).
   - `stream.py`: the target pools and draws, and segment replay. The eval goals' and the
     held-out segments' episodes stay out of the stream.
@@ -42,7 +47,8 @@ and merged like any other change.
   - `mpc.py`, `cem.py`, `gd.py`: the frozen planners. CEM scores all goals' samples in batched
     rollouts (`rollout_batch` samples per call). `MPCPlanner` can step the envs on from where
     they stand instead of replaying every action from the start (`replay_env: false`), and
-    replan only the goals not yet reached (`skip_done: true`).
+    replan only the goals not yet reached (`skip_done: true`). CEM's `plan(project=)` maps each
+    sampled plan to the one the env executes.
   - `evaluator.py`, `objectives.py`, `image_corruption.py`.
 - `models/`: `visual_world_model.py`, `encoder/resnet.py` (the released checkpoints' encoder),
   `vit.py` (the predictor), `vqvae.py` and `decoder/`, `dino.py` (a DINOv2 encoder).
