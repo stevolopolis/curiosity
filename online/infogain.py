@@ -13,8 +13,9 @@ rho I + S, with S = sum h h^T over the stream's real transitions, and Sigma = (r
   and nothing is replayed. Under adaptation its old features would go stale.
 A plan's score is the joint information gain of its rollout's T features about the belief,
 1/2 log det(I_T + H Sigma H^T): a repeated feature earns less than a new one (twice h scores
-1/2 log(1 + 2 h^T Sigma h), once 1/2 log(1 + h^T Sigma h)). An action prior subtracts action_prior * 1/2 sum_t |a_t|^2 over the plan's normalized (projected) actions;
-action_prior 0 is pure information gain.
+1/2 log(1 + 2 h^T Sigma h), once 1/2 log(1 + h^T Sigma h)). An action prior subtracts
+action_prior * 1/2 sum_t |a_t|^2 over the plan's normalized (projected) actions; action_prior 0
+is pure information gain.
 For the first `warmup` steps the policy plays contact (contact.yaml's ContactPolicy, the same
 seed) and consumes no other RNG, so they are a contact run's steps.
 """
