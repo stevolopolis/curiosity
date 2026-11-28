@@ -1,12 +1,14 @@
-"""An animated grid of online runs' streams, redrawn from stream.jsonl's states with no goal:
-the agent and the block alone, as the env renders them for the model.
+"""An animated grid of online runs' streams, redrawn from stream.jsonl's states with the goal
+hidden: the agent and the block alone. The model's own frames also show the env's fixed goal
+marker (with_target), which an exploration arm never plans toward.
 
 A tile per run, side by side in argument order (contact first, to put it on the left). Each
 shows one frame per STRIDE steps (32 by default: a 64000-step stream in 2000 frames) at FRAME_MS
 ms a frame (100: 10 frames a second), up to the shortest run's last step. A tile is labelled with
-the run's title (its arm, or <run dir>=<title>), where its actions come from (cem: planned with
-the live world model; heuristic: a scripted rule; contact during a policy's warm-up, from
-policy.warmup), and the step. behaviour_gif.py plays the run's video clips instead, which draw
+the run's title (its arm, or <run dir>=<title>), where its actions come from (SOURCES: cem,
+planned with the live world model; heuristic, a scripted rule; random draws; contact during a
+policy's warm-up, from policy.warmup), and the step. A run without a complete stream.jsonl
+line yet is left out. behaviour_gif.py plays the run's video clips instead, which draw
 the task's goal in.
 
 Each env state is set (PushTEnv._set_state, one physics substep) and rendered. Runs on a node
@@ -32,6 +34,7 @@ import env  # noqa: E402,F401  registers the gym ids
 STRIDE = int(os.environ.get("STRIDE", 32))  # steps per shown frame
 FRAME_MS = int(os.environ.get("FRAME_MS", 100))  # ms per shown frame
 HEADER, COLORS = 34, 64  # px of text above each frame; the GIF's palette size
+SOURCES = {"contact": "heuristic", "random": "random", "random_hanqi": "random"}  # else cem
 INK = (11, 11, 11)
 
 
@@ -44,7 +47,7 @@ def _states(run):
     """The stream's env states in order: each target's after its first, which is the last one's
     end (the first target's start kept). A partial last line, from a run still training, is
     left out."""
-    states = []
+    states, row = [], None
     with open(run / "stream.jsonl") as f:
         for line in f:
             try:
@@ -52,7 +55,7 @@ def _states(run):
             except json.JSONDecodeError:
                 break
             states += row["states"] if not states else row["states"][1:]
-    return states, row["shape"]
+    return states, row and row["shape"]
 
 
 def _env(run, shape):
@@ -87,9 +90,14 @@ def main(argv):
         arm = cfg["policy"]["name"]
         title = a.split("=", 1)[1] if "=" in a else arm
         states, shape = _states(run)
+        if not states:
+            print(f"{run}: no complete stream.jsonl line yet, left out", file=sys.stderr)
+            continue
         e, frameskip = _env(run, shape)
-        source = "heuristic" if arm == "contact" else "cem"
+        source = SOURCES.get(arm, "cem")
         runs.append((title, source, cfg["policy"].get("warmup", 0), states, e, frameskip))
+    if not runs:
+        sys.exit("no run has a complete stream.jsonl line yet")
     last = min((len(states) - 1) // frameskip for _, _, _, states, _, frameskip in runs)
     frames = []
     for step in range(0, last + 1, STRIDE):

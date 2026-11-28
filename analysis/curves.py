@@ -49,20 +49,26 @@ def _wilson(k, n):
     return p, centre - half, centre + half
 
 
-def success(run, groups):
-    """Per group: (steps, share reached, low, high), one point per success/step<k>.json."""
+def _success(run, groups):
+    """Per group: (steps, share reached, low, high), one point per success/step<k>.json; {}
+    before the first. online/success.py's read_successes reads the same files, but importing it
+    imports torch and plan.py, and plan.py cv2, which needs libGL."""
     rows = [json.loads(p.read_text()) for p in (run / "success").glob("step*.json")]
     rows.sort(key=lambda r: r["step"])
     out = {}
+    if not rows:
+        print(f"{run}: no success/step*.json yet, left out", file=sys.stderr)
+        return out
     for group, shapes in groups.items():
-        k = np.array([sum(sum(r["successes"][s]) for s in shapes) for r in rows], dtype=float)
+        k =np.array([sum(sum(r["successes"][s]) for s in shapes) for r in rows], dtype=float)
         n = np.array([sum(len(r["successes"][s]) for s in shapes) for r in rows], dtype=float)
         out[group] = ([r["step"] for r in rows], *_wilson(k, n))
     return out
 
 
-def heldout(run, groups):
-    """Per group: (steps, z_loss, low, high), one point per complete heldout.jsonl row."""
+def _heldout(run, groups):
+    """Per group: (steps, z_loss, low, high), one point per complete heldout.jsonl row; {}
+    before the first."""
     rows = []
     with open(run / "heldout.jsonl") as f:
         for line in f:
@@ -71,6 +77,9 @@ def heldout(run, groups):
             except json.JSONDecodeError:  # a partial last line: the run is still writing it
                 break
     out = {}
+    if not rows:
+        print(f"{run}: no complete heldout.jsonl row yet, left out", file=sys.stderr)
+        return out
     for group, shapes in groups.items():
         z = np.array([r["loss"][group]["z_loss"] for r in rows])
         se = np.array([  # the group mean's standard error, from each shape's over its segments
@@ -86,20 +95,24 @@ def _se(values):
     return values.std(ddof=1) / np.sqrt(len(values))
 
 
-def figure(out, runs, groups, curves, ylabel, log=False):
-    """A panel per group, a line per run, its band shaded; the y axis shared across panels."""
+def _figure(out, runs, groups, curves, ylabel, log=False):
+    """A panel per group, a line per run (none for a run without points), its band shaded; the
+    y axis shared across panels; the end labels placed once the layout is final."""
     fig, axes = plt.subplots(1, len(groups), figsize=(5.2 * len(groups), 3.8), sharey=True,
                              facecolor=SURFACE, squeeze=False)
+    ends = {}  # per panel, each line's end, for its label
     for ax, (group, shapes) in zip(axes[0], groups.items()):
         ax.set_facecolor(SURFACE)
-        ends = []  # each line's end, for its label
+        ends[ax] = []
         for i, (title, curve) in enumerate(zip(runs, curves)):
+            if group not in curve:
+                continue
             steps, y, low, high = curve[group]
             colour = CATEGORICAL[i]
             ax.fill_between(steps, low, high, color=colour, alpha=0.14, lw=0)
             ax.plot(steps, y, color=colour, lw=2, marker="o", ms=5, label=title,
                     markeredgecolor=SURFACE, markeredgewidth=1)  # a surface ring on overlaps
-            ends.append((steps[-1], y[-1], title))
+            ends[ax].append((steps[-1], y[-1], title))
         ax.set_title(f"{GROUP_TITLES.get(group, group)} ({', '.join(shapes)})", color=INK,
                      fontsize=11, loc="left")
         ax.set_xlabel("step", color=SECONDARY)
@@ -108,7 +121,6 @@ def figure(out, runs, groups, curves, ylabel, log=False):
             ax.yaxis.set_major_formatter(FormatStrFormatter("%g"))  # 0.01, not 10^-2
             ax.yaxis.set_minor_formatter(FormatStrFormatter("%g"))
         ax.margins(x=0.12)  # room for the end labels
-        _end_labels(fig, ax, ends)
         ax.grid(True, color=GRID, lw=0.6)
         ax.set_axisbelow(True)
         for side in ("top", "right"):
@@ -121,6 +133,8 @@ def figure(out, runs, groups, curves, ylabel, log=False):
     fig.legend(handles, labels, loc="upper right", frameon=False, labelcolor=INK, fontsize=9,
                ncol=len(runs))
     fig.tight_layout(rect=(0, 0, 1, 0.93))
+    for ax, panel_ends in ends.items():
+        _end_labels(fig, ax, panel_ends)
     fig.savefig(out, dpi=150, facecolor=SURFACE)
     plt.close(fig)
 
@@ -145,9 +159,9 @@ def main(argv):
     runs = [Path(a.split("=", 1)[0]) for a in args]
     titles = [a.split("=", 1)[1] if "=" in a else Path(a).name for a in args]
     groups = _shape_groups(runs[0])
-    figure(f"{prefix}-success.png", titles, groups, [success(r, groups) for r in runs],
+    _figure(f"{prefix}-success.png", titles, groups, [_success(r, groups) for r in runs],
            "share of goals reached")
-    figure(f"{prefix}-heldout.png", titles, groups, [heldout(r, groups) for r in runs],
+    _figure(f"{prefix}-heldout.png", titles, groups, [_heldout(r, groups) for r in runs],
            "held-out one-step error (z_loss)", log=True)
 
 
