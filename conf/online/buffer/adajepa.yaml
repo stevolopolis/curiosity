@@ -1,0 +1,3 @@
+# AdaJEPA's update buffer: the last N chunks since the last break in contiguity, merged
+_target_: online.buffer.UpdateBuffer
+replay_buffer: recent5        # 'recent<N>', as planner.adapt.replay_buffer

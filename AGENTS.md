@@ -22,9 +22,13 @@ and merged like any other change.
 - `online_train.py`: the online phase. AdaJEPA adapts on a stream of targets and is never reset
   (Hydra; `conf/online/train.yaml`). A scenario, `conf/online/scenario/<name>.yaml`, lists
   blocks of targets by shape; a policy, `conf/online/policy/<name>.yaml`, picks each env action.
-  After each chunk of one model step, AdaJEPA's update runs once. Per update it logs the model's
-  loss terms on the update batch and on held-out segments of every shape; it saves checkpoints
-  in the released format and video clips of the stream. The scenario's `reset` picks the
+  The run lasts `steps` loop steps, a chunk of one model step each. The buffer
+  (`conf/online/buffer/`) takes every chunk; every `update_every` steps the updater
+  (`conf/online/updater/`, AdaJEPA's update) runs once on its batch. A new buffer keeps
+  `chunks()`: policies' `observe` reads it. Per step it logs the update's loss terms on its batch
+  and the env steps with a contact (`explore/contact_steps`), and on held-out segments of every
+  shape every `heldout.every` steps; it saves checkpoints in the released format every
+  `checkpoint_every` steps and at the last, and video clips of the stream. The scenario's `reset` picks the
   world: `per_task` restarts the env per target and empties the buffer; `never` runs one world
   of one shape, each target starting where the last ended (`square_continuous.yaml`). There the
   loop clips each action into the arena and puts back a block pushed out through a wall.
@@ -33,7 +37,8 @@ and merged like any other change.
   scenario=square_continuous`.
 - `online_eval.py`: frozen-MPC success of one checkpoint step of an online run on the goals the
   stream left out, to `<run_dir>/success/step<k>.json` and into the training's wandb run, while
-  it trains or after; one job per step (Hydra; `conf/online/eval.yaml`). With `step=null` it
+  it trains or after; one job per step, or with `step=watch` one job that scores each checkpoint
+  as it is saved until the run is done (Hydra; `conf/online/eval.yaml`). With `step=null` it
   prints the run's table: successes per step and shape group, with a paired sign test against
   step 0.
 - `online/`: their plug-ins and helpers.
@@ -56,7 +61,7 @@ and merged like any other change.
     the rollout: per step, the Gaussian-channel capacity from the action to the predicted next
     token, by water-filling on its exact Jacobian, under the warm-up's one-step error as noise;
     after contact play. `observe` returns the empowerment of the newest real transition.
-  - `buffer.py`: the update buffer, AdaJEPA's merged recent-N chunks (`adapt.replay_buffer`).
+  - `buffer.py`: the update buffer, AdaJEPA's merged recent-N chunks (`buffer.replay_buffer`).
   - `stream.py`: the target pools and draws, and segment replay. The eval goals' and the
     held-out segments' episodes stay out of the stream.
   - `evals.py`: the world model's loss terms on the update buffer and held-out segments, and the

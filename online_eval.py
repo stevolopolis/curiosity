@@ -8,10 +8,12 @@ per step can be requeued. A new result is also logged into the training's wandb 
 trains or after: the success rate per shape and per group, at its step, as one more writer in
 wandb's shared mode. Not when WANDB_MODE is disabled or offline, or the run did not log online.
 Then it prints the run's table: per step and group, successes and the paired sign test against
-step 0. With step=null it prints the table alone.
+step 0. With step=null it prints the table alone. With step=watch it scores each checkpoint as it
+appears, polling the run dir, until <run_dir>/done marks the run's end and every checkpoint is
+scored.
 
 usage (worktree root, ts env, GPU):
-  python online_eval.py run_dir=<run dir> step=<step>
+  python online_eval.py run_dir=<run dir> step=<step | watch>
 """
 
 import json
@@ -31,14 +33,15 @@ from online.success import compare_to_step0, make_workspace, read_successes, suc
 from plan import load_model, segments_dset
 
 log = logging.getLogger(__name__)
+POLL_S = 30  # watch: seconds between looks at the run dir
 
 
-def _evaluate(cfg, run_dir, run_cfg):
-    out = run_dir / "success" / f"step{cfg.step}.json"
+def _evaluate(cfg, run_dir, run_cfg, step):
+    out = run_dir / "success" / f"step{step}.json"
     if out.exists():
         log.info(f"{out} exists, skipped")
         return False
-    ckpt = run_dir / "checkpoints" / f"model_step{cfg.step}.pth"
+    ckpt = run_dir / "checkpoints" / f"model_step{step}.pth"
     if not ckpt.exists():
         raise FileNotFoundError(ckpt)
     model_cfg = OmegaConf.load(run_dir / "hydra.yaml")  # the released model's, as saved
@@ -74,7 +77,7 @@ def _evaluate(cfg, run_dir, run_cfg):
         for env in envs.values():
             env.close()  # stop the workers, else the exit hangs
     row = {
-        "step": cfg.step,
+        "step": step,
         "successes": successes,
         "gpu": torch.cuda.get_device_name() if device == "cuda" else "cpu",
         "t_eval_s": t_eval,
@@ -154,15 +157,38 @@ def _log_success(run_dir, run_cfg, step, by_shape, groups):
         wandb.finish()
 
 
+def _score(cfg, run_dir, run_cfg, step):
+    """Evaluate the step, unless its file exists, and log a new result into the training's run."""
+    if _evaluate(cfg, run_dir, run_cfg, step):
+        successes = read_successes(run_dir)
+        groups = compare_to_step0(successes, run_cfg.shape_groups)
+        _log_success(run_dir, run_cfg, step, successes[step], groups)
+
+
+def _watch(cfg, run_dir, run_cfg):
+    """Score each saved checkpoint, in step order, until the run is done and all are scored."""
+    while True:
+        done = (run_dir / "done").exists()  # before the listing: done follows the last save
+        saved = sorted(int(p.stem[10:]) for p in (run_dir / "checkpoints").glob("model_step*.pth"))
+        todo = [s for s in saved if not (run_dir / "success" / f"step{s}.json").exists()]
+        for step in todo:
+            _score(cfg, run_dir, run_cfg, step)
+        if done and not todo:
+            return
+        if not todo:
+            time.sleep(POLL_S)
+
+
 @hydra.main(config_path="conf/online", config_name="eval")
 def main(cfg: OmegaConf):
     run_dir = Path(cfg.run_dir)
     run_cfg = OmegaConf.load(run_dir / ".hydra" / "config.yaml")
-    new = cfg.step is not None and _evaluate(cfg, run_dir, run_cfg)  # False: its file existed
+    if cfg.step == "watch":
+        _watch(cfg, run_dir, run_cfg)
+    elif cfg.step is not None:
+        _score(cfg, run_dir, run_cfg, cfg.step)
     successes = read_successes(run_dir)
     groups = compare_to_step0(successes, run_cfg.shape_groups)
-    if new:
-        _log_success(run_dir, run_cfg, cfg.step, successes[cfg.step], groups)
     for step, by_shape in successes.items():
         line = f"step={step} " + " ".join(f"{s}={sum(v)}" for s, v in by_shape.items())
         for row in (r for r in groups if r["step"] == step):

@@ -1,0 +1,11 @@
+# AdaJEPA's update, as planner.adapt in adajepa_plan_cem_pushobj.yaml; the stream never resets
+# the weights. online_train.py passes the world model (wm).
+_target_: planning.adajepa.AdaJEPATrainer
+lr: 5e-4
+steps: 1                      # optimizer steps per update; 0: frozen
+optimizer_name: adam
+finetune_encoder: true        # adapt the encoder head too
+encoder_lr: 1e-5              # separate encoder LR (defaults to lr if null)
+last_layer_only: true         # predictor's last transformer layer only
+encoder_last_layer_only: true # encoder's last submodule only
+persistent_optimizer: true    # one Adam for the run; false builds a fresh one per update

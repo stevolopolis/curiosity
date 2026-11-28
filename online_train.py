@@ -2,13 +2,16 @@
 
 The scenario (conf/online/scenario/) lists blocks of targets, each drawn from the pools of its
 shapes: segments from episodes that no eval goal or held-out segment comes from. Each target is
-a task: the goal its segment's actions reach from its start state. Per target, the policy
-(conf/online/policy/) picks each env step's action, and after each chunk of one model step
-AdaJEPATrainer.finetune runs once on the update buffer (online/buffer.py): the merged recent-N
-buffer, as AdaJEPAMPCPlanner keeps it. Logged against the update count, the `step` field of
-every wandb row: the model's own loss terms on the buffer's batch and on held-out segments of
-every shape, and the held-out latents' std and effective rank, to catch collapse. Checkpoints
-are saved in the released format, so plan.py loads the run dir. Every video.every env steps,
+a task: the goal its segment's actions reach from its start state. The stream runs `steps` loop
+steps, a chunk of one model step each, over the first targets. Per target, the policy
+(conf/online/policy/) picks each env step's action. Each chunk goes to the buffer
+(conf/online/buffer/; online/buffer.py: the merged recent-N buffer, as AdaJEPAMPCPlanner keeps
+it), and every update_every chunks the updater (conf/online/updater/; AdaJEPATrainer) runs
+finetune once on its batch. Logged against the loop step, the `step` field of every wandb row:
+the model's own loss terms on the buffer's batch and on held-out segments of every shape, the
+held-out latents' std and effective rank, to catch collapse, and the env steps with a contact
+(explore/contact_steps). Checkpoints are saved in the released format every checkpoint_every
+steps and at the last, so plan.py loads the run dir. Every video.every env steps,
 the frames so far, with the task's goal drawn in, go to video/env_step<k>.mp4 and to wandb
 (video/stream). The wandb run is in shared mode, so online_eval.py jobs log each checkpoint's
 success into it while it trains; WANDB_MODE=disabled or offline keeps that mode instead.
@@ -37,13 +40,11 @@ import torch
 import wandb
 from omegaconf import OmegaConf
 
-from online.buffer import UpdateBuffer
 from online.evals import buffer_losses, heldout_losses
 from online.policies import clip_to_arena, escape_shift
 from online.stream import model_segment, probe_segments, replay, stream_targets
 from online.video import StreamVideo
 from plan import ALL_MODEL_KEYS, load_model, segments_dset
-from planning.adajepa import AdaJEPATrainer
 from preprocessor import Preprocessor
 from utils import aggregate_dct, seed
 
@@ -120,23 +121,14 @@ def main(cfg: OmegaConf):
         model_cfg.env.name, *model_cfg.env.args, **model_cfg.env.kwargs
     ).unwrapped
 
-    adapt = cfg.adapt
-    buffer = UpdateBuffer(adapt.replay_buffer)
-    trainer = AdaJEPATrainer(
-        wm=wm,
-        lr=adapt.lr,
-        steps=adapt.steps,
-        optimizer_name=adapt.optimizer,
-        finetune_encoder=adapt.finetune_encoder,
-        last_layer_only=adapt.last_layer_only,
-        encoder_lr=adapt.encoder_lr,
-        encoder_last_layer_only=adapt.encoder_last_layer_only,
-        persistent_optimizer=adapt.persistent_optimizer,
-    )
+    buffer = hydra.utils.instantiate(cfg.buffer)
+    trainer = hydra.utils.instantiate(cfg.updater, wm=wm)
 
     targets, pool_sizes = stream_targets(
         cfg.data_root, cfg.scenario.blocks, cfg.goals, cfg.heldout, cfg.seed
     )
+    if len(targets) * cfg.chunks_per_target < cfg.steps:
+        raise ValueError(f"{len(targets)} targets hold fewer than steps={cfg.steps} chunks")
     log.info(f"{len(targets)} targets; stream pool per shape: {pool_sizes}")
     t0 = time.perf_counter()
     probes = probe_segments(
@@ -210,7 +202,8 @@ def main(cfg: OmegaConf):
                 + " ".join(f"{g}={d['z_loss']:.5f}" for g, d in means.items())
                 + f" ({time.perf_counter() - t0:.1f}s)"
             )
-        if step in cfg.checkpoint_steps:
+        every = cfg.checkpoint_every
+        if every is not None and (step % every == 0 or step == cfg.steps):
             path = run_dir / "checkpoints" / f"model_step{step}.pth"
             _save_checkpoint(wm, path, step)
             log.info(f"Saved {path}")
@@ -242,10 +235,12 @@ def main(cfg: OmegaConf):
         wandb.log({"step": step, "video/stream": wandb.Video(str(path), format="mp4")})
         log.info(f"Saved {path} ({time.perf_counter() - t0:.1f}s)")
 
-    step, env_step, n_interventions, loss = 0, 0, 0, None
+    step, updates, env_step, n_interventions, n_contact_steps, loss = 0, 0, 0, 0, 0, None
     evaluate(step, 0)
     for target_idx, (segment_idx, segment) in enumerate(targets):
-        t_target = time.perf_counter()
+        if step == cfg.steps:
+            break
+        t_target, first_step = time.perf_counter(), step + 1
         start, _, obses, goal_states = replay(goal_env, segment, cfg.seed)
         obs_g = {k: v[None, -1:] for k, v in obses.items()}  # the replay's last frame
         if per_task or target_idx == 0:  # a never-reset world starts once, at the first target
@@ -257,7 +252,8 @@ def main(cfg: OmegaConf):
         policy.set_task({"obs_g": obs_g})
         video.set_task(target_idx, len(targets), goal_states[-1], segment["shape"])
         states, executed, chunk_losses, interventions = [state], [], [], []  # the stream record
-        for chunk in range(cfg.chunks_per_target):
+        contacts = []
+        for chunk in range(min(cfg.chunks_per_target, cfg.steps - step)):
             frames, env_actions, jumped = [obs], [], False
             for _ in range(frameskip):
                 env_action = policy.act(env, obs)
@@ -265,6 +261,7 @@ def main(cfg: OmegaConf):
                     env_action = clip_to_arena(env, env_action)
                 obs, _, _, info = env.step(env_action)
                 state = info["state"]
+                contacts.append(info.get("n_contacts"))  # PushTEnv's; other envs lack it
                 env_step += 1
                 shift = None if per_task else escape_shift(env.block)
                 if shift is not None:
@@ -285,7 +282,7 @@ def main(cfg: OmegaConf):
                 frames.append(obs)
                 env_actions.append(env_action)
                 states.append(state)
-                clip = video.add(obs["visual"], step, loss)
+                clip = video.add(obs["visual"], updates, loss)
                 if clip:
                     save_video(clip, step)
             if jumped:  # the frames jump inside this chunk: it and the buffer are dropped
@@ -300,16 +297,24 @@ def main(cfg: OmegaConf):
             if hasattr(policy, "observe"):  # takes the chunk just executed; may return stats
                 stats = policy.observe(*buffer.chunks()) or {}
 
-            row = {"step": step + 1, "target": target_idx, "chunk": chunk, **stats}
-            row.update(adapt_once())
             step += 1
+            chunk_contacts = sum((n or 0) > 0 for n in contacts[-frameskip:])
+            n_contact_steps += chunk_contacts
+            row = {"step": step, "target": target_idx, "chunk": chunk, **stats}
+            if step % cfg.update_every == 0:
+                row.update(adapt_once())
+                updates += trainer.steps > 0 and "train/adajepa_loss" in row  # none if frozen
+            row["updates"] = updates
+            row["explore/contact_steps"] = chunk_contacts  # env steps with a contact
+            row["explore/contact_steps_total"] = n_contact_steps
             if not per_task:
                 row["stream/interventions"] = n_interventions  # cumulative
             _write(files["updates"], row)
             wandb.log(row)
             executed += env_actions
-            loss = row.get("train/adajepa_loss")  # None without an update
-            chunk_losses.append(loss)
+            chunk_losses.append(row.get("train/adajepa_loss"))  # None without an update
+            if step % cfg.update_every == 0:  # a skipped step keeps the video's last loss
+                loss = chunk_losses[-1]
             evaluate(step, target_idx)
         stream_row = {  # replaying the float32 actions from init_state re-renders the frames
             "target": target_idx,
@@ -322,7 +327,8 @@ def main(cfg: OmegaConf):
             "states": np.stack(states).tolist(),
             "chunk_starts": list(range(0, len(executed), frameskip)),
             "adajepa_loss": chunk_losses,
-            "steps": [step - cfg.chunks_per_target + 1, step],
+            "n_contacts": contacts,  # per env step; None in an env without the count
+            "steps": [first_step, step],
         }
         if not per_task:  # the run replays from the first start_state, each shift re-applied
             stream_row["interventions"] = interventions  # (and reindexed) after its env_step
