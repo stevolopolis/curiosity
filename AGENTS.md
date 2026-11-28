@@ -61,6 +61,11 @@ and merged like any other change.
     the rollout: per step, the Gaussian-channel capacity from the action to the predicted next
     token, by water-filling on its exact Jacobian, under the warm-up's one-step error as noise;
     after contact play. `observe` returns the empowerment of the newest real transition.
+  - `dns_hanqi.py`: `DNSPolicy`, CEM maximizing each predicted token's Dominated Novelty
+    Search score against an archive of the stream's real transitions: its mean distance in
+    block pose (as a second head predicts it) to its k nearest members at least as fit, the
+    fitness being `ProgressPolicy`'s learning progress; after contact play. It needs an
+    adapting model.
   - `buffer.py`: the update buffer, AdaJEPA's merged recent-N chunks (`buffer.replay_buffer`).
   - `updaters.py`: what each updater trains. `adajepa`: AdaJEPA's update (`AdaJEPATrainer`);
     `full_layers`: the same on the whole predictor and encoder; `full` (`FullFinetuner`, the

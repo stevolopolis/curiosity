@@ -7,8 +7,9 @@ top of ProgressPolicy (online/curiosity.py), whose replay and learning-progress 
 - a solution is a real transition of the stream, its window as ProgressPolicy's replay holds it;
 - its fitness is the learning progress that ProgressPolicy's head g predicts at its z_hat;
 - its descriptor is the block's pose (x, y, cos t, sin t, cos 4t, sin 4t) as a second head h
-  predicts it from z_hat. h regresses the pose the env shows at each transition's end; where a
-  block's symmetry hides an angle term (the square's t, the Z's), that term regresses to 0;
+  predicts it from z_hat. h regresses the pose the env shows at each transition's end, read in
+  observe, right after the chunk; where a block's symmetry hides an angle term (the square's t,
+  the Z's), that term regresses to 0;
 - the archive keeps the archive_size transitions with the highest competition scores. At every
   chunk start, after the heads train, it re-scores its members and the newest transition under
   the current predictor and heads, and keeps the best;
@@ -46,31 +47,27 @@ class DNSPolicy(ProgressPolicy):
                 nn.Linear(hidden, POSE_DIM),
             ).to(self.device)
         self._pose_opt = torch.optim.Adam(self._pose_head.parameters(), lr=lr)
-        self._pose_rng = torch.Generator().manual_seed(seed)  # h's batches, apart from g's
+        self._pose_rng = torch.Generator().manual_seed(seed + 1)  # h's batches, not g's
         self.archive_size = archive_size
         self.knn = knn
         self._pose = torch.zeros(0, POSE_DIM, device=self.device)  # h's targets, per replay entry
-        self._pose_now = None  # the block's pose at the current env step
+        self._env = None  # the stream's env, as act last saw it
+        self._pending_pose = None  # the pending transition's end pose, read in observe
         self._arch_ctx, self._arch_len = self._ctx[:0], self._len[:0]  # the archive's windows
         self._arch_f = torch.zeros(0, device=self.device)  # their fitness, descriptors, scores
         self._arch_d = torch.zeros(0, POSE_DIM, device=self.device)
         self._arch_s = torch.zeros(0, device=self.device)
         self._accept = None  # whether the newest transition entered the archive
 
-    def set_task(self, task):
-        super().set_task(task)
-        if not self.arena_clip:  # the env restarts: the pending transition's end pose is gone
-            self._pending = None
-
     def act(self, env, obs):
-        """Read the block's pose, which obs shows, then act as ProgressPolicy does."""
-        self._pose_now = _block_pose(env, self.device)
+        """Keep the env, whose block observe reads, then act as ProgressPolicy does."""
+        self._env = env
         return super().act(env, obs)
 
     def _add(self, ctx, length, y):
-        """Append transitions, and the block's pose at their end: this chunk start's."""
+        """Append transitions, and the block's pose at their end, as observe read it."""
         super()._add(ctx, length, y)
-        self._pose = torch.cat([self._pose, self._pose_now])[-self.replay_size :]
+        self._pose = torch.cat([self._pose, self._pending_pose])[-self.replay_size :]
 
     def _train(self):
         """g's train_steps Adam steps, then h's, each on a batch of the replay."""
@@ -118,9 +115,13 @@ class DNSPolicy(ProgressPolicy):
 
     @torch.no_grad()
     def observe(self, obs_buffer, act_buffer):
-        """ProgressPolicy's stats, plus the archive's: its size, whether the transition scored at
-        this chunk's start entered it, and its members' mean pairwise descriptor distance."""
+        """Hold the newest transition, as ProgressPolicy does, with the block's pose that the env
+        shows at its end; return ProgressPolicy's stats, plus the archive's: its size, whether
+        the transition scored at this chunk's start entered it, and its members' mean pairwise
+        descriptor distance."""
         stats = super().observe(obs_buffer, act_buffer)
+        if self._pending is not None:  # the loop runs no env step between the chunk and observe
+            self._pending_pose = _block_pose(self._env, self.device)
         if len(self._arch_d):
             stats["policy/dns_archive"] = len(self._arch_d)
         if len(self._arch_d) > 1:
