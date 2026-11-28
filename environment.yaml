@@ -194,7 +194,7 @@ dependencies:
       - proglog==0.1.10
       - promise==2.3
       - prompt-toolkit==3.0.50
-      - protobuf==4.25.8
+      - protobuf==4.21.12
       - psutil==5.9.8
       - ptyprocess==0.7.0
       - pure-eval==0.2.3
@@ -252,7 +252,7 @@ dependencies:
       - tensorflow-graphics==2021.12.3
       - tensorflow-hub==0.16.1
       - tensorflow-io-gcs-filesystem==0.37.0
-      - tensorflow-metadata==1.15.0
+      - tensorflow-metadata==1.17.2
       - tensorflow-probability==0.23.0
       - tensorflow-text==2.15.0
       - tensorstore==0.1.45
