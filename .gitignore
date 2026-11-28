@@ -5,6 +5,7 @@ figures
 data
 wandb
 checkpoints
+.conda
 *.slurm
 *.sh
 # env/wall/data is a source package (WallDatasetConfig, layouts), not a dataset dir

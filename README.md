@@ -4,20 +4,33 @@ Which exploration policy teaches a JEPA world model best (issue #12)? The pretra
 explores a never-reset world with a curiosity policy, adapts on what it collects, and is scored
 by MPC on held-out goals. The AdaJEPA README follows below.
 
+## Setup
+
+Everything a run needs lives in the repo, gitignored. From the repo root:
+
+- the release: download it into `checkpoints/` and `data/` (see
+  [Released Checkpoints and Eval Data](#released-checkpoints-and-eval-data)). The online configs
+  read `checkpoints/pushobj_shape_shift` and `data/pushobj_eval` by default;
+- the env, in `.conda`:
+
+  ```bash
+  conda env create -f environment.yaml -p .conda
+  conda env config vars set PYTHONNOUSERSITE=1 -p .conda  # load nothing from ~/.local
+  conda activate ./.conda
+  ```
+
 ## Get started with a contact policy baseline
 
 Scripted contact play in the square's never-reset world, with AdaJEPA adapting on what it
 collects: 2000 steps, a checkpoint every 200, each scored by MPC on 50 held-out goals per shape.
-From the repo root, on a GPU; `<release>` is the AdaJEPA release (`checkpoints/`, `data/`; see
-[Released Checkpoints and Eval Data](#released-checkpoints-and-eval-data)).
+From the repo root, on a GPU, with the env active ([Setup](#setup)).
 
 ```bash
 RUN=eval_outputs/online/contact-baseline/contact-square-continuous_seed0
 
 # 1. the online phase (a rerun into an existing $RUN fails: remove it or change seed)
 python online_train.py policy=contact scenario=square_continuous \
-  +experiment=exploration/adapting steps=2000 checkpoint_every=200 wandb.group=contact-baseline \
-  ckpt_base_path=<release>/checkpoints/pushobj_shape_shift data_root=<release>/data/pushobj_eval
+  +experiment=exploration/adapting steps=2000 checkpoint_every=200 wandb.group=contact-baseline
 
 # 2. in a second shell, on a GPU: MPC success at steps 0, 200, ..., 2000 as each checkpoint lands
 until [ -f $RUN/.hydra/config.yaml ]; do sleep 10; done
@@ -41,9 +54,8 @@ python analysis/behaviour.py --table $RUN=contact
 ```bash
 # the online phase: one run = scenario x policy x seed, into
 # eval_outputs/online/<wandb.group>/<policy>-<scenario>_seed<seed>
-python online_train.py ckpt_base_path=<release>/checkpoints/pushobj_shape_shift \
-  data_root=<release>/data/pushobj_eval scenario=square_continuous \
-  policy=disagree +experiment=exploration/adapting steps=2000
+python online_train.py scenario=square_continuous policy=disagree \
+  +experiment=exploration/adapting steps=2000
 # beside it: each checkpoint's MPC success, as it is saved
 python online_eval.py run_dir=<run dir> step=watch
 ```
@@ -270,8 +282,7 @@ Push-T and is never reset, while a data-collection policy picks its actions. See
 the layout, the commands and the contribution process.
 
 ```bash
-python online_train.py policy=goal scenario=square \
-    ckpt_base_path=$REPO/checkpoints/pushobj_shape_shift data_root=$REPO/data/pushobj_eval
+python online_train.py policy=goal scenario=square
 ```
 
 ## Acknowledgement

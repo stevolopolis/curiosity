@@ -94,7 +94,11 @@ and merged like any other change.
 
 ## Running
 
-- Env: `conda env create -f environment.yaml` (Python 3.9).
+- Everything a run needs lives in the repo: the release in `checkpoints/` and `data/` at the repo
+  root and the env in `.conda`, both gitignored. Commands, configs and docs never point outside
+  the repo.
+- Env: `conda env create -f environment.yaml -p .conda`, `conda env config vars set
+  PYTHONNOUSERSITE=1 -p .conda`, then `conda activate ./.conda` (Python 3.9).
 - Eval, from the repo root:
 
   ```bash
@@ -117,8 +121,7 @@ and merged like any other change.
 - An online run, from the repo root:
 
   ```bash
-  python online_train.py policy=goal scenario=square \
-      ckpt_base_path=$PWD/checkpoints/pushobj_shape_shift data_root=$PWD/data/pushobj_eval
+  python online_train.py policy=goal scenario=square
   ```
 
   It logs in wandb's shared mode, so later jobs can log into the same run;

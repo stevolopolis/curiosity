@@ -9,9 +9,9 @@ hydra:
   run:
     dir: eval_outputs/online/${wandb.group}/${policy.name}-${scenario.name}_seed${seed}
 
-ckpt_base_path: null          # released model dir (contains hydra.yaml + checkpoints/)
+ckpt_base_path: ${repo_root:}/checkpoints/pushobj_shape_shift  # released: hydra.yaml + checkpoints/
 model_epoch: latest
-data_root: null               # e.g. <release>/data/pushobj_eval (val_<shape>/plan_targets.pkl)
+data_root: ${repo_root:}/data/pushobj_eval  # released: val_<shape>/plan_targets.pkl
 
 seed: 0                       # target draw, the policy's draws
 steps: 2000                   # loop steps, one chunk each, over the scenario's first targets

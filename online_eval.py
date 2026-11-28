@@ -12,7 +12,7 @@ step 0. With step=null it prints the table alone. With step=watch it scores each
 appears, polling the run dir, until <run_dir>/done marks the run's end and every checkpoint is
 scored.
 
-usage (worktree root, ts env, GPU):
+usage (repo root, the repo's .conda env, GPU):
   python online_eval.py run_dir=<run dir> step=<step | watch>
 """
 
