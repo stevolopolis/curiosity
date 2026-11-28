@@ -28,7 +28,12 @@ and merged like any other change.
   world: `per_task` restarts the env per target and empties the buffer; `never` runs one world
   of one shape, each target starting where the last ended (`square_continuous.yaml`). There the
   loop clips each action into the arena and puts back a block pushed out through a wall.
-- `online/`: its plug-ins and helpers.
+- `online_eval.py`: frozen-MPC success of one checkpoint step of an online run on the goals the
+  stream left out, to `<run_dir>/success/step<k>.json` and into the training's wandb run, while
+  it trains or after; one job per step (Hydra; `conf/online/eval.yaml`). With `step=null` it
+  prints the run's table: successes per step and shape group, with a paired sign test against
+  step 0.
+- `online/`: their plug-ins and helpers.
   - `policies.py`: the data-collection policies: `GoalPolicy` (CEM toward the target's goal
     frame), `RandomPolicy`, `ContactPolicy` (scripted contact play: go behind the block, push
     it, repeat). In a never-reset world, `arena_projection` makes CEM plan only the actions the
@@ -39,6 +44,7 @@ and merged like any other change.
   - `evals.py`: the world model's loss terms on the update buffer and held-out segments, and the
     held-out latents' std and effective rank.
   - `video.py`: the stream's clips, with the task's goal drawn in.
+  - `success.py`: the success eval's workspaces, and the paired sign test against step 0.
 - `planning/`:
   - `adajepa.py`: `AdaJEPATrainer`, the test-time update. Each `finetune` call builds a fresh
     optimizer, unless `persistent_optimizer` keeps one across calls until `reset()`.
