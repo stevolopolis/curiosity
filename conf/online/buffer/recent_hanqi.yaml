@@ -1,0 +1,3 @@
+# Hanqi's starting buffer: adajepa.yaml's last N chunks since the last break, merged
+_target_: online.buffer_hanqi.RecentBuffer
+replay_buffer: recent5        # 'recent<N>', as in adajepa.yaml
