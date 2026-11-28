@@ -10,10 +10,8 @@ defaults:
 updater:
   steps: 0                    # finetune returns at once
 steps: 2000
-checkpoint_every: null
-heldout:
-  every: 1000000              # past the run's end: step 0 alone
-  steps: []
+eval:
+  every: null                 # held-out losses at step 0 alone, no checkpoints
 video:
   every: 1000                 # the default: env steps per clip
 wandb:

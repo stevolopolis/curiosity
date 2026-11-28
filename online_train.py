@@ -8,10 +8,11 @@ steps, a chunk of one model step each, over the first targets. Per target, the p
 (conf/online/buffer/; online/buffer.py: the merged recent-N buffer, as AdaJEPAMPCPlanner keeps
 it), and every update_every chunks the updater (conf/online/updater/; online/updaters.py) runs
 finetune once on its batch. Logged against the loop step, the `step` field of every wandb row:
-the model's own loss terms on the buffer's batch and on held-out segments of every shape, the
-held-out latents' std and effective rank, to catch collapse, and the env steps with a contact
-(explore/contact_steps). Checkpoints are saved in the released format every checkpoint_every
-steps and at the last, so plan.py loads the run dir. Every video.every env steps,
+the model's own loss terms on the buffer's batch, and the env steps with a contact
+(explore/contact_steps). At step 0, every eval.every steps and at the last: the loss terms on
+held-out segments of every shape and the held-out latents' std and effective rank, to catch
+collapse, and a checkpoint in the released format, so plan.py loads the run dir. With eval.every
+null, the held-out terms at step 0 alone and no checkpoints. Every video.every env steps,
 the frames so far, with the task's goal drawn in, go to video/env_step<k>.mp4 and to wandb
 (video/stream). The wandb run is in shared mode, so online_eval.py jobs log each checkpoint's
 success into it while it trains; WANDB_MODE=disabled or offline keeps that mode instead.
@@ -125,7 +126,7 @@ def main(cfg: OmegaConf):
     trainer = hydra.utils.instantiate(cfg.updater, wm=wm)
 
     targets, pool_sizes = stream_targets(
-        cfg.data_root, cfg.scenario.blocks, cfg.goals, cfg.heldout, cfg.seed
+        cfg.data_root, cfg.scenario.blocks, cfg.eval.goals, cfg.eval.heldout, cfg.seed
     )
     if len(targets) * cfg.chunks_per_target < cfg.steps:
         raise ValueError(f"{len(targets)} targets hold fewer than steps={cfg.steps} chunks")
@@ -136,9 +137,9 @@ def main(cfg: OmegaConf):
         preprocessor,
         frameskip,
         cfg.data_root,
-        [s for shapes in cfg.shape_groups.values() for s in shapes],
-        cfg.heldout.n_segments,
-        cfg.heldout.seed,
+        [s for shapes in cfg.eval.shape_groups.values() for s in shapes],
+        cfg.eval.heldout.n_segments,
+        cfg.eval.heldout.seed,
     )
     log.info(f"Replayed held-out segments in {time.perf_counter() - t0:.1f}s")
     policy = hydra.utils.instantiate(
@@ -175,9 +176,12 @@ def main(cfg: OmegaConf):
     wandb.define_metric("*", step_metric="step")  # plot on the logged step; shared drops step=
 
     def evaluate(step, target):
-        if step % cfg.heldout.every == 0 or step in cfg.heldout.steps:
+        """Held-out losses and a checkpoint at step 0, every eval.every steps and the last; with
+        eval.every null, the held-out losses at step 0 alone."""
+        every = cfg.eval.every
+        if step == 0 or (every is not None and (step % every == 0 or step == cfg.steps)):
             t0 = time.perf_counter()
-            means, z_losses, latents = heldout_losses(trainer, probes, cfg.shape_groups)
+            means, z_losses, latents = heldout_losses(trainer, probes, cfg.eval.shape_groups)
             row = {
                 "step": step,
                 "target": target,
@@ -202,11 +206,10 @@ def main(cfg: OmegaConf):
                 + " ".join(f"{g}={d['z_loss']:.5f}" for g, d in means.items())
                 + f" ({time.perf_counter() - t0:.1f}s)"
             )
-        every = cfg.checkpoint_every
-        if every is not None and (step % every == 0 or step == cfg.steps):
-            path = run_dir / "checkpoints" / f"model_step{step}.pth"
-            _save_checkpoint(wm, path, step)
-            log.info(f"Saved {path}")
+            if every is not None:
+                path = run_dir / "checkpoints" / f"model_step{step}.pth"
+                _save_checkpoint(wm, path, step)
+                log.info(f"Saved {path}")
 
     def adapt_once():
         """One update on the buffer's batch: its row's train/* fields; none without a batch."""
