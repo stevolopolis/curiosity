@@ -1,3 +1,160 @@
+# Curiosity: online exploration with AdaJEPA
+
+Which exploration policy teaches a JEPA world model best (issue #12)? The pretrained model
+explores a never-reset world with a curiosity policy, adapts on what it collects, and is scored
+by MPC on held-out goals. The AdaJEPA README follows below.
+
+## Get started with a contact policy baseline
+
+Scripted contact play in the square's never-reset world, with AdaJEPA adapting on what it
+collects: 2000 steps, a checkpoint every 200, each scored by MPC on 50 held-out goals per shape.
+From the repo root, on a GPU; `<release>` is the AdaJEPA release (`checkpoints/`, `data/`; see
+[Released Checkpoints and Eval Data](#released-checkpoints-and-eval-data)).
+
+```bash
+RUN=eval_outputs/online/contact-baseline/contact-square-continuous_seed0
+
+# 1. the online phase (a rerun into an existing $RUN fails: remove it or change seed)
+python online_train.py policy=contact scenario=square_continuous \
+  +experiment=exploration/adapting steps=2000 checkpoint_every=200 wandb.group=contact-baseline \
+  ckpt_base_path=<release>/checkpoints/pushobj_shape_shift data_root=<release>/data/pushobj_eval
+
+# 2. in a second shell, on a GPU: MPC success at steps 0, 200, ..., 2000 as each checkpoint lands
+until [ -f $RUN/.hydra/config.yaml ]; do sleep 10; done
+python online_eval.py run_dir=$RUN step=watch
+
+# 3. the success table: per step and shape group, against step 0 (paired sign test)
+python online_eval.py run_dir=$RUN step=null
+
+# 4. the whole stream as a GIF (its 10 clips of 1000 env steps), and the behaviour table
+python analysis/behaviour_gif.py contact.gif stream $RUN=contact
+python analysis/behaviour.py --table $RUN=contact
+```
+
+- Success lands in `$RUN/success/step<k>.json` and as `success/*` in the run's wandb page (group
+  `contact-baseline`), beside `explore/contact_steps` and `train/*`.
+- Each checkpoint plans 250 goals, so the watcher keeps scoring after training ends.
+- `WANDB_MODE=disabled` runs without wandb.
+
+## How a run goes
+
+```bash
+# the online phase: one run = scenario x policy x seed, into
+# eval_outputs/online/<wandb.group>/<policy>-<scenario>_seed<seed>
+python online_train.py ckpt_base_path=<release>/checkpoints/pushobj_shape_shift \
+  data_root=<release>/data/pushobj_eval scenario=square_continuous \
+  policy=disagree +experiment=exploration/adapting steps=2000
+# beside it: each checkpoint's MPC success, as it is saved
+python online_eval.py run_dir=<run dir> step=watch
+```
+
+In pseudocode:
+
+```python
+# online_train.py
+wm = load_model(ckpt)                             # plan.py
+buffer = instantiate(cfg.buffer)                  # conf/online/buffer/ -> online/buffer.py
+updater = instantiate(cfg.updater, wm=wm)         # conf/online/updater/ -> planning/adajepa.py
+policy = instantiate(cfg.policy, wm=wm)           # conf/online/policy/ -> online/curiosity.py, ...
+targets = stream_targets(cfg.scenario)            # online/stream.py
+obs = env.prepare(seed, targets[0].start)         # never reset: the world starts once
+save(checkpoints/model_step0.pth)
+for step in 1..steps:
+    if a new target starts: policy.set_task(target.goal)      # every chunks_per_target steps
+    for _ in range(frameskip):                    # one chunk = 5 env steps
+        obs, info = env.step(clip_to_arena(policy.act(env, obs)))
+        record(info["n_contacts"])
+        if the block escaped: put it back         # an intervention
+    buffer.clear() if the chunk had an intervention else buffer.add(chunk)
+    policy.observe(*buffer.chunks())              # the policy's newest transition
+    if step % update_every == 0:
+        updater.finetune(*buffer.batch())         # AdaJEPA: adapt the world model
+    log(train/*, explore/contact_steps)           # updates.jsonl + wandb
+    if step % heldout.every == 0:
+        log(heldout_losses())                     # online/evals.py
+    if step % checkpoint_every == 0 or step == steps:
+        save(checkpoints/model_step<step>.pth)
+    if the target ends: append its stream.jsonl row   # actions, states, n_contacts, interventions
+touch(done)
+
+# online_eval.py step=watch, beside it
+while not (done and every checkpoint scored):
+    for each new checkpoints/model_step<k>.pth:
+        success = frozen MPC on the held-out goals    # online/success.py -> plan.py
+        write success/step<k>.json; log it into the training's wandb run
+```
+
+Afterwards: [Analysis](#analysis).
+
+## Configs
+
+Hydra composes `online_train.py`'s config from `conf/online/train.yaml`, then the overlay, then
+the command line:
+
+```
+conf/online/train.yaml               root: steps, update_every, checkpoint_every, chunks_per_target,
+│                                    goals, shape_groups, heldout, video, wandb, seed
+├─ policy:   policy/<name>.yaml      policy=<name>; _target_ is the policy class
+│   ├─ contact@contact               the warm-up policy, nested under policy.contact
+│   └─ plan_cfg: conf/adajepa_plan_cem_pushobj.yaml   loaded by the policy: its CEM settings
+├─ scenario: scenario/<name>.yaml    scenario=<name>; the target blocks and the reset mode
+├─ buffer:   buffer/adajepa.yaml     buffer=<name>; _target_: online.buffer.UpdateBuffer
+├─ updater:  updater/adajepa.yaml    updater=<name>; _target_: planning.adajepa.AdaJEPATrainer
+└─ +experiment=exploration/<frozen|adapting>   @package _global_ overlay; adapting includes frozen
+<ckpt_base_path>/hydra.yaml          the released model's own config (env, frameskip, encoder);
+                                     read at runtime, copied into the run dir
+```
+
+`online_eval.py` reads `conf/online/eval.yaml` (its MPC: `plan_cfg` plus planner overrides), the
+run's saved `.hydra/config.yaml` (goals, shape_groups, data_root, wandb) and its `hydra.yaml`
+(the model).
+
+## Analysis
+
+Both scripts take run dirs and need no GPU.
+
+```bash
+# behaviour.py: numbers from each run's stream.jsonl (+ updates.jsonl for the loss plots)
+python analysis/behaviour.py [--window <tasks>] <run dir> [...]       # a JSON summary per run
+python analysis/behaviour.py --table <run dir>[=<title>] [...]        # a markdown table
+python analysis/behaviour.py --plot <out.png> --col=<title> <run dir>=<title> [...]
+python analysis/behaviour.py --plot-loss | --plot-disagreement <out.png> --col=<title> ...
+# env: STEPS=<k> reads each run's first k steps; WINDOW=<k> sets the plots' window (50)
+
+# behaviour_gif.py: a GIF grid from each run's saved video clips (video/env_step<k>.mp4)
+python analysis/behaviour_gif.py <out.gif> <env_step> <run dir> [...]                # one clip
+python analysis/behaviour_gif.py <out.gif> stream <run dir>[@<first>][=<title>] [...] # streams
+# env: COLS (4), STREAM_STRIDE (5 env steps per frame), STREAM_FRAME_MS, STEPS
+```
+
+```python
+# analysis/behaviour.py
+for run in runs:
+    rows = <run>/stream.jsonl                     # a row per target; STEPS=<k>: the first k steps
+    per env step, from the states (agent xy | block xy, angle | agent v) and actions:
+        block_moves = |Δ block xy| > 0.5 px or |Δ angle| > 0.01 rad
+        at_wall, in_corner = block (or agent) within 60 px of one wall, of two
+        |a|, agent-block distance, PD target on the arena's edge
+    interventions = len(row["interventions"]) summed
+    print(summary over the stream)                # default
+    print(a row per window of n tasks)            # --window n
+--table: a row per run: mean |a|, mean |a| on steps 101-200, block-moves fraction,
+         wall pushes, the step from which the agent stays parked at a corner
+--plot, --plot-loss, --plot-disagreement: curves over WINDOW-step windows, from stream.jsonl
+         (|a|, block motion) or updates.jsonl (one-step loss, policy/disagreement)
+
+# analysis/behaviour_gif.py
+for run in runs:
+    arm = the run dir's name up to its first '-'
+    label = "contact (heuristic)" for the first policy.warmup steps, else "<arm> (cem|heuristic)"
+    frames = env_step mode: clip env_step<k>.mp4, its first 400 frames, every 2nd
+             stream mode:   every clip in order from step <first>, every STREAM_STRIDE-th frame
+    tiles[run] = [frame x0.4, under its label (+ title, + "step k" in stream mode)]
+for each frame index:
+    grid = that frame's tile of every run, COLS per row
+save the grids as one looping GIF (64 colours)
+```
+
 # AdaJEPA: An Adaptive Latent World Model
 
 **Abstract:** Latent world models enable planning from high-dimensional observations by predicting future states in a compact latent space. However, these models are typically kept frozen at test time: when their predictions become inaccurate, planning can fail, especially under test-time distribution shift. To address this, we propose AdaJEPA, an adaptive latent world model that performs test-time adaptation within the closed loop of model predictive control (MPC). After training, AdaJEPA plans and executes the first action chunk, uses the observed next-state transition as a self-supervised adaptation signal, and replans with the updated model. This closed-loop update continuously recalibrates the world model without additional expert demonstrations. Across a range of goal-reaching tasks, AdaJEPA substantially improves planning success with as few as one gradient step per MPC replanning step.
