@@ -1,0 +1,4 @@
+# the new shape alone
+name: square
+blocks:                       # in order; each block's targets come from its shapes' pools
+  - {shapes: [square], n_targets: 200}

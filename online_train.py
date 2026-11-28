@@ -1,0 +1,290 @@
+"""The online phase: AdaJEPA adapts on a stream of targets and is never reset.
+
+The scenario (conf/online/scenario/) lists blocks of targets, each drawn from the pools of its
+shapes: segments from episodes that no eval goal or held-out segment comes from. Each target is
+a task: the goal its segment's actions reach from its start state. Per target, the policy
+(conf/online/policy/) picks each env step's action, and after each chunk of one model step
+AdaJEPATrainer.finetune runs once on the update buffer (online/buffer.py): the merged recent-N
+buffer, as AdaJEPAMPCPlanner keeps it. Logged against the update count, the `step` field of
+every wandb row: the model's own loss terms on the buffer's batch and on held-out segments of
+every shape, and the held-out latents' std and effective rank, to catch collapse. Checkpoints
+are saved in the released format, so plan.py loads the run dir. Every video.every env steps,
+the frames so far, with the task's goal drawn in, go to video/env_step<k>.mp4 and to wandb
+(video/stream). The wandb run is in shared mode, so online_eval.py jobs log each checkpoint's
+success into it while it trains; WANDB_MODE=disabled or offline keeps that mode instead.
+<run_dir>/done marks the end, just before the wandb run finishes.
+
+Each target restarts the env at its segment's start state, and the buffer empties.
+"""
+
+import json
+import logging
+import os
+import shutil
+import time
+from pathlib import Path
+
+import gym
+import hydra
+import imageio
+import numpy as np
+import torch
+import wandb
+from omegaconf import OmegaConf
+
+from online.buffer import UpdateBuffer
+from online.evals import buffer_losses, heldout_losses
+from online.stream import model_segment, probe_segments, replay, stream_targets
+from online.video import StreamVideo
+from plan import ALL_MODEL_KEYS, load_model, segments_dset
+from planning.adajepa import AdaJEPATrainer
+from preprocessor import Preprocessor
+from utils import aggregate_dct, seed
+
+log = logging.getLogger(__name__)
+
+
+def _grad_norm(params):
+    norms = [p.grad.norm() for p in params if p.grad is not None]
+    return float(torch.stack(norms).norm()) if norms else 0.0
+
+
+def _save_checkpoint(wm, path, step):
+    """Save in the released format: the full modules plus 'epoch'."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {k: getattr(wm, k) for k in ALL_MODEL_KEYS if getattr(wm, k) is not None}
+    payload["epoch"] = step
+    tmp = path.with_suffix(".tmp")
+    torch.save(payload, tmp)
+    os.replace(tmp, path)  # readers never see a partial file
+
+
+def _write(f, row):
+    f.write(json.dumps(row) + "\n")
+    f.flush()
+
+
+@hydra.main(config_path="conf/online", config_name="train")
+def main(cfg: OmegaConf):
+    run_dir = Path(os.getcwd())
+    log.info(f"Online run dir: {run_dir}")
+    files = {  # a rerun into a used run dir fails here
+        name: open(run_dir / f"{name}.jsonl", "x") for name in ("updates", "heldout", "stream")
+    }
+    seed(cfg.seed)
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+
+    model_path = Path(cfg.ckpt_base_path)
+    model_cfg = OmegaConf.load(model_path / "hydra.yaml")
+    wm = load_model(
+        model_path / "checkpoints" / f"model_{cfg.model_epoch}.pth",
+        model_cfg,
+        model_cfg.num_action_repeat,
+        device=device,
+    )
+    wm.eval()  # as BasePlanner leaves it; finetune() switches the adapted modules in and out
+    wm.requires_grad_(False)  # likewise; finetune() enables the adapted parameters
+    shutil.copy(model_path / "hydra.yaml", run_dir / "hydra.yaml")  # plan.py reads it beside
+    frameskip = model_cfg.frameskip
+    dset = segments_dset(model_cfg)
+    preprocessor = Preprocessor(
+        action_mean=dset.action_mean,
+        action_std=dset.action_std,
+        state_mean=dset.state_mean,
+        state_std=dset.state_std,
+        proprio_mean=dset.proprio_mean,
+        proprio_std=dset.proprio_std,
+        transform=dset.transform,
+    )
+    env = gym.make(model_cfg.env.name, *model_cfg.env.args, **model_cfg.env.kwargs).unwrapped
+    goal_env = gym.make(  # renders the targets' replays off the stream env
+        model_cfg.env.name, *model_cfg.env.args, **model_cfg.env.kwargs
+    ).unwrapped
+
+    adapt = cfg.adapt
+    buffer = UpdateBuffer(adapt.replay_buffer)
+    trainer = AdaJEPATrainer(
+        wm=wm,
+        lr=adapt.lr,
+        steps=adapt.steps,
+        optimizer_name=adapt.optimizer,
+        finetune_encoder=adapt.finetune_encoder,
+        last_layer_only=adapt.last_layer_only,
+        encoder_lr=adapt.encoder_lr,
+        encoder_last_layer_only=adapt.encoder_last_layer_only,
+        persistent_optimizer=adapt.persistent_optimizer,
+    )
+
+    targets, pool_sizes = stream_targets(
+        cfg.data_root, cfg.scenario.blocks, cfg.goals, cfg.heldout, cfg.seed
+    )
+    log.info(f"{len(targets)} targets; stream pool per shape: {pool_sizes}")
+    t0 = time.perf_counter()
+    probes = probe_segments(
+        env,
+        preprocessor,
+        frameskip,
+        cfg.data_root,
+        [s for shapes in cfg.shape_groups.values() for s in shapes],
+        cfg.heldout.n_segments,
+        cfg.heldout.seed,
+    )
+    log.info(f"Replayed held-out segments in {time.perf_counter() - t0:.1f}s")
+    policy = hydra.utils.instantiate(
+        cfg.policy,
+        wm=wm,
+        preprocessor=preprocessor,
+        frameskip=frameskip,
+        action_dim=dset.action_dim * frameskip,
+        seed=cfg.seed,
+    )
+    video = StreamVideo(cfg.video.every, cfg.policy.name, cfg.scenario.name)
+
+    config = OmegaConf.to_container(cfg, resolve=True)
+    for key in ("policy", "scenario"):  # name columns; the full blocks under <key>_cfg
+        config[f"{key}_cfg"] = config[key]
+        config[key] = config[key]["name"]
+    config["gpu"] = torch.cuda.get_device_name() if torch.cuda.is_available() else "cpu"
+    config["pool_size"] = pool_sizes
+    wandb.init(
+        project=cfg.wandb.project,
+        entity=cfg.wandb.entity,
+        group=cfg.wandb.group,
+        name=run_dir.name,
+        config=config,
+        dir=str(run_dir),
+        settings=(  # let eval jobs write too; honour WANDB_MODE, which mode= overrides
+            None
+            if os.environ.get("WANDB_MODE") in ("disabled", "offline")
+            else wandb.Settings(mode="shared", x_primary=True, x_label="train")
+        ),
+    )
+    wandb.define_metric("step")
+    wandb.define_metric("*", step_metric="step")  # plot on the logged step; shared drops step=
+
+    def evaluate(step, target):
+        if step % cfg.heldout.every == 0 or step in cfg.heldout.steps:
+            t0 = time.perf_counter()
+            means, z_losses, latents = heldout_losses(trainer, probes, cfg.shape_groups)
+            row = {
+                "step": step,
+                "target": target,
+                "loss": means,
+                "latent": latents,
+                "segment_z_loss": z_losses,
+            }
+            _write(files["heldout"], row)
+            wandb.log(
+                {
+                    "step": step,
+                    **{
+                        f"heldout/{g}/{k}": v
+                        for terms in (means, latents)
+                        for g, d in terms.items()
+                        for k, v in d.items()
+                    },
+                }
+            )
+            log.info(
+                f"heldout step={step} z_loss "
+                + " ".join(f"{g}={d['z_loss']:.5f}" for g, d in means.items())
+                + f" ({time.perf_counter() - t0:.1f}s)"
+            )
+        if step in cfg.checkpoint_steps:
+            path = run_dir / "checkpoints" / f"model_step{step}.pth"
+            _save_checkpoint(wm, path, step)
+            log.info(f"Saved {path}")
+
+    def adapt_once():
+        """One update on the buffer's batch: its row's train/* fields; none without a batch."""
+        batch = buffer.batch()
+        if batch is None:  # no chunk yet: no update
+            return {}
+        obs_seqs, act_seqs = batch
+        row = {f"train/{k}": v for k, v in buffer_losses(trainer, obs_seqs, act_seqs).items()}
+        step_losses = trainer.finetune(obs_seqs, act_seqs, merge=True)
+        row.update(
+            {
+                "train/adajepa_loss": step_losses[-1] if step_losses else 0.0,
+                "train/grad_norm/predictor": _grad_norm(wm.predictor.parameters()),
+                "train/grad_norm/encoder": _grad_norm(wm.encoder.parameters()),
+                "train/weight_drift": trainer.drift(),
+            }
+        )
+        return row
+
+    def save_video(clip, step):
+        t0 = time.perf_counter()
+        path = run_dir / "video" / f"env_step{video.env_step}.mp4"
+        path.parent.mkdir(exist_ok=True)
+        fps = env.metadata["video.frames_per_second"]  # the env's control rate: real time
+        imageio.mimwrite(path, clip, fps=fps, codec="libx264", quality=8, macro_block_size=2)
+        wandb.log({"step": step, "video/stream": wandb.Video(str(path), format="mp4")})
+        log.info(f"Saved {path} ({time.perf_counter() - t0:.1f}s)")
+
+    step, loss = 0, None
+    evaluate(step, 0)
+    for target_idx, (segment_idx, segment) in enumerate(targets):
+        t_target = time.perf_counter()
+        start, _, obses, goal_states = replay(goal_env, segment, cfg.seed)
+        obs_g = {k: v[None, -1:] for k, v in obses.items()}  # the replay's last frame
+        env.update_env({"shape": segment["shape"]})
+        obs, state = env.prepare(cfg.seed, start)
+        buffer.clear()  # emptied per target, as per sample in AdaJEPA
+        policy.set_task({"obs_g": obs_g})
+        video.set_task(target_idx, len(targets), goal_states[-1], segment["shape"])
+        states, executed, chunk_losses = [state], [], []  # the stream record
+        for chunk in range(cfg.chunks_per_target):
+            frames, env_actions = [obs], []
+            for _ in range(frameskip):
+                env_action = policy.act(env, obs)
+                obs, _, _, info = env.step(env_action)
+                state = info["state"]
+                frames.append(obs)
+                env_actions.append(env_action)
+                states.append(state)
+                clip = video.add(obs["visual"], step, loss)
+                if clip:
+                    save_video(clip, step)
+            obs_seq, act_seq = model_segment(
+                preprocessor, aggregate_dct(frames), np.stack(env_actions), frameskip
+            )
+            buffer.add(obs_seq, act_seq)
+            row = {"step": step + 1, "target": target_idx, "chunk": chunk}
+            row.update(adapt_once())
+            step += 1
+            _write(files["updates"], row)
+            wandb.log(row)
+            executed += env_actions
+            loss = row.get("train/adajepa_loss")  # None without an update
+            chunk_losses.append(loss)
+            evaluate(step, target_idx)
+        stream_row = {  # replaying the float32 actions from init_state re-renders the frames
+            "target": target_idx,
+            "shape": segment["shape"],
+            "segment_idx": segment_idx,
+            "ep_idx": segment["ep_idx"],
+            "init_state": start.tolist(),
+            "goal_state": goal_states[-1].tolist(),
+            "actions": np.stack(executed).tolist(),
+            "states": np.stack(states).tolist(),
+            "chunk_starts": list(range(0, len(executed), frameskip)),
+            "adajepa_loss": chunk_losses,
+            "steps": [step - cfg.chunks_per_target + 1, step],
+        }
+        _write(files["stream"], stream_row)
+        log.info(
+            f"target {target_idx + 1}/{len(targets)} {segment['shape']} step={step} "
+            f"({time.perf_counter() - t_target:.1f}s)"
+        )
+    clip = video.flush()  # the last, partial segment
+    if clip:
+        save_video(clip, step)
+    for f in files.values():
+        f.close()
+    (run_dir / "done").touch()  # mark the end before finishing: evals finish the run from here
+    wandb.finish()
+
+
+if __name__ == "__main__":
+    main()

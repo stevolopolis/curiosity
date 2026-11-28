@@ -106,6 +106,17 @@ The shape and maze checkpoints ship the VQVAE decoder that was co-trained with t
   <i>Planning with an unseen I shape: AdaJEPA (left, red) reaches the goal; the frozen one (right, blue) does not.</i>
 </p>
 
+## Online Phase
+
+This fork adds an online phase, `online_train.py`: AdaJEPA adapts on a stream of targets in
+Push-T and is never reset, while a data-collection policy picks its actions. See `AGENTS.md` for
+the layout, the commands and the contribution process.
+
+```bash
+python online_train.py policy=goal scenario=square \
+    ckpt_base_path=$REPO/checkpoints/pushobj_shape_shift data_root=$REPO/data/pushobj_eval
+```
+
 ## Acknowledgement
 
 This repository builds on [temporal-straightening](https://github.com/agentic-learning-ai-lab/temporal-straightening) and [DINO-WM](https://github.com/gaoyuezhou/dino_wm). We are grateful to the authors for sharing open-source implementations.
