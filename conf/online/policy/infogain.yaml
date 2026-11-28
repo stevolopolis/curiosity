@@ -1,0 +1,12 @@
+# CEM maximizing the information gain of a last-layer belief, after a contact-play warm-up;
+# the belief assumes a frozen model (adapt.steps=0)
+defaults:
+  - contact@contact           # the warm-up policy: contact.yaml's settings, under policy.contact
+  - _self_
+
+_target_: online.infogain.InfoGainPolicy
+_recursive_: false            # contact is built inside the policy, with its runtime seed
+name: infogain
+plan_cfg: adajepa_plan_cem_pushobj.yaml  # under conf/: its planner.sub_planner is the CEM
+warmup: 100                   # steps of contact play before the CEM takes over
+action_prior: 0.0             # beta: the score is IG - beta/2 sum_t |a_t|^2, normalized a

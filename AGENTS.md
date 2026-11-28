@@ -45,6 +45,10 @@ and merged like any other change.
     the predictor less the current one's; it needs an adapting model. `online_train.py` passes
     each chunk to a policy's `observe`, and logs what it returns (the disagreement, the
     progress).
+  - `infogain.py`: `InfoGainPolicy`, CEM maximizing the information gain of a linear-Gaussian
+    belief over the input of the predictor's last feed-forward layer (the layer AdaJEPA adapts),
+    less an action prior (`action_prior`), after contact play. The belief assumes a frozen
+    model.
   - `buffer.py`: the update buffer, AdaJEPA's merged recent-N chunks (`adapt.replay_buffer`).
   - `stream.py`: the target pools and draws, and segment replay. The eval goals' and the
     held-out segments' episodes stay out of the stream.
