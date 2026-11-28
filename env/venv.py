@@ -292,6 +292,8 @@ def _worker(
                     _encode_obs(env_return[0], obs_bufs)
                     env_return = (None, *env_return[1:])
                 p.send(env_return)
+            elif cmd == "step_multiple":  # the inner env, as rollout, not gym's wrappers
+                p.send(env.step_multiple(data))
             elif cmd == "prepare":
                 obs, state_dct = env.prepare(data[0], data[1])
                 if obs_bufs is not None:
@@ -451,6 +453,9 @@ class SubprocEnvWorker(EnvWorker):
     def prepare(self, seed, init_state):
         self.parent_remote.send(["prepare", (seed, init_state)])
         return self.parent_remote.recv()
+
+    def step_multiple(self, actions):
+        self.parent_remote.send(["step_multiple", actions])
     
     def sample_random_init_goal_states(self, seed):
         self.parent_remote.send(["sample_random_init_goal_states", seed])
@@ -884,6 +889,19 @@ class BaseVectorEnv(object):
         states = np.stack(states)
         return obses, states
     
+    def step_multiple(self, actions):
+        """
+        Step every env on from where it stands, without a reset (SerialVectorEnv's signature).
+        actions: (num_envs, T, action_dim)
+        obses: dict of (num_envs, T, ...); rewards, dones: (num_envs, T); infos: one dict per env
+        """
+        self._assert_is_not_closed()
+        assert len(actions) == self.env_num, (len(actions), self.env_num)
+        for worker, a in zip(self.workers, actions):
+            worker.step_multiple(a)
+        obses, rewards, dones, infos = zip(*[w.parent_remote.recv() for w in self.workers])
+        return aggregate_dct(obses), np.stack(rewards), np.stack(dones), infos
+
     def prepare(self, seeds, init_states):
         self._assert_is_not_closed()
         obs_list = []

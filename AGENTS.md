@@ -23,7 +23,10 @@ and merged like any other change.
   - `adajepa.py`: `AdaJEPATrainer`, the test-time update.
   - `adajepa_mpc.py`: `AdaJEPAMPCPlanner`, MPC with the update in the replan loop. It resets the
     weights before every eval sample.
-  - `mpc.py`, `cem.py`, `gd.py`: the frozen planners.
+  - `mpc.py`, `cem.py`, `gd.py`: the frozen planners. CEM scores all goals' samples in batched
+    rollouts (`rollout_batch` samples per call). `MPCPlanner` can step the envs on from where
+    they stand instead of replaying every action from the start (`replay_env: false`), and
+    replan only the goals not yet reached (`skip_done: true`).
   - `evaluator.py`, `objectives.py`, `image_corruption.py`.
 - `models/`: `visual_world_model.py`, `encoder/resnet.py` (the released checkpoints' encoder),
   `vit.py` (the predictor), `vqvae.py` and `decoder/`, `dino.py` (a DINOv2 encoder).
@@ -50,6 +53,9 @@ and merged like any other change.
     configs). `MPCPlanner` drops the `adapt` block through `**kwargs`. Do not delete the block
     with `~planner.adapt`, as README.md suggests: the run-dir templates read it, so Hydra fails
     with `InterpolationKeyError`.
+  - A frozen eval runs faster with `planner.replay_env=false planner.skip_done=true`; the envs
+    are deterministic, so stepping on reaches the states a replay would. `AdaJEPAMPCPlanner`
+    needs the replay.
   - An AdaJEPA eval of 50 samples takes about 30 min on one GPU and up to 13 GB of host RAM.
 - `plan.py`'s `load_ckpt` builds a DINOv2 encoder on every load, though no released checkpoint
   uses one. `models/dino.py` pins the hub load to commit `81b2b64`: hub `main` uses

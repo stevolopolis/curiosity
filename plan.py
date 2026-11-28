@@ -749,19 +749,23 @@ def planning_main(cfg_dict):
             ]
         )
 
-    plan_workspace = PlanWorkspace(
-        cfg_dict=cfg_dict,
-        wm=model,
-        dset=dset,
-        env=env,
-        env_name=model_cfg.env.name,
-        frameskip=model_cfg.frameskip,
-        wandb_run=wandb_run,
-    )
-    t_after_workspace = time.perf_counter()
-    print(f"[timing] setup_workspace_s={t_after_workspace - t_after_model:.3f}", flush=True)
+    try:
+        plan_workspace = PlanWorkspace(
+            cfg_dict=cfg_dict,
+            wm=model,
+            dset=dset,
+            env=env,
+            env_name=model_cfg.env.name,
+            frameskip=model_cfg.frameskip,
+            wandb_run=wandb_run,
+        )
+        t_after_workspace = time.perf_counter()
+        print(f"[timing] setup_workspace_s={t_after_workspace - t_after_model:.3f}", flush=True)
 
-    logs = plan_workspace.perform_planning()
+        logs = plan_workspace.perform_planning()
+    finally:
+        if isinstance(env, SubprocVectorEnv):
+            env.close()  # stop the workers: they inherit submitit's SIGTERM bypass and hang exit
     t_after_planning = time.perf_counter()
     print(f"[timing] perform_planning_s={t_after_planning - t_after_workspace:.3f}", flush=True)
     print(f"[timing] total_planning_main_s={t_after_planning - t_start:.3f}", flush=True)

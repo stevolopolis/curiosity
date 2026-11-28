@@ -137,12 +137,14 @@ class VWorldModel(nn.Module):
         if self.decoder is not None:
             self.decoder.eval()
 
-    def encode(self, obs, act): 
+    def encode(self, obs, act, z_dct=None): 
         """
         input :  obs (dict): "visual", "proprio", (b, num_frames, 3, img_size, img_size) 
+                 z_dct (dict): encode_obs(obs), when the caller already has it
         output:    z (tensor): (b, num_frames, num_patches, emb_dim)
         """
-        z_dct = self.encode_obs(obs)
+        if z_dct is None:
+            z_dct = self.encode_obs(obs)
         act_emb = self.encode_act(act)
         if self.concat_dim == 0:
             z = torch.cat(
@@ -407,18 +409,21 @@ class VWorldModel(nn.Module):
         return z
 
 
-    def rollout(self, obs_0, act):
+    def rollout(self, obs_0, act, z_obs_0=None):
         """
         input:  obs_0 (dict): (b, n, 3, img_size, img_size)
                   act: (b, t+n, action_dim)
+                z_obs_0 (dict): encode_obs(obs_0), when the caller already has it
         output: embeddings of rollout obs
                 visuals: (b, t+n+1, 3, img_size, img_size)
                 z: (b, t+n+1, num_patches, emb_dim)
         """
-        num_obs_init = obs_0['visual'].shape[1]
+        if z_obs_0 is None:
+            z_obs_0 = self.encode_obs(obs_0)
+        num_obs_init = z_obs_0['visual'].shape[1]
         act_0 = act[:, :num_obs_init]
         action = act[:, num_obs_init:] 
-        z = self.encode(obs_0, act_0)
+        z = self.encode(obs_0, act_0, z_dct=z_obs_0)
         t = 0
         inc = 1
         while t < action.shape[1]:

@@ -23,6 +23,7 @@ from .mpc import MPCPlanner, _cuda_sync
 class AdaJEPAMPCPlanner(MPCPlanner):
     def __init__(self, adapt=None, **kwargs):
         super().__init__(**kwargs)
+        assert self.replay_env, "_extract_adajepa_data slices the replay from state_0"
         adapt = dict(adapt) if adapt else {}
         self.adajepa_finetune_every = adapt.get("finetune_every", 1)
         self.replay_mode, self.replay_size = self._parse_replay_buffer(adapt.get("replay_buffer", False))
