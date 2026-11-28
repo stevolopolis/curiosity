@@ -2,7 +2,7 @@ defaults:
   - policy: goal              # how each env step's action is chosen: conf/online/policy/
   - scenario: square          # the stream's blocks of targets: conf/online/scenario/
   - buffer: adajepa           # what each update trains on: conf/online/buffer/
-  - updater: adajepa          # the update: conf/online/updater/
+  - updater: full             # the update: conf/online/updater/
   - _self_
 
 hydra:

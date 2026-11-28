@@ -1,0 +1,11 @@
+# Full finetuning on pretraining's objective (online/updaters.py's FullFinetuner): the encoder,
+# predictor and action and proprio encoders, with train.py's optimizers and the lrs of the
+# release's hydra.yaml (training:); the decoder stays frozen. online_train.py passes the world
+# model (wm).
+_target_: online.updaters.FullFinetuner
+predictor_lr: 5e-4            # AdamW
+encoder_lr: 1e-5              # Adam
+action_encoder_lr: 5e-4       # one AdamW on the action and proprio encoders
+steps: 1                      # optimizer steps per update; 0: frozen
+persistent_optimizer: true    # the optimizers last the run; false builds fresh ones per update
+ckpt_path: ${ckpt_base_path}/checkpoints/model_${model_epoch}.pth  # optimizer states; null: fresh

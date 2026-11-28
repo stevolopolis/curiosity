@@ -1,0 +1,4 @@
+# AdaJEPA's update (adajepa.yaml) on the whole predictor and the whole encoder
+defaults: [adajepa, _self_]
+last_layer_only: false
+encoder_last_layer_only: false
