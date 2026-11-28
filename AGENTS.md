@@ -24,7 +24,7 @@ and merged like any other change.
   blocks of targets by shape; a policy, `conf/online/policy/<name>.yaml`, picks each env action.
   The run lasts `steps` loop steps, a chunk of one model step each. The buffer
   (`conf/online/buffer/`) takes every chunk; every `update_every` steps the updater
-  (`conf/online/updater/`, AdaJEPA's update) runs once on its batch. A new buffer keeps
+  (`conf/online/updater/`; `online/updaters.py`) runs once on its batch. A new buffer keeps
   `chunks()`: policies' `observe` reads it. Per step it logs the update's loss terms on its batch
   and the env steps with a contact (`explore/contact_steps`), and on held-out segments of every
   shape every `heldout.every` steps; it saves checkpoints in the released format every
@@ -62,6 +62,10 @@ and merged like any other change.
     token, by water-filling on its exact Jacobian, under the warm-up's one-step error as noise;
     after contact play. `observe` returns the empowerment of the newest real transition.
   - `buffer.py`: the update buffer, AdaJEPA's merged recent-N chunks (`buffer.replay_buffer`).
+  - `updaters.py`: what each updater trains. `adajepa`: AdaJEPA's update (`AdaJEPATrainer`);
+    `full_layers`: the same on the whole predictor and encoder; `full` (`FullFinetuner`, the
+    default): every module pretraining trained, with `train.py`'s optimizers, lrs and saved
+    optimizer states, on the world model's own loss. The decoder never trains.
   - `stream.py`: the target pools and draws, and segment replay. The eval goals' and the
     held-out segments' episodes stay out of the stream.
   - `evals.py`: the world model's loss terms on the update buffer and held-out segments, and the

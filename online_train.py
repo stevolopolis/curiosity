@@ -6,7 +6,7 @@ a task: the goal its segment's actions reach from its start state. The stream ru
 steps, a chunk of one model step each, over the first targets. Per target, the policy
 (conf/online/policy/) picks each env step's action. Each chunk goes to the buffer
 (conf/online/buffer/; online/buffer.py: the merged recent-N buffer, as AdaJEPAMPCPlanner keeps
-it), and every update_every chunks the updater (conf/online/updater/; AdaJEPATrainer) runs
+it), and every update_every chunks the updater (conf/online/updater/; online/updaters.py) runs
 finetune once on its batch. Logged against the loop step, the `step` field of every wandb row:
 the model's own loss terms on the buffer's batch and on held-out segments of every shape, the
 held-out latents' std and effective rank, to catch collapse, and the env steps with a contact
@@ -216,6 +216,8 @@ def main(cfg: OmegaConf):
         obs_seqs, act_seqs = batch
         row = {f"train/{k}": v for k, v in buffer_losses(trainer, obs_seqs, act_seqs).items()}
         step_losses = trainer.finetune(obs_seqs, act_seqs, merge=True)
+        if trainer.steps > 0 and not step_losses:  # no full window yet (updater=full): no update
+            return row
         row.update(
             {
                 "train/adajepa_loss": step_losses[-1] if step_losses else 0.0,
