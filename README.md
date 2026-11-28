@@ -99,7 +99,7 @@ conf/online/train.yaml               root: steps, update_every, checkpoint_every
 │   └─ plan_cfg: conf/adajepa_plan_cem_pushobj.yaml   loaded by the policy: its CEM settings
 ├─ scenario: scenario/<name>.yaml    scenario=<name>; the target blocks and the reset mode
 ├─ buffer:   buffer/adajepa.yaml     buffer=<name>; _target_: online.buffer.UpdateBuffer
-├─ updater:  updater/adajepa.yaml    updater=<name>; _target_: planning.adajepa.AdaJEPATrainer
+├─ updater:  updater/<name>.yaml     updater=<adajepa|full_layers|full>; online/updaters.py
 └─ +experiment=exploration/<frozen|adapting>   @package _global_ overlay; adapting includes frozen
 <ckpt_base_path>/hydra.yaml          the released model's own config (env, frameskip, encoder);
                                      read at runtime, copied into the run dir
