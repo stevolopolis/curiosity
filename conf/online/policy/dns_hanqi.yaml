@@ -3,7 +3,8 @@
 # learning progress that progress.yaml's head predicts at a token; descriptor, the block's pose as
 # a second head predicts it from the token. A token's score is its mean descriptor distance to
 # its knn nearest archive members at least as fit; rollouts start from the last num_hist real
-# frames. With a frozen model (updater.steps=0) progress is 0, and so is every fitness.
+# frames. Needs an adapting model: with a frozen one (updater.steps=0) progress is 0, and the
+# fitness order is the head's noise around 0.
 defaults:
   - contact@contact           # the warm-up policy: contact.yaml's settings, under policy.contact
   - _self_
