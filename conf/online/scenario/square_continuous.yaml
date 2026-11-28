@@ -1,0 +1,5 @@
+# the new shape alone, in one world that never resets: each task starts where the last ended
+name: square-continuous
+reset: never                  # per_task: each target restarts the env; never: one world
+blocks:                       # in order; each block's targets come from its shapes' pools
+  - {shapes: [square], n_targets: 200}

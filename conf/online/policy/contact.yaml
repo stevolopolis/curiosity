@@ -1,0 +1,8 @@
+# scripted contact play: pick a push, go behind the block, push it, repeat
+_target_: online.policies.ContactPolicy
+name: contact
+approach_speed: 35            # px of PD-target displacement per env step
+push_speed: 20
+push_len: [40, 120]           # px pushed along the push direction
+lateral: 20                   # px of offset from the block's centre line (rotates the block)
+wall_margin: 80               # px a push's block end keeps from the walls; nearer, head to centre

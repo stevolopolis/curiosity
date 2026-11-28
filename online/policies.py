@@ -3,7 +3,13 @@
 A policy gets each target as its task (set_task: the goal frame obs_g) and returns one env
 action (env units, float32) per env step (act). online_train.py instantiates the class in
 conf/online/policy/ with the runtime objects as keyword arguments (wm, preprocessor, frameskip,
-action_dim, seed); each policy takes the ones it needs and drops the rest through **kwargs.
+action_dim, seed, arena_clip); each policy takes the ones it needs and drops the rest through
+**kwargs.
+
+In a world that never resets, the online loop also keeps the agent and the block in the arena:
+clip_to_arena clips any policy's action, and escape_shift gives an escaped block's way back.
+There (arena_clip), a planning policy plans only actions the env executes: arena_projection
+maps each sampled plan to the one the clip turns it into, so the clip leaves its actions alone.
 """
 
 from pathlib import Path
@@ -13,24 +19,37 @@ import numpy as np
 import torch
 from einops import rearrange
 from omegaconf import OmegaConf
+from shapely.geometry import LineString
 
+from env.pusht.pusht_env import pymunk_to_shapely
 from plan import DummyWandbRun
+
+WALLS = (7.0, 504.0)  # inner faces of the arena walls, px
+WALL_WIDTH = 4.0  # the walls' thickness: segments at 5 and 506 px, of radius 2
+ARENA = (25.0, 487.0)  # agent-centre bounds: the walls less the agent's radius (15) and 3 px
+ARENA_MARGIN = 1e-3  # px a projected target keeps inside ARENA, so float32 round-off stays in
+MAX_PHASE_STEPS = 30  # give up an approach or a push after this many env steps
 
 
 class _ChunkPolicy:
     """Picks one model step (frameskip env actions) at each chunk start and returns them in
-    turn. Subclasses implement _plan(obs) -> (1, 1, frameskip * action dim), normalized."""
+    turn. Subclasses implement _plan(obs) -> (1, 1, frameskip * action dim), normalized. With
+    arena_clip, self._project is the chunk start's arena_projection while _plan runs."""
 
-    def __init__(self, preprocessor, frameskip):
+    def __init__(self, preprocessor, frameskip, arena_clip=False):
         self.preprocessor = preprocessor
         self.frameskip = frameskip
+        self.arena_clip = arena_clip
         self._queue = []
+        self._project = None
 
     def set_task(self, task):
         self._queue = []
 
     def act(self, env, obs):
         if not self._queue:
+            if self.arena_clip:
+                self._project = arena_projection(env, self.preprocessor, self.frameskip)
             planned = rearrange(self._plan(obs), "b t (f d) -> (b t f) d", f=self.frameskip)
             self._queue = list(self.preprocessor.denormalize_actions(planned).numpy())
         return self._queue.pop(0).astype(np.float32)  # one dtype: saved actions replay
@@ -41,8 +60,10 @@ class GoalPolicy(_ChunkPolicy):
     and warm-started from the unexecuted tail, as MPCPlanner does. The CEM is the plan config's
     sub_planner, with its horizon in model steps."""
 
-    def __init__(self, wm, preprocessor, frameskip, action_dim, plan_cfg, **kwargs):
-        super().__init__(preprocessor, frameskip)
+    def __init__(
+        self, wm, preprocessor, frameskip, action_dim, plan_cfg, arena_clip=False, **kwargs
+    ):
+        super().__init__(preprocessor, frameskip, arena_clip)
         path = Path(__file__).resolve().parents[1] / "conf" / plan_cfg
         plan = OmegaConf.to_container(OmegaConf.load(path))
         sub = plan["planner"]["sub_planner"]
@@ -72,6 +93,7 @@ class GoalPolicy(_ChunkPolicy):
             obs_g=self._obs_g,
             actions=self._memo,
             step=self._chunk,
+            project=self._project,
         )
         self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
         self._chunk += 1
@@ -88,3 +110,183 @@ class RandomPolicy(_ChunkPolicy):
 
     def _plan(self, obs):
         return torch.randn(1, 1, self.action_dim, generator=self.generator)
+
+
+class ContactPolicy:
+    """Scripted contact play: pick a push, go behind the block, push it, repeat.
+
+    Closed loop on the env state at every env step. The push geometry is in pixels, the unit of
+    the segments' actions. A push keeps the block's end wall_margin px from the walls where it
+    can, so the block does not wedge in a corner, where the agent cannot get behind it."""
+
+    def __init__(
+        self, seed, approach_speed, push_speed, push_len, lateral, wall_margin, **kwargs
+    ):
+        self.rng = np.random.default_rng(seed)
+        self.approach_speed = approach_speed
+        self.push_speed = push_speed
+        self.push_len = push_len
+        self.lateral = lateral
+        self.wall_margin = wall_margin
+        self._push = None
+
+    def set_task(self, task):
+        self._push = None
+
+    def act(self, env, obs):
+        return (self._displacement(env) / env.action_scale).astype(np.float32)  # px -> env
+
+    def _displacement(self, env):
+        """The displacement of the agent's PD target, px."""
+        agent, block = np.array(env.agent.position), env.block
+        if self._push is None or self._push["steps"] >= MAX_PHASE_STEPS:
+            self._push = self._new_push(env, block)
+        push = self._push
+        push["steps"] += 1
+        start, d = push["start"], push["d"]
+        if not push["pushing"]:
+            if np.linalg.norm(start - agent) > 5:
+                return _approach(env, block, agent, start, self.approach_speed)
+            push["pushing"], push["steps"] = True, 0
+        progress = (agent - start) @ d
+        if progress > push["length"] or _against_wall(_block_vertices(block), d):
+            self._push = None
+            return self._displacement(env)
+        target = np.clip(start + (progress + self.push_speed) * d, *ARENA)  # next point on the line
+        return _clip_norm(target - agent, self.push_speed)
+
+    def _new_push(self, env, block):
+        """Draw a push: its direction d, its start behind the block and its length. A draw whose
+        start lies outside ARENA, or whose block would end within wall_margin of a wall, is
+        redrawn, up to 20 draws: the block ends at c + (length - 5) d, contact coming after the
+        5 px gap (rotation ignored). Then the draw starting inside ARENA whose block ends
+        farthest from the walls is taken, or the last draw if none starts inside. Near a wall,
+        the first 10 draws head toward the arena centre."""
+        c, verts = _block_centre(block), _block_vertices(block)
+        to_centre = np.arctan2(env.window_size / 2 - c[1], env.window_size / 2 - c[0])
+        near_wall = min(c.min(), env.window_size - c.max()) < self.wall_margin
+        agent_r = _agent_radius(env)
+        best, best_room = None, -np.inf
+        for i in range(20):  # redraw pushes that start outside the arena or end near a wall
+            if near_wall and i < 10:
+                ang = to_centre + self.rng.uniform(-np.pi / 3, np.pi / 3)
+            else:
+                ang = self.rng.uniform(-np.pi, np.pi)
+            d = np.array([np.cos(ang), np.sin(ang)])
+            back = np.max((c - verts) @ d)  # block's extent behind its centre along -d
+            offset = self.rng.uniform(-self.lateral, self.lateral) * np.array([-d[1], d[0]])
+            start = c + offset - (back + agent_r + 5) * d
+            length = self.rng.uniform(*self.push_len) + agent_r + 5  # standoff, then the push
+            push = {"start": start, "d": d, "length": length, "pushing": False, "steps": 0}
+            if not np.all((start >= ARENA[0]) & (start <= ARENA[1])):
+                continue
+            end = c + (length - 5) * d  # the block's centre at the push's end
+            room = min(end.min(), env.window_size - end.max())
+            if room >= self.wall_margin:
+                return push
+            if room > best_room:
+                best, best_room = push, room
+        return push if best is None else best
+
+
+def clip_to_arena(env, env_action):
+    """The env action with its PD target (agent position + action x action_scale) clipped into
+    ARENA, so the kinematic agent, which passes through the walls, stays inside them."""
+    agent = np.array(env.agent.position)
+    target = agent + env_action * env.action_scale
+    inside = np.clip(target, *ARENA)
+    if np.array_equal(inside, target):
+        return env_action
+    return ((inside - agent) / env.action_scale).astype(np.float32)
+
+
+def arena_projection(env, preprocessor, frameskip):
+    """The map from normalized model actions (..., T, frameskip * 2) to the ones the env executes
+    from its agent's current state, the loop clipping each into ARENA (_agent_path). An env
+    step whose target stays inside keeps its action."""
+    mean, std = (torch.as_tensor(x, dtype=torch.float64) for x in
+                 (preprocessor.action_mean, preprocessor.action_std))
+
+    def project(action):
+        a = rearrange(action, "... t (f d) -> ... (t f) d", f=frameskip)
+        m, s = mean.to(a.device), std.to(a.device)
+        env_a = a.double() * s + m  # denormalized, in float64
+        executed, _ = _agent_path(env, env_a)
+        out = torch.where(executed == env_a, a, ((executed - m) / s).to(a.dtype))
+        return rearrange(out, "... (t f) d -> ... t (f d)", f=frameskip)
+
+    return project
+
+
+def _agent_path(env, env_actions):
+    """The env actions (..., n, 2) after the arena clip, and the agent's position after each,
+    from its current position and velocity. The agent is kinematic, so its path does not depend
+    on the block: per env step its PD target is clipped into ARENA less ARENA_MARGIN, then
+    PushTEnv.step's sim_hz // control_hz PD substeps run. They are linear in (position - target,
+    velocity): one 2x2 matrix power per env step."""
+    kw = {"dtype": torch.float64, "device": env_actions.device}
+    p = torch.tensor(tuple(env.agent.position), **kw).expand_as(env_actions[..., 0, :])
+    v = torch.tensor(tuple(env.agent.velocity), **kw).expand_as(p)
+    dt, k_p, k_v = 1.0 / env.sim_hz, env.k_p, env.k_v
+    m = torch.tensor([[1 - k_p * dt**2, dt - k_v * dt**2], [-k_p * dt, 1 - k_v * dt]], **kw)
+    m = torch.linalg.matrix_power(m, env.sim_hz // env.control_hz)
+    lo, hi = ARENA[0] + ARENA_MARGIN, ARENA[1] - ARENA_MARGIN
+    executed, path = [], []
+    for a in env_actions.unbind(-2):
+        target = p + a * env.action_scale
+        inside = target.clamp(lo, hi)
+        executed.append(torch.where(inside == target, a, (inside - p) / env.action_scale))
+        x = m @ torch.stack([p - inside, v], dim=-2)  # rows (position - target, velocity)
+        p, v = inside + x[..., 0, :], x[..., 1, :]
+        path.append(p)
+    return torch.stack(executed, -2), torch.stack(path, -2)
+
+
+def escape_shift(block):
+    """If a vertex of the block (a body) is outside the walls (past an outer face), the smallest
+    translation that puts every vertex back inside the inner faces; else None. A resting contact
+    sits about 0.1 px inside a wall (pymunk's collision slop), and hard pushes go deeper and
+    recover."""
+    verts = _block_vertices(block)
+    shift = np.maximum(WALLS[0] - verts.min(0), 0) + np.minimum(WALLS[1] - verts.max(0), 0)
+    return shift if np.abs(shift).max() > WALL_WIDTH else None
+
+
+def _approach(env, block, agent, start, speed):
+    """The agent's PD-target displacement (px) toward start, at most speed px, orbiting the
+    block where the straight line would touch it."""
+    agent_r = _agent_radius(env)
+    footprint = pymunk_to_shapely(block, block.shapes).buffer(agent_r)
+    target = start
+    if LineString([agent, start]).intersects(footprint):  # orbit the block toward the start
+        c = _block_centre(block)
+        radius = np.max(np.linalg.norm(_block_vertices(block) - c, axis=1)) + agent_r + 5
+        ang = np.arctan2(agent[1] - c[1], agent[0] - c[0])
+        to_start = np.arctan2(start[1] - c[1], start[0] - c[0]) - ang
+        to_start = (to_start + np.pi) % (2 * np.pi) - np.pi
+        ang += np.sign(to_start) * min(abs(to_start), speed / radius)
+        target = c + radius * np.array([np.cos(ang), np.sin(ang)])
+    return _clip_norm(np.clip(target, *ARENA) - agent, speed)
+
+
+def _clip_norm(v, max_norm):
+    norm = np.linalg.norm(v)
+    return v if norm <= max_norm else v * max_norm / norm
+
+
+def _against_wall(verts, d):
+    """The block reaches a wall it is pushed toward; the kinematic agent would push it through."""
+    near_low, near_high = verts < WALLS[0] + 5, verts > WALLS[1] - 5
+    return bool(np.any(near_low & (d < 0)) or np.any(near_high & (d > 0)))
+
+
+def _block_centre(block):
+    return np.array(block.local_to_world(block.center_of_gravity))
+
+
+def _block_vertices(block):
+    return np.array([block.local_to_world(v) for s in block.shapes for v in s.get_vertices()])
+
+
+def _agent_radius(env):
+    return next(iter(env.agent.shapes)).radius
