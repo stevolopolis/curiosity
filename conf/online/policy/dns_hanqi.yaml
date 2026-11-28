@@ -1,0 +1,24 @@
+# CEM toward model actions whose predicted tokens win Dominated Novelty Search's competition
+# against an archive of the stream's real transitions (online/dns_hanqi.py): fitness, the
+# learning progress that progress.yaml's head predicts at a token; descriptor, the block's pose as
+# a second head predicts it from the token. A token's score is its mean descriptor distance to
+# its knn nearest archive members at least as fit; rollouts start from the last num_hist real
+# frames. With a frozen model (updater.steps=0) progress is 0, and so is every fitness.
+defaults:
+  - contact@contact           # the warm-up policy: contact.yaml's settings, under policy.contact
+  - _self_
+
+_target_: online.dns_hanqi.DNSPolicy
+_recursive_: false            # contact is built inside the policy, with its runtime seed
+name: dns_hanqi
+plan_cfg: adajepa_plan_cem_pushobj.yaml  # under conf/: its planner.sub_planner is the CEM
+hidden: 256                   # each head's two hidden layers
+replay_size: 2000             # the last transitions, FIFO
+min_replay: 32                # until the replay holds these, the random policy's actions
+train_steps: 4                # Adam steps per chunk, per head
+batch_size: 256               # or all of the replay while smaller
+lr: 1e-3
+warmup: 100                   # steps (chunks) of contact play first, as empowerment.yaml's
+gamma: 0.999375               # theta_old's EMA, as progress.yaml's
+archive_size: 256             # the transitions the archive keeps
+knn: 3                        # fitter neighbours per score, the reference code's k
