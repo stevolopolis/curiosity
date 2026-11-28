@@ -60,6 +60,12 @@ and merged like any other change.
     held-out latents' std and effective rank.
   - `video.py`: the stream's clips, with the task's goal drawn in.
   - `success.py`: the success eval's workspaces, and the paired sign test against step 0.
+- `analysis/`: scripts that read online runs' outputs (run dirs given as arguments):
+  - `behaviour.py`: each run's behaviour from `stream.jsonl` (block motion, ‖a‖, wall pushes,
+    corner parking) as a markdown table, and figures of sliding-window ‖a‖, block motion, the
+    one-step prediction error and the disagreement (`updates.jsonl`) over the stream;
+  - `behaviour_gif.py`: an animated grid of the runs' streams from their video clips.
+  - Both read runs still training: `STEPS=<k>` limits every run to its first k steps.
 - `planning/`:
   - `adajepa.py`: `AdaJEPATrainer`, the test-time update. Each `finetune` call builds a fresh
     optimizer, unless `persistent_optimizer` keeps one across calls until `reset()`.
@@ -195,6 +201,12 @@ and merged like any other change.
   2. a few bullets of findings, in words;
   3. the experiment's key figures;
   4. a link to the wandb group and the `fig/` tag.
+- An exploration experiment's PR shows how its arms behave: a GIF grid of the arms' whole
+  streams, contact (the baseline) in the leftmost column (`analysis/behaviour_gif.py <gif>
+  stream ...`); under it a table of their behaviour (`behaviour.py --table ...`); a figure of
+  each arm's sliding-window mean ‖a‖ and block motion over the stream (`behaviour.py --plot
+  ...`); and, for the arms with disagreement heads, their disagreement over the stream
+  (`behaviour.py --plot-disagreement ...`).
 - Every number in a readout is checked at its source: the intended run, checkpoint and metric,
   recomputed. A scheduler's COMPLETED is not proof: check the exit code and the job's log.
 - Once an experiment PR merges, its body keeps `## What` and `## Results`; GitHub's edit
