@@ -47,7 +47,7 @@ class FullFinetuner(AdaJEPATrainer):
         encoder_lr: float,
         action_encoder_lr: float,
         steps: int = 1,
-        persistent_optimizer: bool = False,  # the optimizers across finetune() calls until reset()
+        persistent_optimizer: bool = False,  # keep the optimizers across finetune() until reset()
         ckpt_path: str = None,  # resume its saved optimizer states; None: all start fresh
     ):
         super().__init__(
@@ -55,15 +55,19 @@ class FullFinetuner(AdaJEPATrainer):
             predictor_lr,
             steps=steps,
             encoder_lr=encoder_lr,
-            last_layer_only=False,  # the whole predictor
-            encoder_last_layer_only=False,  # the whole encoder, less a frozen backbone
+            last_layer_only=False,  # adapt the whole predictor
             persistent_optimizer=persistent_optimizer,
         )
         self.action_encoder_lr = action_encoder_lr
         self._saved_states = {}
         if ckpt_path is not None:
-            payload = torch.load(ckpt_path, map_location="cpu")  # holds modules: no weights_only
+            payload = torch.load(ckpt_path, map_location="cpu")  # load modules too: no weights_only
             self._saved_states = {k: payload[k] for k in self._specs() if k in payload}
+
+    def _select_encoder_params(self):
+        """Every encoder parameter train.py trains: all but a frozen backbone's."""
+        encoder = self.wm.encoder
+        return [p for name, p in encoder.named_parameters() if not name.startswith("base_model.")]
 
     def _adapted(self):
         """(module, adapted params) per module the update trains."""
@@ -109,7 +113,7 @@ class FullFinetuner(AdaJEPATrainer):
             if key in self._saved_states:
                 optimizer.load_state_dict(copy.deepcopy(self._saved_states[key]))  # keep the saved
                 for group in optimizer.param_groups:
-                    group["lr"] = lr  # the config's lr over the saved one
+                    group["lr"] = lr  # set the config's lr over the saved one
                 log.info("FullFinetuner: %s resumes the checkpoint's state, lr=%.2e", key, lr)
             else:
                 log.info("FullFinetuner: %s starts fresh (none saved), lr=%.2e", key, lr)
@@ -155,7 +159,7 @@ class FullFinetuner(AdaJEPATrainer):
             step_losses.append(loss.item())
             log.info("Full finetune step %d/%d  loss=%.6f", step + 1, self.steps, step_losses[-1])
 
-        self.wm.train_decoder = train_decoder  # the evals' loss terms keep the decoder's
+        self.wm.train_decoder = train_decoder  # restore it: the evals' terms keep the decoder's
         for module, params in self._adapted():
             module.eval()
             self._set_requires_grad(module, params, False)
