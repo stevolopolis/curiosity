@@ -1,0 +1,17 @@
+# CEM toward the model actions an ensemble of next-latent heads disagrees on most, per chunk
+defaults:
+  - contact@contact           # the warm-up policy: contact.yaml's settings, under policy.contact
+  - _self_
+
+_target_: online.curiosity.DisagreePolicy
+_recursive_: false            # contact is built inside the policy, with its runtime seed
+name: disagree
+plan_cfg: adajepa_plan_cem_pushobj.yaml  # under conf/: its planner.sub_planner is the CEM
+n_heads: 5                    # the ensemble, each on its own bootstrap of every batch
+hidden: 256                   # each head's two hidden layers
+replay_size: 2000             # the last transitions, FIFO
+min_replay: 32                # until the replay holds these, the random policy's actions
+train_steps: 4                # Adam steps per chunk
+batch_size: 256               # or all of the replay while smaller
+lr: 1e-3
+warmup: 0                     # steps of contact play first (0: the random start alone)
