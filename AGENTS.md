@@ -63,9 +63,9 @@ and merged like any other change.
     after contact play. `observe` returns the empowerment of the newest real transition.
   - `buffer.py`: the update buffer, AdaJEPA's merged recent-N chunks (`buffer.replay_buffer`).
   - `updaters.py`: what each updater trains. `adajepa`: AdaJEPA's update (`AdaJEPATrainer`);
-    `full_layers`: the same on the whole predictor and encoder; `full` (`FullFinetuner`): every
-    module pretraining trained, with `train.py`'s optimizers, lrs and saved optimizer states, on
-    the world model's own loss. The decoder never trains.
+    `full_layers`: the same on the whole predictor and encoder; `full` (`FullFinetuner`, the
+    default): every module pretraining trained, with `train.py`'s optimizers, lrs and saved
+    optimizer states, on the world model's own loss. The decoder never trains.
   - `stream.py`: the target pools and draws, and segment replay. The eval goals' and the
     held-out segments' episodes stay out of the stream.
   - `evals.py`: the world model's loss terms on the update buffer and held-out segments, and the
