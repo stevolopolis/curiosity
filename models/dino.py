@@ -118,7 +118,10 @@ class DinoV2Encoder(nn.Module):
     ):
         super().__init__()
         self.name = name
-        self.base_model = torch.hub.load("facebookresearch/dinov2", name)
+        self.base_model = torch.hub.load(  # pin: hub main needs Python 3.10
+            "facebookresearch/dinov2:81b2b6419385a321287de91e00282ef7cbd26f94",
+            name, skip_validation=True, trust_repo=True,
+        )
         self.feature_key = feature_key
         self.emb_dim = self.base_model.num_features
         self.projector_name = projector

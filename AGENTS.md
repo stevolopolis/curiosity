@@ -51,6 +51,9 @@ and merged like any other change.
     with `~planner.adapt`, as README.md suggests: the run-dir templates read it, so Hydra fails
     with `InterpolationKeyError`.
   - An AdaJEPA eval of 50 samples takes about 30 min on one GPU and up to 13 GB of host RAM.
+- `plan.py`'s `load_ckpt` builds a DINOv2 encoder on every load, though no released checkpoint
+  uses one. `models/dino.py` pins the hub load to commit `81b2b64`: hub `main` uses
+  `float | None` annotations, which fail on Python 3.9. Keep the pin.
 
 ## Process
 
