@@ -6,7 +6,7 @@ by MPC on held-out goals. The AdaJEPA README follows below.
 
 ## Setup
 
-Everything a run needs lives in the repo, gitignored. From the repo root:
+The release and the env live in the repo, both gitignored. From the repo root:
 
 - the release: download it into `checkpoints/` and `data/` (see
   [Released Checkpoints and Eval Data](#released-checkpoints-and-eval-data)). The online configs
