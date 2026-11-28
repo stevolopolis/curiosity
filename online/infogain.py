@@ -9,8 +9,8 @@ rho I + S, with S = sum h h^T over the stream's real transitions, and Sigma = (r
   (transition, context) pair enters once.
 - rho is the mean |h|^2 of the warm-up's features: the prior is worth one sample in every
   direction.
-- The belief assumes a frozen model (adapt.steps=0), whose features do not drift: nothing decays
-  and nothing is replayed. Under adaptation its old features would go stale.
+- The belief assumes a frozen model (updater.steps=0), whose features do not drift: nothing
+  decays and nothing is replayed. Under adaptation its old features would go stale.
 A plan's score is the joint information gain of its rollout's T features about the belief,
 1/2 log det(I_T + H Sigma H^T): a repeated feature earns less than a new one (twice h scores
 1/2 log(1 + 2 h^T Sigma h), once 1/2 log(1 + h^T Sigma h)). An action prior subtracts

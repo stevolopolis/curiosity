@@ -1,6 +1,8 @@
 defaults:
   - policy: goal              # how each env step's action is chosen: conf/online/policy/
   - scenario: square          # the stream's blocks of targets: conf/online/scenario/
+  - buffer: adajepa           # what each update trains on: conf/online/buffer/
+  - updater: adajepa          # the update: conf/online/updater/
   - _self_
 
 hydra:
@@ -12,8 +14,10 @@ model_epoch: latest
 data_root: null               # e.g. <release>/data/pushobj_eval (val_<shape>/plan_targets.pkl)
 
 seed: 0                       # target draw, the policy's draws
-chunks_per_target: 20         # updates per target; a chunk is one model step (frameskip steps)
-checkpoint_steps: [0, 20, 100, 250, 500, 1000, 2000, 3000, 4000]
+steps: 2000                   # loop steps, one chunk each, over the scenario's first targets
+chunks_per_target: 20         # loop steps per target; a chunk is one model step (frameskip steps)
+update_every: 1               # loop steps per update; the buffer takes every chunk
+checkpoint_every: 200         # steps; also the last step; null: none
 
 goals:                        # the eval stage's goals (plan.py's draw), per shape; their
   seed: 100                   # episodes stay out of the stream
@@ -36,16 +40,3 @@ wandb:
   project: curiosity
   entity: null                # your wandb entity; null: your default
   group: online               # one group per experiment
-
-# AdaJEPA's update, as planner.adapt in adajepa_plan_cem_pushobj.yaml. The stream never resets
-# the weights, and adapts once per chunk.
-adapt:
-  lr: 5e-4
-  steps: 1
-  optimizer: adam
-  replay_buffer: recent5         # 'recent<N>': the last N chunks, merged
-  finetune_encoder: true         # adapt the encoder head too
-  encoder_lr: 1e-5               # separate encoder LR (defaults to lr if null)
-  last_layer_only: true          # predictor's last transformer layer only
-  encoder_last_layer_only: true  # encoder's last submodule only
-  persistent_optimizer: false    # one Adam for the life; false builds a fresh one per chunk

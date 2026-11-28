@@ -4,7 +4,7 @@ from planning.adajepa_mpc import AdaJEPAMPCPlanner
 
 
 class UpdateBuffer:
-    """The stream's update buffer, 'recent<N>' as AdaJEPAMPCPlanner parses adapt.replay_buffer:
+    """The stream's update buffer, 'recent<N>' as AdaJEPAMPCPlanner parses replay_buffer:
     the last N chunks since the last break in contiguity; a batch is the chunks, for
     AdaJEPATrainer.finetune to merge into one segment."""
 

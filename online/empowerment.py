@@ -21,7 +21,7 @@ from its imagined window. As disagree_pred's, the rollouts start from the last n
 frames with their executed actions (_PredictionScoreCEM). In a never-reset world the plans are
 the actions the env executes (arena_projection), but G is not taken through that projection: it
 is the model's sensitivity, not the arena clip's.
-No heads, no training, no replay: on a frozen model (adapt.steps=0) the score is fixed; under
+No heads, no training, no replay: on a frozen model (updater.steps=0) the score is fixed; under
 adaptation G reads the live model, while sigma^2 stays the warm-up's.
 Until sigma^2 is fixed the policy plays contact (contact.yaml's ContactPolicy, the same seed)
 and consumes no other RNG, so those are a contact run's steps: the first `warmup` steps (chunks,

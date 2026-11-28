@@ -1,5 +1,5 @@
 # CEM maximizing the information gain of a last-layer belief, after a contact-play warm-up;
-# the belief assumes a frozen model (adapt.steps=0)
+# the belief assumes a frozen model (updater.steps=0)
 defaults:
   - contact@contact           # the warm-up policy: contact.yaml's settings, under policy.contact
   - _self_
