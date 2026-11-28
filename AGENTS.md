@@ -49,6 +49,10 @@ and merged like any other change.
     belief over the input of the predictor's last feed-forward layer (the layer AdaJEPA adapts),
     less an action prior (`action_prior`), after contact play. The belief assumes a frozen
     model.
+  - `empowerment.py`: `EmpowermentPolicy`, CEM maximizing the model's empowerment summed over
+    the rollout: per step, the Gaussian-channel capacity from the action to the predicted next
+    token, by water-filling on its exact Jacobian, under the warm-up's one-step error as noise;
+    after contact play. `observe` returns the empowerment of the newest real transition.
   - `buffer.py`: the update buffer, AdaJEPA's merged recent-N chunks (`adapt.replay_buffer`).
   - `stream.py`: the target pools and draws, and segment replay. The eval goals' and the
     held-out segments' episodes stay out of the stream.
