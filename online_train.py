@@ -303,7 +303,7 @@ def main(cfg: OmegaConf):
             row = {"step": step, "target": target_idx, "chunk": chunk, **stats}
             if step % cfg.update_every == 0:
                 row.update(adapt_once())
-                updates += "train/adajepa_loss" in row  # an empty buffer runs no update
+                updates += trainer.steps > 0 and "train/adajepa_loss" in row  # none if frozen
             row["updates"] = updates
             row["explore/contact_steps"] = chunk_contacts  # env steps with a contact
             row["explore/contact_steps_total"] = n_contact_steps
@@ -312,8 +312,9 @@ def main(cfg: OmegaConf):
             _write(files["updates"], row)
             wandb.log(row)
             executed += env_actions
-            loss = row.get("train/adajepa_loss")  # None without an update
-            chunk_losses.append(loss)
+            chunk_losses.append(row.get("train/adajepa_loss"))  # None without an update
+            if step % cfg.update_every == 0:  # a skipped step keeps the video's last loss
+                loss = chunk_losses[-1]
             evaluate(step, target_idx)
         stream_row = {  # replaying the float32 actions from init_state re-renders the frames
             "target": target_idx,
