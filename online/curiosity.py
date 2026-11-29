@@ -345,14 +345,17 @@ class PredErrorPolicy(_CuriosityPolicy):
     @torch.no_grad()
     def _encode_store(self):
         """Each stored frame's token under the current model, its action's included, encoded
-        _ENCODE_FRAMES frames at a time: (frames, 1, dim)."""
+        _ENCODE_FRAMES frames at a time: (frames, 1, dim). The last call is padded with the
+        newest frame: with one shape for every call, the allocator reuses its blocks."""
+        n = len(self._store["action"])
+        frames = torch.arange(-(-n // _ENCODE_FRAMES) * _ENCODE_FRAMES, device=self.device)
         tokens = []
-        for s in range(0, len(self._store["action"]), _ENCODE_FRAMES):
-            frame = {k: v[s : s + _ENCODE_FRAMES, None] for k, v in self._store.items()}
+        for f in frames.clamp_max(n - 1).split(_ENCODE_FRAMES):
+            frame = {k: v[f, None] for k, v in self._store.items()}
             visual = self.preprocessor.preprocess_obs_visual(frame["visual"])
             obs = {"visual": self.preprocessor.transform(visual), "proprio": frame["proprio"]}
             tokens.append(self.wm.encode(obs, frame["action"])[:, 0])
-        return torch.cat(tokens)
+        return torch.cat(tokens)[:n]
 
     @torch.no_grad()
     def _batch(self, idx):
