@@ -128,7 +128,7 @@ def summarize(run):
         disp.append(d.sum(0))
         near = ((b[..., :2] - WALLS[0] < NEAR) | (WALLS[1] - b[..., :2] < NEAR)).sum(-1)
         walls.append(np.stack([(near >= 1).mean(0), (near >= 2).mean(0)]))  # (2, 1)
-        target_moved.append(m[:, 0].mean())
+        target_moved.append(m.any(1).mean())  # the task's target: every block
         acts.append(np.linalg.norm(np.asarray(t["actions"]), axis=-1).mean())
         interv += len(t.get("interventions", []))  # none in a per_task run
     moved, disp, walls = np.stack(moved), np.stack(disp), np.stack(walls)
