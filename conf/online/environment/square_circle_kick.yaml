@@ -1,0 +1,15 @@
+# square_circle, the circle kicked: at half the agent's contact onsets on it (its first contact
+# after an env step without one), the env moves the circle 40 px (half the square's side) in a
+# uniformly random direction over one env step, from the env's own RNG, seeded by its seed and
+# start state. The goals and held-out segments are online/collect.py's, kicks included: the
+# contact collector's 50-step pairs and 25-step segments after its 50-step warm-up, from seeded
+# random starts (python -m online.collect square_circle_kick
+# conf/online/environment/square_circle_kick --train 200)
+name: square_circle_kick
+setup:                        # the world at step 0
+  objects: [{shape: square}, {shape: circle, kick: {p: 0.5, distance: 40}}]
+curriculum: []                # changes to the world at fractions of `steps`; none yet
+collector: contact            # the heuristic policy (conf/online/policy/) that collects its
+                              # goal pairs and held-out segments (online/collect.py)
+goals: square_circle_kick.goals.json      # per stage: (start, goal) state pairs, train / eval
+heldout: square_circle_kick.heldout.json  # per stage: segments, a start state and env actions
