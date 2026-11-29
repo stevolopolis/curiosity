@@ -1,7 +1,8 @@
 """Success of one checkpoint step of an online run: frozen MPC on its environment's eval goals.
 
 The goals are the eval pairs of the run's environment (its config's environment block,
-online/environment.py, which checks it first) for the stage current at the step: MPC from each
+online/environment.py, which checks it first) for the stage current at the step; the checkpoint
+at a change's step is scored on the new stage, before any training in its world. MPC from each
 pair's start state to its goal state, the goal frame rendered from the goal state. CEM's draws
 restart from `seed`, so every step plans with the same draws. The result goes to
 <run_dir>/success/step<step>.json; a step whose file exists is skipped, so one SLURM array task per
