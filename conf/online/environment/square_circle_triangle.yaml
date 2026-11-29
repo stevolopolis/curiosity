@@ -1,5 +1,5 @@
-# square_circle's two objects, the trained square (side 80 px) and a circle of its area; at 50% of
-# the steps the circle becomes an equilateral triangle of the same area (side
+# square_circle's two objects, the square (side 80 px, a new shape) and a circle of its area; at
+# 50% of the steps the circle becomes an equilateral triangle of the same area (side
 # sqrt(4 * 6400 / sqrt(3)) = 121.6 px) at angle 0, keeping its position, velocity and mass: 2
 # stages. The goals and held-out segments are the collector's play from seeded random rests, per
 # stage, by the recipe (python -m online.collect square_circle_triangle

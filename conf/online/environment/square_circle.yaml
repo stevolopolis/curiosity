@@ -1,4 +1,4 @@
-# two objects: the trained square (side 80 px) and a circle of its area (radius 80 / sqrt(pi),
+# two objects: the square (side 80 px, a new shape) and a circle of its area (radius 80 / sqrt(pi),
 # 45 px), both in the trained block's colour; the world never changes. The goals and held-out
 # segments are the collector's play from seeded random rests, by the recipe (python -m
 # online.collect square_circle conf/online/environment/square_circle --train 200): 200 train and
