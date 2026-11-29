@@ -479,14 +479,6 @@ class ProgressPolicy(_PredictionPolicy):
         return self.heads[0](z_hat)[..., 0]
 
 
-def _ema(module, gamma):
-    """theta_old: an EMA of module's parameters (an AveragedModel, its own copy), each
-    update_parameters(module) call stepping theta_old <- gamma theta_old + (1 - gamma) theta."""
-    old = AveragedModel(module, multi_avg_fn=get_ema_multi_avg_fn(gamma))
-    old.update_parameters(module)  # copy theta_0 once: later calls step the EMA
-    return old
-
-
 def _newest_window(obs_buffer, act_buffer, n, device):
     """The newest real transition's window in the loop's buffer: its last min(n, len) chunk-start
     frames, then the newest segment's end frame, (1, c + 1, ...), and the actions executed from
@@ -501,3 +493,11 @@ def _newest_window(obs_buffer, act_buffer, n, device):
     act = torch.cat(act_buffer[-n:], dim=1).to(device)
     s = max(act.shape[1] - n + 1, 0)
     return obs, act, ({k: v[:, s:-1] for k, v in obs.items()}, act[:, s:])
+
+
+def _ema(module, gamma):
+    """theta_old: an EMA of module's parameters (an AveragedModel, its own copy), each
+    update_parameters(module) call stepping theta_old <- gamma theta_old + (1 - gamma) theta."""
+    old = AveragedModel(module, multi_avg_fn=get_ema_multi_avg_fn(gamma))
+    old.update_parameters(module)  # copy theta_0 once: later calls step the EMA
+    return old
