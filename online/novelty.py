@@ -129,10 +129,10 @@ class NoveltyPolicy(_ChunkPolicy):
         latents = []
         for f in frames.clamp_max(n - 1).split(_ENCODE_FRAMES):
             visual = self.preprocessor.preprocess_obs_visual(self._frames[f, None])
-            obs = {
+            obs = {  # feed encode_obs a zero proprio; its latent is dropped
                 "visual": self.preprocessor.transform(visual),
                 "proprio": visual.new_zeros(len(f), 1, len(self.preprocessor.proprio_mean)),
-            }  # feed encode_obs a zero proprio; its latent is dropped
+            }
             latents.append(self.wm.encode_obs(obs)["visual"].flatten(1))
         return torch.cat(latents)[:n]
 
