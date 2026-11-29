@@ -90,6 +90,9 @@ and merged like any other change.
     sliding-window ‖a‖, block motion, the one-step prediction error and the disagreement
     (`updates.jsonl`) over the stream;
   - `behaviour_gif.py`: an animated grid of the runs' streams from their video clips.
+  - `suite_figures.py`: the environment suite's figures, a panel per environment and a curve per
+    policy (`<policy>:<env>=<run dir> ...`): MPC success and the held-out visual prediction
+    error per checkpoint, each on its step's stage, beside the released model's level per stage.
   - Both read runs still training: `STEPS=<k>` limits every run to its first k steps.
 - `planning/`:
   - `adajepa.py`: `AdaJEPATrainer`, the test-time update. Each `finetune` call builds a fresh
