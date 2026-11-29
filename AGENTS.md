@@ -188,10 +188,12 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
   - no pair whose start already meets its goal by the env's success check (`eval_state`): such
     a goal is trivial and inflates success.
 - Collect the goal pairs and held-out segments with the collector, then name the files under
-  `goals` and `heldout`. Per stage, the collector plays 25 env steps from seeded random starts
-  (the object at a random pose 20 px inside the walls, the agent at rest at a random spot clear
-  of it); a pair is (start, end state), a segment (start, env actions); each split draws from
-  its own seed:
+  `goals` and `heldout`. The yaml's `recipe` sets the play, e.g. `{warmup: 50, pair_steps: 50}`.
+  Per stage, from seeded random rests (the object at a random pose 20 px inside the walls, the
+  agent at rest at a random spot clear of it), the collector plays `warmup` env steps to the
+  start, then `pair_steps` to a pair's goal, or 25 (the release's) for a held-out segment's
+  actions. An episode is drawn again when its start or end fails the state check or its start
+  already meets its end; each split draws from its own seed:
 
   ```bash
   python -m online.collect <name> conf/online/environment/<name> \

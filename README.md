@@ -121,7 +121,7 @@ held-out files sit beside it, in JSON. `AGENTS.md` has the file formats.
   is the world between two; `[]` gives one stage. The one change, `grow` (with a `seed`),
   attaches an equilateral triangle to the object on a seeded edge, as in `square_growing`.
 - `collector`: the heuristic policy (`conf/online/policy/`) that collects its goal pairs and
-  held-out segments.
+  held-out segments; `recipe` (`warmup`, `pair_steps`) sets its play for `online/collect.py`.
 - `goals`: per stage, (start, goal) state pairs, split train (the stream's targets) and eval
   (the success eval's goals), no episode in both.
 - `heldout`: per stage, segments (a start state and env actions) for the held-out losses.
@@ -134,8 +134,8 @@ already meets its goal.
 `online_train.py` and `online_eval.py` run it first.
 
 ```bash
-# the goal pairs and held-out segments: per stage, the collector's play from seeded random
-# starts, into <name>.goals.json and <name>.heldout.json
+# the goal pairs and held-out segments: per stage, the collector's play by the yaml's recipe
+# from seeded random rests, into <name>.goals.json and <name>.heldout.json
 python -m online.collect <name> conf/online/environment/<name>
 # every environment against the standard (CPU)
 python -m pytest tests

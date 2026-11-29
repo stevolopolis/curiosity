@@ -1,13 +1,13 @@
 """Collect an environment's goal pairs and held-out segments: per stage, in the stage's world, its
 collector, a heuristic policy (conf/online/policy/<collector>.yaml), plays episodes from seeded
 random rests: the object at a random pose START_MARGIN px inside the walls, the agent at rest at
-a random spot in ARENA clear of it. It plays WARMUP_STEPS env steps into the episode, whose
-state is the start, and SEGMENT_STEPS more, the length of the release's segments, from the start
-loaded as a run loads it. A train or eval pair is (the start, the state it ends in); a held-out
-segment is (the start, the env actions). An episode is drawn again when online/environment.py's
-check rejects its start or end, or when its start already meets its end by the env's success
-check (eval_state). Each split of each stage draws from its own seed, so the splits share no
-episode. Writes <out>.goals.json and <out>.heldout.json, which the environment's yaml names.
+a random spot in ARENA clear of it. The yaml's recipe sets the play: `warmup` env steps into the
+episode, whose state is the start, then, from the start loaded as a run loads it, `pair_steps`
+for a train or eval pair (the start, the state it ends in) or SEGMENT_STEPS, the release's
+length, for a held-out segment (the start, the env actions). An episode is drawn again when
+online/environment.py's check rejects its start or end, or when its start already meets its end
+by the env's success check (eval_state). Each split of each stage draws from its own seed, so
+the splits share no episode. Writes <out>.goals.json and <out>.heldout.json, which the yaml names.
 
 usage (repo root, ts env, CPU):
   python -m online.collect <environment name> <out> [--train 100] [--eval 150] [--heldout 100]
@@ -29,8 +29,7 @@ from online.environment import (
 from online.policies import ARENA, WALLS
 from online.video import block_polygons
 
-SEGMENT_STEPS = 25  # env steps per segment, as the release's
-WARMUP_STEPS = 25  # env steps played before a segment, so it starts mid-play, as the release's
+SEGMENT_STEPS = 25  # env steps per held-out segment, as the release's
 START_MARGIN = 20  # px a start's object keeps from the walls' inner faces
 SPLITS = ("train", "eval", "heldout")
 
@@ -39,6 +38,8 @@ def _collect(env_cfg, counts, seed):
     """Per stage, counts[split] episodes of the collector's play per split, from the seed
     [seed, stage, split index]: the goals file's {"start", "goal"} pairs (train, eval) and the
     heldout file's {"start", "actions"} segments."""
+    steps = {"train": env_cfg.recipe.pair_steps, "eval": env_cfg.recipe.pair_steps,
+             "heldout": SEGMENT_STEPS}
     world = PushTWrapper(with_velocity=True)
     goals, heldout = [], []
     for s in range(len(env_cfg.curriculum) + 1):
@@ -48,7 +49,7 @@ def _collect(env_cfg, counts, seed):
         episodes = {}
         for j, split in enumerate(SPLITS):
             episodes[split] = _episodes(world, body, env_cfg, f"stage {s} {split}",
-                                        counts[split], [seed, s, j])
+                                        counts[split], steps[split], [seed, s, j])
         goals.append({split: [{"start": e["start"], "goal": e["end"]} for e in episodes[split]]
                       for split in ("train", "eval")})
         heldout.append({"segments": [{"start": e["start"], "actions": e["actions"]}
@@ -56,8 +57,9 @@ def _collect(env_cfg, counts, seed):
     return {"stages": goals}, {"stages": heldout}
 
 
-def _episodes(world, body, env_cfg, where, n, seed):
-    """n episodes of the collector in the world, from rests drawn by default_rng(seed):
+def _episodes(world, body, env_cfg, where, n, steps, seed):
+    """n episodes of the collector in the world, `steps` long after the recipe's warmup, from rests
+    drawn by default_rng(seed):
     {"start", "actions", "end"}, each start and end taken by check_state and the start short of
     the end by eval_state. body: the object's polygon in its body frame."""
     rng = np.random.default_rng(seed)
@@ -69,12 +71,12 @@ def _episodes(world, body, env_cfg, where, n, seed):
     while len(episodes) < n:
         obs, _ = world.prepare(0, _rest(body, rng))
         policy.set_task({})
-        for _ in range(WARMUP_STEPS):  # play into the episode
+        for _ in range(env_cfg.recipe.warmup):  # play into the episode
             obs, _, _, _ = world.step(policy.act(world, obs))
         start = world._get_obs()
         obs, _ = world.prepare(0, start)  # load it, as a run and the held-out replay do
         actions = []
-        for _ in range(SEGMENT_STEPS):
+        for _ in range(steps):
             actions.append(policy.act(world, obs))
             obs, _, _, info = world.step(actions[-1])
         end = info["state"]
