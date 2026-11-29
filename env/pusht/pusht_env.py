@@ -355,6 +355,8 @@ def pymunk_to_shapely(body, shapes):
             verts = [body.local_to_world(v) for v in shape.get_vertices()]
             verts += [verts[0]]
             geoms.append(sg.Polygon(verts))
+        elif isinstance(shape, pymunk.shapes.Circle):  # a 64-gon through the circle's axis points
+            geoms.append(sg.Point(body.local_to_world(shape.offset)).buffer(shape.radius))
         else:
             raise RuntimeError(f"Unsupported shape type {type(shape)}")
     geom = sg.MultiPolygon(geoms)
@@ -377,12 +379,12 @@ class PushTEnv(gym.Env):
         action_scale=100,
         with_velocity=False,
         with_target=True,
-        shape="T",  # shape can be "T" <- the original shape, "I", "L", "Z", "square" and "small_tee"
+        shape="T",  # "T" <- the original shape, "I", "L", "Z", "square", "small_tee", "+", "circle"
         color="LightSlateGray",
         agent_color="RoyalBlue",
         goal_color=None,  # None => default ("LightGreen" with target, else "White")
     ):
-        self.shape = shape
+        self.objects = [{"shape": shape}]  # one {shape} per block, as an environment's setup
         self.color = color
         self.agent_color = agent_color
         self.goal_color_override = goal_color
@@ -443,7 +445,8 @@ class PushTEnv(gym.Env):
     def reset(self):
         self._setup()
         if self.block_cog is not None:
-            self.block.center_of_gravity = self.block_cog
+            for block in self.blocks:
+                block.center_of_gravity = self.block_cog
         if self.damping is not None:
             self.space.damping = self.damping
 
@@ -451,28 +454,13 @@ class PushTEnv(gym.Env):
         state = self.reset_to_state
         if state is None:
             rs = self.random_state
+            state = [rs.randint(50, 450), rs.randint(50, 450)]
+            for _ in self.blocks:  # x, y, angle
+                state += [rs.randint(100, 400), rs.randint(100, 400)]
+                state += [rs.randn() * 2 * np.pi - np.pi]
             if self.with_velocity:
-                state = np.array(
-                    [
-                        rs.randint(50, 450),
-                        rs.randint(50, 450),
-                        rs.randint(100, 400),
-                        rs.randint(100, 400),
-                        rs.randn() * 2 * np.pi - np.pi,
-                        0,  # set random velocity to 0
-                        0,  # set random velocity to 0
-                    ]
-                )
-            else:
-                state = np.array(
-                    [
-                        rs.randint(50, 450),
-                        rs.randint(50, 450),
-                        rs.randint(100, 400),
-                        rs.randint(100, 400),
-                        rs.randn() * 2 * np.pi - np.pi,
-                    ]
-                )
+                state += [0, 0]  # set random velocity to 0
+            state = np.array(state)
         self._set_state(state)
 
         self.coverage_arr = []
@@ -480,7 +468,7 @@ class PushTEnv(gym.Env):
         visual = self._render_frame("rgb_array")
         proprio = state[:2]
         if self.with_velocity:
-            proprio = np.concatenate((proprio, state[5:]))
+            proprio = np.concatenate((proprio, state[-2:]))
         observation = {
             "visual": visual,
             "proprio": proprio
@@ -490,6 +478,8 @@ class PushTEnv(gym.Env):
     def step(self, action):
         dt = 1.0 / self.sim_hz
         self.n_contact_points = 0
+        self.n_agent_contact_points = [0] * len(self.blocks)
+        self.n_block_contact_points = 0
         n_steps = self.sim_hz // self.control_hz
         if action is not None:
             action = np.array(action) * self.action_scale
@@ -507,14 +497,14 @@ class PushTEnv(gym.Env):
                 # Step physics.
                 self.space.step(dt)
 
-        # compute reward
+        # compute reward: the blocks' mean coverage of their goals
         goal_body = self._get_goal_pose_body(self.goal_pose)
-        goal_geom = pymunk_to_shapely(goal_body, self.block.shapes)
-        block_geom = pymunk_to_shapely(self.block, self.block.shapes)
-
-        intersection_area = goal_geom.intersection(block_geom).area
-        goal_area = goal_geom.area
-        coverage = intersection_area / goal_area
+        coverage = 0.0
+        for block in self.blocks:
+            goal_geom = pymunk_to_shapely(goal_body, block.shapes)
+            block_geom = pymunk_to_shapely(block, block.shapes)
+            intersection_area = goal_geom.intersection(block_geom).area
+            coverage += intersection_area / goal_geom.area / len(self.blocks)
         reward = np.clip(coverage / self.success_threshold, 0, 1)
         done = False  # coverage > self.success_threshold
 
@@ -525,7 +515,7 @@ class PushTEnv(gym.Env):
         visual = self._render_frame("rgb_array")
         proprio = state[:2]
         if self.with_velocity:
-            proprio = np.concatenate((proprio, state[5:]))
+            proprio = np.concatenate((proprio, state[-2:]))
         observation = {
             "visual": visual,
             "proprio": proprio
@@ -559,20 +549,12 @@ class PushTEnv(gym.Env):
         return TeleopAgent(act)
 
     def _get_obs(self):
+        obs = tuple(self.agent.position)
+        for block in self.blocks:
+            obs += tuple(block.position) + (block.angle % (2 * np.pi),)
         if self.with_velocity:
-            obs = np.array(
-                tuple(self.agent.position)
-                + tuple(self.block.position)
-                + (self.block.angle % (2 * np.pi),)
-                + tuple(self.agent.velocity)
-            ).astype(np.float32)
-        else:
-            obs = np.array(
-                tuple(self.agent.position)
-                + tuple(self.block.position)
-                + (self.block.angle % (2 * np.pi),)
-            ).astype(np.float32)
-        return obs
+            obs += tuple(self.agent.velocity)
+        return np.array(obs).astype(np.float32)
 
     def _get_goal_pose_body(self, pose):
         mass = 1
@@ -590,9 +572,13 @@ class PushTEnv(gym.Env):
         info = {
             "pos_agent": np.array(self.agent.position),
             "vel_agent": np.array(self.agent.velocity),
-            "block_pose": np.array(list(self.block.position) + [self.block.angle]),
+            "block_pose": np.array([v for b in self.blocks for v in (*b.position, b.angle)]),
             "goal_pose": self.goal_pose,
-            "n_contacts": n_contact_points_per_step,
+            "n_contacts": n_contact_points_per_step,  # of every pair: agent, blocks, walls
+            "agent_contacts": [  # the agent's with each block, as n_contacts counts
+                int(np.ceil(n / n_steps)) for n in self.n_agent_contact_points
+            ],
+            "block_contacts": int(np.ceil(self.n_block_contact_points / n_steps)),  # between blocks
         }
         return info
 
@@ -610,9 +596,14 @@ class PushTEnv(gym.Env):
 
         draw_options = DrawOptions(canvas)
 
-        # Draw goal pose.
+        # Draw goal pose, every block's.
         goal_body = self._get_goal_pose_body(self.goal_pose)
-        for shape in self.block.shapes:
+        for shape in [s for b in self.blocks for s in b.shapes]:
+            if isinstance(shape, pymunk.shapes.Circle):
+                centre = goal_body.local_to_world(shape.offset)
+                centre = pymunk.pygame_util.to_pygame(centre, draw_options.surface)
+                pygame.draw.circle(canvas, self.goal_color, centre, round(shape.radius))
+                continue
             goal_points = [
                 pymunk.pygame_util.to_pygame(
                     goal_body.local_to_world(v), draw_options.surface
@@ -664,28 +655,40 @@ class PushTEnv(gym.Env):
         self.random_state = np.random.RandomState(seed)
 
     def _handle_collision(self, arbiter, space, data):
-        self.n_contact_points += len(arbiter.contact_point_set.points)
+        n = len(arbiter.contact_point_set.points)
+        self.n_contact_points += n
+        bodies = [shape.body for shape in arbiter.shapes]
+        blocks = [i for i, block in enumerate(self.blocks) if block in bodies]
+        if self.agent in bodies:
+            for i in blocks:
+                self.n_agent_contact_points[i] += n
+        elif len(blocks) == 2:
+            self.n_block_contact_points += n
 
     def _set_state(self, state):
+        """state: the agent's xy, then x, y and angle per block, then (with_velocity) the
+        agent's velocity."""
         if isinstance(state, np.ndarray):
             state = state.tolist()
         pos_agent = state[:2]
-        pos_block = state[2:4]
-        rot_block = state[4]
-        vel_block = tuple(state[5:]) if self.with_velocity else (0, 0)
-        self.agent.velocity = vel_block
+        n = 2 + 3 * len(self.blocks)
+        vel_agent = tuple(state[n:]) if self.with_velocity else (0, 0)
+        self.agent.velocity = vel_agent
         self.agent.position = pos_agent
-        # setting angle rotates with respect to center of mass
-        # therefore will modify the geometric position
-        # if not the same as CoM
-        # therefore should be modified first.
-        if self.legacy:
-            # for compatibility with legacy data
-            self.block.position = pos_block
-            self.block.angle = rot_block
-        else:
-            self.block.angle = rot_block
-            self.block.position = pos_block
+        for i, block in enumerate(self.blocks):
+            pos_block = state[2 + 3 * i : 4 + 3 * i]
+            rot_block = state[4 + 3 * i]
+            # setting angle rotates with respect to center of mass
+            # therefore will modify the geometric position
+            # if not the same as CoM
+            # therefore should be modified first.
+            if self.legacy:
+                # for compatibility with legacy data
+                block.position = pos_block
+                block.angle = rot_block
+            else:
+                block.angle = rot_block
+                block.position = pos_block
 
         # Run physics to take effect
         self.space.step(1.0 / self.sim_hz)
@@ -728,10 +731,14 @@ class PushTEnv(gym.Env):
         ]
         self.space.add(*walls)
 
-        # Add agent, block, and goal zone.
+        # Add agent, blocks, and goal zone.
         self.agent = self.add_circle((256, 400), 15)
         # self.block = self.add_tee((256, 300), 0)
-        self.block = self.add_shape(self.shape, (256, 300), 0, color=self.color, scale=40)
+        self.blocks = [
+            self.add_shape(o["shape"], (256, 300), 0, color=self.color, scale=40)
+            for o in self.objects
+        ]
+        self.block = self.blocks[0]  # the first block, for code of one-block worlds
         if getattr(self, "goal_color_override", None) is not None:
             self.goal_color = pygame.Color(self.goal_color_override)
         elif self.with_target:
@@ -744,6 +751,8 @@ class PushTEnv(gym.Env):
         self.collision_handeler = self.space.add_collision_handler(0, 0)
         self.collision_handeler.post_solve = self._handle_collision
         self.n_contact_points = 0
+        self.n_agent_contact_points = [0] * len(self.blocks)
+        self.n_block_contact_points = 0
 
         self.max_score = 50 * 100
         self.success_threshold = 0.95  # 95% coverage.
@@ -1010,6 +1019,26 @@ class PushTEnv(gym.Env):
         self.space.add(body, shape1)
         return body
 
+    def add_disc(
+        self,
+        position,
+        angle,
+        scale=30,
+        color="LightSlateGray",
+        mask=pymunk.ShapeFilter.ALL_MASKS(),
+    ):
+        mass = 1
+        radius = 2 * scale / np.sqrt(np.pi)  # the area of add_square's at the same scale
+        body = pymunk.Body(mass, pymunk.moment_for_circle(mass, 0, radius))
+        shape1 = pymunk.Circle(body, radius)
+        shape1.color = pygame.Color(color)
+        shape1.filter = pymunk.ShapeFilter(mask=mask)
+        body.position = position
+        body.angle = angle
+        body.friction = 1
+        self.space.add(body, shape1)
+        return body
+
     def add_I(
         self,
         position,
@@ -1051,6 +1080,8 @@ class PushTEnv(gym.Env):
             return self.add_I(*args, **kwargs)
         elif shape == "small_tee":
             return self.add_small_tee(*args, **kwargs)
+        elif shape == "circle":
+            return self.add_disc(*args, **kwargs)
         if shape == "+":
             return self.add_plus(*args, **kwargs)
         else:
