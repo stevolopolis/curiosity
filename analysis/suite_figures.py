@@ -104,11 +104,14 @@ def _panel(ax, metric, runs, levels, cfg):
     for s, y in sorted(levels[metric].items()):
         ax.hlines(y, bounds[s], bounds[s + 1], color=MUTED, lw=2, ls=(0, (2, 2)),
                   label="released model" if s == 0 else None, zorder=1)
+        ax.annotate(f"{y:.3g}", ((bounds[s] + bounds[s + 1]) / 2, y), xytext=(0, 3),
+                    textcoords="offset points", ha="center", fontsize=7, color=MUTED)
     for at, change in changes:
         ax.axvline(at, color=AXIS, lw=1, ls="--", zorder=0)
         ax.annotate(change, (at, 1), xycoords=("data", "axes fraction"), xytext=(3, -10),
                     textcoords="offset points", fontsize=7, color=MUTED)
     _style(ax, steps)
+    ax.margins(y=0.15)  # room for the change and value labels
     if metric == "success":
         ax.set_ylim(bottom=0)
     else:
