@@ -179,7 +179,8 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
     object is shifted back, and if the agent then sinks more than 5 px into it, the agent is
     moved out (an intervention). e.g. `square_growing`: three growths, at 0.25, 0.5 and 0.75.
   - `reshape` (with `shape: <a shape of PushTEnv.add_shape>`): rebuild the object as the shape
-    at angle 0, keeping its position, velocity and mass, with the shape's moment; growths go. A
+    at angle 0, keeping its position and velocity; growths go, and the mass and moment are the
+    shape's, as a reset builds it (mass 1 for every shape, so the circle keeps its mass). A
     never-reset run reshapes it in place; if the new outline crosses a wall, the object is
     shifted back; if it then sinks more than 5 px into another object, it moves by the smallest
     translation that also clears the others by 1 px; an agent more than 5 px in is moved out

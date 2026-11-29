@@ -38,20 +38,23 @@ def test_triangle_has_the_circle_area():
 
 def test_reshape_lands_at_its_step_and_keeps_the_pose():
     """The circle becomes the triangle at ceil(0.5 steps), where a target starts; in place, the
-    body keeps its position, velocity and mass, at angle 0, with the triangle's moment."""
+    body keeps its position and velocity, at angle 0, and its mass and moment are the rebuilt
+    stage-1 world's, even from a mass of 2 (a grown object's)."""
     goals = {"stages": [{"train": list(range(200))}, {"train": list(range(200))}]}
     starts = [(s, n) for s, _, _, n in stream_targets(goals, TRIANGLE_ENV.curriculum, 210, 20, 0)]
     assert starts[:6] == [(0, 20)] * 5 + [(0, 5)] and starts[6] == (1, 15)  # 105 = ceil(0.5 210)
     assert stage(TRIANGLE_ENV.curriculum, 104, 210) == 0 < stage(TRIANGLE_ENV.curriculum, 105, 210)
     world = _world(0)
-    world.blocks[1].velocity = (30.0, -20.0)
+    world.blocks[1].velocity, world.blocks[1].mass = (30.0, -20.0), 2.0
     pose, square = world._get_obs()[5:7], world._get_obs()[2:5]
     world.reshape(1, "triangle")
     block = world.blocks[1]
     assert np.array_equal(world._get_obs()[5:8], [*pose, 0]) and block.angle == 0
     assert np.array_equal(world._get_obs()[2:5], square)
-    assert tuple(block.velocity) == (30.0, -20.0) and block.mass == 1
-    assert block.moment == pytest.approx(SIDE**2 / 12)  # m s^2 / 12, m = 1
+    rebuilt = _world(1).blocks[1]
+    assert tuple(block.velocity) == (30.0, -20.0)
+    assert (block.mass, block.moment) == (rebuilt.mass, rebuilt.moment)
+    assert block.mass == 1 and block.moment == pytest.approx(SIDE**2 / 12)  # m s^2 / 12
     assert world.objects[1] == {"shape": "triangle"} and len(world.space.bodies) == 3
     world.reset()  # kept: a reset rebuilds the triangle
     assert next(iter(world.blocks[1].shapes)).area == pytest.approx(AREA)
@@ -88,6 +91,7 @@ def test_success_checks_the_triangle_angle():
     ((300, 300), (300, 390), (100, 100), None, False),  # the square under the circle, clear
     ((300, 300), (300, 210), (100, 100), (0, 250 - 300 + SIDE / np.sqrt(3) + 1), False),  # apex in
     ((300, 300), (150, 160), (300, 241), None, True),  # the agent inside the triangle
+    ((300, 300), (300, 180), (300, 240), None, True),  # ... its nearest way out in the square
 ])
 def test_reshape_clears_walls_square_and_agent(triangle, square, agent, shift, moved):
     """After the reshape, clear_change shifts the triangle inside the walls and off the square

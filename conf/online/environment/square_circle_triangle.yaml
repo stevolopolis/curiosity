@@ -14,6 +14,6 @@ collector: contact            # the heuristic policy (conf/online/policy/) that 
                               # pairs and held-out segments (online/collect.py)
 recipe:                       # online/collect.py's play; the held-out segments are 25 steps
   warmup: 50                  # env steps played from a random rest to a start
-  pair_steps: 50              # env steps from a pair's start to its goal
+  pair_steps: 25              # env steps from a pair's start to its goal
 goals: square_circle_triangle.goals.json      # per stage: (start, goal) state pairs, train / eval
 heldout: square_circle_triangle.heldout.json  # per stage: segments, a start state and env actions
