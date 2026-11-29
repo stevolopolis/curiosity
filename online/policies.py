@@ -6,8 +6,9 @@ conf/online/policy/ with the runtime objects as keyword arguments (wm, preproces
 action_dim, seed, arena_clip); each policy takes the ones it needs and drops the rest through
 **kwargs.
 
-In a world that never resets, the online loop also keeps the agent and the block in the arena:
-clip_to_arena clips any policy's action, and escape_shift gives an escaped block's way back.
+In a world that never resets, the online loop also keeps the agent and the objects in the arena:
+clip_to_arena clips any policy's action, and put_back moves each escaped object back
+(escape_shift).
 There (arena_clip), a planning policy plans only actions the env executes: arena_projection
 maps each sampled plan to the one the clip turns it into, so the clip leaves its actions alone.
 """
@@ -19,7 +20,7 @@ import numpy as np
 import torch
 from einops import rearrange
 from omegaconf import OmegaConf
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Point
 
 from env.pusht.pusht_env import pymunk_to_shapely
 from plan import DummyWandbRun
@@ -113,7 +114,9 @@ class RandomPolicy(_ChunkPolicy):
 
 
 class ContactPolicy:
-    """Scripted contact play: pick a push, go behind the block, push it, repeat.
+    """Scripted contact play: pick a push, go behind the block, push it, repeat. In a world of
+    several objects (env.blocks), each push first picks its block, uniformly; with one, it draws
+    nothing for it.
 
     Closed loop on the env state at every env step. The push geometry is in pixels, the unit of
     the segments' actions. A push keeps the block's end wall_margin px from the walls where it
@@ -138,30 +141,33 @@ class ContactPolicy:
 
     def _displacement(self, env):
         """The displacement of the agent's PD target, px."""
-        agent, block = np.array(env.agent.position), env.block
+        agent = np.array(env.agent.position)
         if self._push is None or self._push["steps"] >= MAX_PHASE_STEPS:
-            self._push = self._new_push(env, block)
+            self._push = self._new_push(env)
         push = self._push
         push["steps"] += 1
         start, d = push["start"], push["d"]
         if not push["pushing"]:
             if np.linalg.norm(start - agent) > 5:
-                return _approach(env, block, agent, start, self.approach_speed)
+                return _approach(env, agent, start, self.approach_speed)
             push["pushing"], push["steps"] = True, 0
         progress = (agent - start) @ d
-        if progress > push["length"] or _against_wall(_block_vertices(block), d):
+        if progress > push["length"] or _against_wall(env, push["block"], d):
             self._push = None
             return self._displacement(env)
         target = np.clip(start + (progress + self.push_speed) * d, *ARENA)  # next point on the line
         return _clip_norm(target - agent, self.push_speed)
 
-    def _new_push(self, env, block):
-        """Draw a push: its direction d, its start behind the block and its length. A draw whose
+    def _new_push(self, env):
+        """Draw a push: its block, its direction d, its start behind the block and its length.
+        The block is one of env.blocks, uniformly, drawn only if there are several. A draw whose
         start lies outside ARENA, or whose block would end within wall_margin of a wall, is
         redrawn, up to 20 draws: the block ends at c + (length - 5) d, contact coming after the
         5 px gap (rotation ignored). Then the draw starting inside ARENA whose block ends
         farthest from the walls is taken, or the last draw if none starts inside. Near a wall,
         the first 10 draws head toward the arena centre."""
+        i = self.rng.integers(len(env.blocks)) if len(env.blocks) > 1 else 0
+        block = env.blocks[i]
         c, verts = _block_centre(block), _block_vertices(block)
         to_centre = np.arctan2(env.window_size / 2 - c[1], env.window_size / 2 - c[0])
         near_wall = min(c.min(), env.window_size - c.max()) < self.wall_margin
@@ -177,7 +183,8 @@ class ContactPolicy:
             offset = self.rng.uniform(-self.lateral, self.lateral) * np.array([-d[1], d[0]])
             start = c + offset - (back + agent_r + 5) * d
             length = self.rng.uniform(*self.push_len) + agent_r + 5  # standoff, then the push
-            push = {"start": start, "d": d, "length": length, "pushing": False, "steps": 0}
+            push = {"block": i, "start": start, "d": d, "length": length, "pushing": False,
+                    "steps": 0}
             if not np.all((start >= ARENA[0]) & (start <= ARENA[1])):
                 continue
             end = c + (length - 5) * d  # the block's centre at the push's end
@@ -242,6 +249,19 @@ def _agent_path(env, env_actions):
     return torch.stack(executed, -2), torch.stack(path, -2)
 
 
+def put_back(env):
+    """Move each object (env.blocks) that escape_shift finds outside the walls back inside,
+    keeping its angle. Returns [(object index, shift)], empty if none escaped."""
+    shifts = []
+    for i, block in enumerate(env.blocks):
+        shift = escape_shift(block)
+        if shift is not None:
+            block.position += tuple(shift)
+            env.space.reindex_shapes_for_body(block)  # else frames show the old pose
+            shifts.append((i, shift))
+    return shifts
+
+
 def escape_shift(block):
     """If a vertex of the block (a body) is outside the walls (past an outer face), the smallest
     translation that puts every vertex back inside the inner faces; else None. A resting contact
@@ -252,15 +272,22 @@ def escape_shift(block):
     return shift if np.abs(shift).max() > WALL_WIDTH else None
 
 
-def _approach(env, block, agent, start, speed):
+def _approach(env, agent, start, speed):
     """The agent's PD-target displacement (px) toward start, at most speed px, orbiting the
-    block where the straight line would touch it."""
+    block where the straight line would touch it. Of several in the way (the pushed one or
+    another), the nearest, with every block the agent cannot pass between: footprints closer
+    than its diameter."""
     agent_r = _agent_radius(env)
-    footprint = pymunk_to_shapely(block, block.shapes).buffer(agent_r)
+    footprints = [pymunk_to_shapely(b, b.shapes).buffer(agent_r) for b in env.blocks]
+    line = LineString([agent, start])
+    in_way = [i for i, f in enumerate(footprints) if line.intersects(f)]
     target = start
-    if LineString([agent, start]).intersects(footprint):  # orbit the block toward the start
-        c = _block_centre(block)
-        radius = np.max(np.linalg.norm(_block_vertices(block) - c, axis=1)) + agent_r + 5
+    if in_way:  # orbit the nearest block in the way, with its neighbours, toward the start
+        nearest = min(in_way, key=lambda i: footprints[i].distance(Point(agent)))
+        group = [env.blocks[i] for i in _touching(footprints, nearest)]
+        c = np.mean([_block_centre(b) for b in group], axis=0)
+        verts = np.concatenate([_block_vertices(b) for b in group])
+        radius = np.max(np.linalg.norm(verts - c, axis=1)) + agent_r + 5
         ang = np.arctan2(agent[1] - c[1], agent[0] - c[0])
         to_start = np.arctan2(start[1] - c[1], start[0] - c[0]) - ang
         to_start = (to_start + np.pi) % (2 * np.pi) - np.pi
@@ -274,10 +301,22 @@ def _clip_norm(v, max_norm):
     return v if norm <= max_norm else v * max_norm / norm
 
 
-def _against_wall(verts, d):
-    """The block reaches a wall it is pushed toward; the kinematic agent would push it through."""
+def _against_wall(env, i, d):
+    """Block i, or a block it pushes on (touching it, or one that does), reaches a wall it is
+    pushed toward; the kinematic agent would push it through."""
+    footprints = [pymunk_to_shapely(b, b.shapes).buffer(0.5) for b in env.blocks]  # 1 px: touch
+    verts = np.concatenate([_block_vertices(env.blocks[j]) for j in _touching(footprints, i)])
     near_low, near_high = verts < WALLS[0] + 5, verts > WALLS[1] - 5
     return bool(np.any(near_low & (d < 0)) or np.any(near_high & (d > 0)))
+
+
+def _touching(footprints, i):
+    """The indices of the footprints connected to footprint i through overlaps, i first."""
+    group = [i]
+    for j in group:  # a breadth-first walk: the loop reaches what it appends
+        group += [k for k, f in enumerate(footprints)
+                  if k not in group and f.intersects(footprints[j])]
+    return group
 
 
 def _block_centre(block):
@@ -285,7 +324,10 @@ def _block_centre(block):
 
 
 def _block_vertices(block):
-    return np.array([block.local_to_world(v) for s in block.shapes for v in s.get_vertices()])
+    """The block's outline points, px: a polygon's vertices, as pymunk holds them; a circle's,
+    its footprint's 64."""
+    geom = pymunk_to_shapely(block, block.shapes)
+    return np.array([xy for g in geom.geoms for xy in g.exterior.coords[:-1]])  # open rings
 
 
 def _agent_radius(env):

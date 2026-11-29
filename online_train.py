@@ -23,7 +23,7 @@ success into it while it trains; WANDB_MODE=disabled or offline keeps that mode 
 - per_task: each target restarts the env at its start state; the buffer empties.
 - never: the env starts once, at the first target's start state, and each target starts where
   the last ended. The buffer slides across targets. The agent's PD
-  target is clipped into the arena, and a block pushed out through a wall is put back (an
+  target is clipped into the arena, and each object pushed out through a wall is put back (an
   intervention: the chunk it falls in and the buffer are dropped).
 """
 
@@ -44,7 +44,7 @@ from omegaconf import OmegaConf
 
 from online.environment import load, to_prepare, validate
 from online.evals import buffer_losses, heldout_losses
-from online.policies import clip_to_arena, escape_shift
+from online.policies import clip_to_arena, put_back
 from online.stream import model_segment, probe_segments, stream_targets
 from online.video import StreamVideo
 from plan import ALL_MODEL_KEYS, load_model, segments_dset
@@ -72,7 +72,7 @@ def _save_checkpoint(wm, path, step):
 def _observe(env):
     """The env's observation and state as they stand, as env.step returns them."""
     state = env._get_obs()
-    proprio = np.concatenate((state[:2], state[5:7])) if env.with_velocity else state[:2]
+    proprio = np.concatenate((state[:2], state[-2:])) if env.with_velocity else state[:2]
     return {"visual": env._render_frame("rgb_array"), "proprio": proprio}, state
 
 
@@ -92,7 +92,8 @@ def main(cfg: OmegaConf):
         raise ValueError(f"reset is per_task or never; got {cfg.reset!r}")
     per_task = cfg.reset == "per_task"
     validate(cfg.environment, cfg.steps, cfg.chunks_per_target)
-    shape = cfg.environment.setup.objects[0].shape
+    objects = cfg.environment.setup.objects
+    shape = ", ".join(o.shape for o in objects)  # the stream's label of the world's objects
     seed(cfg.seed)
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 
@@ -123,7 +124,7 @@ def main(cfg: OmegaConf):
         model_cfg.env.name, *model_cfg.env.args, **model_cfg.env.kwargs
     ).unwrapped
     for e in (env, goal_env):
-        e.update_env({"shape": shape})
+        e.update_env({"objects": objects})
 
     buffer = hydra.utils.instantiate(cfg.buffer)
     trainer = hydra.utils.instantiate(cfg.updater, wm=wm)
@@ -250,9 +251,9 @@ def main(cfg: OmegaConf):
         else:
             start = state  # the last target's end
         policy.set_task({"obs_g": obs_g})
-        video.set_task(target_idx, len(targets), goal, shape)
+        video.set_task(target_idx, len(targets), goal, [o.shape for o in objects])
         states, executed, chunk_losses, interventions = [state], [], [], []  # the stream record
-        contacts = []
+        contacts, agent_contacts, block_contacts = [], [], []
         for chunk in range(min(cfg.chunks_per_target, cfg.steps - step)):
             frames, env_actions, jumped = [obs], [], False
             for _ in range(frameskip):
@@ -262,23 +263,25 @@ def main(cfg: OmegaConf):
                 obs, _, _, info = env.step(env_action)
                 state = info["state"]
                 contacts.append(info.get("n_contacts"))  # PushTEnv's; other envs lack it
+                agent_contacts.append(info.get("agent_contacts"))
+                block_contacts.append(info.get("block_contacts"))
                 env_step += 1
-                shift = None if per_task else escape_shift(env.block)
-                if shift is not None:
-                    env.block.position += tuple(shift)  # put it back, keeping its angle
-                    env.space.reindex_shapes_for_body(env.block)  # else frames show the old pose
+                shifts = [] if per_task else put_back(env)
+                if shifts:
                     before, (obs, state) = state, _observe(env)
-                    interventions.append(
-                        {
-                            "env_step": env_step,
-                            "shift": shift.tolist(),
-                            "before": before.tolist(),
-                            "after": state.tolist(),
-                        }
-                    )
-                    n_interventions += 1
+                    for i, shift in shifts:
+                        interventions.append(
+                            {
+                                "env_step": env_step,
+                                "object": i,
+                                "shift": shift.tolist(),
+                                "before": before.tolist(),
+                                "after": state.tolist(),
+                            }
+                        )
+                        log.info(f"intervention at env step {env_step}: object {i} moved {shift}")
+                    n_interventions += len(shifts)
                     jumped = True
-                    log.info(f"intervention at env step {env_step}: block moved {shift}")
                 frames.append(obs)
                 env_actions.append(env_action)
                 states.append(state)
@@ -328,10 +331,12 @@ def main(cfg: OmegaConf):
             "chunk_starts": list(range(0, len(executed), frameskip)),
             "adajepa_loss": chunk_losses,
             "n_contacts": contacts,  # per env step; None in an env without the count
+            "agent_contacts": agent_contacts,  # per env step, the agent's with each object
+            "block_contacts": block_contacts,  # per env step, between objects
             "steps": [first_step, step],
         }
-        if not per_task:  # the run replays from the first start_state, each shift re-applied
-            stream_row["interventions"] = interventions  # (and reindexed) after its env_step
+        if not per_task:  # the run replays from the first start_state, each shift re-applied to
+            stream_row["interventions"] = interventions  # its object (reindexed) after its env_step
         _write(files["stream"], stream_row)
         log.info(
             f"target {target_idx + 1}/{len(targets)} {shape} step={step} "

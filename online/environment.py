@@ -1,6 +1,7 @@
 """The environment standard: a world is one yaml, conf/online/environment/<name>.yaml, with its
 goal and held-out files beside it, in JSON. Its five parts:
-- setup: the world at step 0; objects: one {shape} per block;
+- setup: the world at step 0; objects: one {shape} per block, a shape of PushTEnv.add_shape
+  (square, circle, T, ...);
 - curriculum: changes to the world, each {at: <fraction of the run's steps>, change: <type>};
   none yet;
 - collector: the heuristic policy (conf/online/policy/<name>.yaml) that collects its held-out
@@ -13,6 +14,7 @@ angle per object, then the agent's velocity, as the env's state.
 
 validate() checks a world before a run uses it: online_train.py and online_eval.py call it."""
 
+import itertools
 import json
 import math
 from pathlib import Path
@@ -29,7 +31,7 @@ PARTS = ("name", "setup", "curriculum", "collector", "goals", "heldout")
 CHANGES = ()  # the curriculum's change types: none yet
 MIN_EVAL = 150  # eval pairs per stage: the n that separated arms in the October noise study
 MIN_HELDOUT = 100  # held-out segments per stage
-CONTACT_PX = 5.0  # px the agent may sink into an object: contact under its pushes (<= 3.7)
+CONTACT_PX = 5.0  # px the agent, or an object, may sink into an object: contact under pushes
 AGENT_RADIUS = 15  # px, as PushTEnv._setup builds the agent
 
 
@@ -91,8 +93,6 @@ def validate(env_cfg, steps, chunks_per_target):
     collector = ENV_DIR.parent / "policy" / f"{env_cfg.collector}.yaml"
     if not collector.exists():
         raise ValueError(f"{name} collector: no {collector}")
-    if len(env_cfg.setup.objects) != 1:
-        raise ValueError(f"{name} setup: the env builds one object; got {env_cfg.setup.objects}")
     goals, heldout = load(env_cfg, "goals"), load(env_cfg, "heldout")
     for part, data in (("goals", goals), ("heldout", heldout)):
         if len(data["stages"]) != len(at):
@@ -100,7 +100,7 @@ def validate(env_cfg, steps, chunks_per_target):
                              f"gives {len(at)}")
     first = [math.ceil(a * steps) for a in at] + [steps]  # each stage's first loop step
     world = PushTWrapper(with_velocity=True)
-    world.update_env({"shape": env_cfg.setup.objects[0].shape})
+    world.update_env({"objects": env_cfg.setup.objects})
     for s, (g, h) in enumerate(zip(goals["stages"], heldout["stages"])):
         least = {
             ("goals", "train"): math.ceil((first[s + 1] - first[s]) / chunks_per_target),
@@ -121,25 +121,33 @@ def validate(env_cfg, steps, chunks_per_target):
 
 
 def check_state(world, env_cfg, where, state):
-    """The state has the setup's layout, loads into the env, and its object lies inside the
-    walls (at most WALL_WIDTH past an inner face, as escape_shift allows) with the agent at most
-    CONTACT_PX into it, by the env's own geometry."""
+    """The state has the setup's layout, loads into the env (world, built with the setup's
+    objects), and each object lies inside the walls (at most WALL_WIDTH past an inner face, as
+    escape_shift allows), no object reaches more than CONTACT_PX into another, and the agent at
+    most CONTACT_PX into any, by the env's own geometry."""
     n = 2 + 3 * len(env_cfg.setup.objects) + 2
     state = np.asarray(state, np.float64)
     if state.shape != (n,) or not np.isfinite(state).all():
         raise ValueError(f"{where}: {state.size} numbers; the layout is agent xy, x y angle per "
                          f"object, agent velocity: {n} finite numbers")
     world.prepare(0, state.astype(np.float32))  # load it; this steps physics once
-    world.block.angle = float(state[4])  # back to the state's own pose, as _set_state sets it
-    world.block.position = tuple(state[2:4])
-    block = pymunk_to_shapely(world.block, world.block.shapes)
-    x0, y0, x1, y1 = block.bounds
-    past = max(WALLS[0] - x0, WALLS[0] - y0, x1 - WALLS[1], y1 - WALLS[1])
-    if past > WALL_WIDTH:
-        raise ValueError(f"{where}: the object lies {past:.1f} px past a wall's inner face, "
-                         f"outside the walls")
+    footprints = []
+    for i, block in enumerate(world.blocks):
+        block.angle = float(state[4 + 3 * i])  # back to the state's own pose, as _set_state sets
+        block.position = tuple(state[2 + 3 * i : 4 + 3 * i])
+        footprints.append(pymunk_to_shapely(block, block.shapes))
+    for i, block in enumerate(footprints):
+        x0, y0, x1, y1 = block.bounds
+        past = max(WALLS[0] - x0, WALLS[0] - y0, x1 - WALLS[1], y1 - WALLS[1])
+        if past > WALL_WIDTH:
+            raise ValueError(f"{where}: object {i} lies {past:.1f} px past a wall's inner face, "
+                             f"outside the walls")
+    for (i, a), (j, b) in itertools.combinations(enumerate(footprints), 2):
+        if a.buffer(-CONTACT_PX).intersects(b) or b.buffer(-CONTACT_PX).intersects(a):
+            raise ValueError(f"{where}: objects {i} and {j} overlap by more than {CONTACT_PX} px")
     agent = Point(*state[:2])
-    gap = block.boundary.distance(agent)
-    into = AGENT_RADIUS + (gap if block.contains(agent) else -gap)
-    if into > CONTACT_PX:
-        raise ValueError(f"{where}: the agent overlaps the object by {into:.1f} px")
+    for i, block in enumerate(footprints):
+        gap = block.boundary.distance(agent)
+        into = AGENT_RADIUS + (gap if block.contains(agent) else -gap)
+        if into > CONTACT_PX:
+            raise ValueError(f"{where}: the agent overlaps object {i} by {into:.1f} px")

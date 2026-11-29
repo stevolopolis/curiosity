@@ -65,8 +65,8 @@ def _evaluate(cfg, run_dir, run_cfg, step):
         ]
     )
     try:
-        shape = env_cfg.setup.objects[0].shape
-        ws = make_workspace(plan_dict, wm, dset, envs, model_cfg, pairs, shape, cfg.seed)
+        objects = OmegaConf.to_container(env_cfg.setup.objects)  # plain: sent to the workers
+        ws = make_workspace(plan_dict, wm, dset, envs, model_cfg, pairs, objects, cfg.seed)
         t0 = time.perf_counter()
         successes = success_eval(ws, cfg.seed)
         t_eval = time.perf_counter() - t0
