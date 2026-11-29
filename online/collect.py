@@ -32,7 +32,7 @@ START_MARGIN = 20  # px a start's object keeps from the walls' inner faces
 SPLITS = ("train", "eval", "heldout")
 
 
-def collect(env_cfg, counts, seed):
+def _collect(env_cfg, counts, seed):
     """Per stage, counts[split] episodes of the collector's play per split, from the seed
     [seed, stage, split index]: the goals file's {"start", "goal"} pairs (train, eval) and the
     heldout file's {"start", "actions"} segments."""
@@ -109,7 +109,7 @@ def main():
     args = parser.parse_args()
     env_cfg = OmegaConf.load(ENV_DIR / f"{args.environment}.yaml")
     counts = {split: getattr(args, split) for split in SPLITS}
-    goals, heldout = collect(env_cfg, counts, args.seed)
+    goals, heldout = _collect(env_cfg, counts, args.seed)
     write(f"{args.out}.goals.json", goals)
     write(f"{args.out}.heldout.json", heldout)
 

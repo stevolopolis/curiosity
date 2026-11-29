@@ -172,7 +172,8 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
   - held-out segments >= 100;
   - every state in the setup's layout, loading into the env with each object inside the walls
     (at most the walls' 4 px thickness past an inner face) and the agent at most 5 px into it
-    (contact).
+    (contact);
+  - no eval pair sharing a state with a train pair, and finite (T, 2) held-out actions.
 - Collect the held-out segments with the collector, then name the file under `heldout`:
 
   ```bash

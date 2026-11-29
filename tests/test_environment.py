@@ -49,6 +49,18 @@ def _two_stage_goals(cfg, goals, heldout):
     goals["stages"].append(goals["stages"][0])
 
 
+def _no_eval_split(cfg, goals, heldout):
+    del goals["stages"][0]["eval"]
+
+
+def _eval_pair_in_train(cfg, goals, heldout):
+    goals["stages"][0]["train"].append(goals["stages"][0]["eval"][0])
+
+
+def _nan_action(cfg, goals, heldout):
+    heldout["stages"][0]["segments"][0]["actions"][0][0] = float("nan")
+
+
 def _too_few_train(cfg, goals, heldout):
     goals["stages"][0]["train"] = goals["stages"][0]["train"][:99]
 
@@ -84,6 +96,9 @@ def _agent_in_object(cfg, goals, heldout):
         (_stage_without_steps, r"a stage has no steps in a run of 2000; .* \[0, 1000, 1000\]"),
         (_two_object_world, "the env builds one object"),
         (_two_stage_goals, "goals: 2 stages; the curriculum gives 1"),
+        (_no_eval_split, "goals stage 0: needs train, eval"),
+        (_eval_pair_in_train, "goals stage 0: eval 0 shares a state with train"),
+        (_nan_action, r"heldout stage 0 segment 0: actions are \(25, 2\); need finite"),
         (_too_few_train, "goals stage 0: 99 train, fewer than 100"),
         (_too_few_eval, "goals stage 0: 149 eval, fewer than 150"),
         (_too_few_heldout, "heldout stage 0: 99 segments, fewer than 100"),
