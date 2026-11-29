@@ -23,7 +23,7 @@ python online_train.py policy=contact environment=square updater=full \
 until [ -f $RUN/.hydra/config.yaml ]; do sleep 10; done
 python online_eval.py run_dir=$RUN step=watch
 
-# 3. the success table: per step, against step 0 (paired sign test)
+# 3. the success table: per step, the mean log margin and against step 0 (paired sign test)
 python online_eval.py run_dir=$RUN step=null
 
 # 4. the whole stream as a GIF (its 10 clips of 1000 env steps), and the behaviour table
@@ -31,8 +31,9 @@ python analysis/behaviour_gif.py contact.gif stream $RUN=contact
 python analysis/behaviour.py --table $RUN=contact
 ```
 
-- Success lands in `$RUN/success/step<k>.json` and as `success/*` in the run's wandb page (group
-  `contact-baseline`), beside `explore/contact_steps` and `train/*`.
+- Success lands in `$RUN/success/step<k>.json` (per goal: success, final state, log margin) and
+  as `success/*` in the run's wandb page (group `contact-baseline`), beside
+  `explore/contact_steps` and `train/*`.
 - Each checkpoint plans 150 goals, so the watcher keeps scoring after training ends.
 - `WANDB_MODE=disabled` runs without wandb.
 

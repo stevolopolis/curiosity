@@ -9,10 +9,11 @@ restart from `seed`, so every step plans with the same draws. The result goes to
 step can be requeued. A new result is also logged into the training's wandb run, while it trains
 or after: the success rate on the stage's goals (success/stage<k>), at its step, as one more
 writer in wandb's shared mode. Not when WANDB_MODE is disabled or offline, or the run did not log
-online. Then it prints the run's table: per step, successes and the paired sign test against step
-0. With step=null it prints the table alone. With step=watch it scores each checkpoint as it
-appears, polling the run dir, until <run_dir>/done marks the run's end and every checkpoint is
-scored.
+online. Each row also keeps every goal's final env state and log margin (< 0 iff success; the
+env's eval_state). Then it prints the run's table: per step, successes, the mean margin and the
+paired sign test against step 0. With step=null it prints the table alone. With step=watch it
+scores each checkpoint as it appears, polling the run dir, until <run_dir>/done marks the run's
+end and every checkpoint is scored.
 
 usage (worktree root, ts env, GPU):
   python online_eval.py run_dir=<run dir> step=<step | watch>
@@ -69,14 +70,14 @@ def _evaluate(cfg, run_dir, run_cfg, step):
         world = stage_world(env_cfg, s)
         ws = make_workspace(plan_dict, wm, dset, envs, model_cfg, pairs, world, cfg.seed)
         t0 = time.perf_counter()
-        successes = success_eval(ws, cfg.seed)
+        result = success_eval(ws, cfg.seed)
         t_eval = time.perf_counter() - t0
     finally:
         envs.close()  # stop the workers, else the exit hangs
     row = {
         "step": step,
         "stage": s,
-        "successes": successes,
+        **result,  # per goal: successes, final_states, margin
         "gpu": torch.cuda.get_device_name() if device == "cuda" else "cpu",
         "t_eval_s": t_eval,
     }
@@ -185,6 +186,8 @@ def main(cfg: OmegaConf):
         _score(cfg, run_dir, run_cfg, cfg.step)
     for row in compare_to_step0(read_successes(run_dir)):
         line = f"step={row['step']} stage{row['stage']}={row['successes']}/{row['n']}"
+        if row["margin"] is not None:
+            line += f" margin={row['margin']:.3f}"
         if row["p"] is not None:
             line += f" (lost {row['lost']}, gained {row['gained']}, p={row['p']:.2g})"
         log.info(line)
