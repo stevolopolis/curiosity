@@ -27,8 +27,9 @@ success into it while it trains; WANDB_MODE=disabled or offline keeps that mode 
   the last ended. The buffer slides across targets. The agent's PD
   target is clipped into the arena, and each object pushed out through a wall is put back (an
   intervention: the chunk it falls in and the buffer are dropped). A curriculum change applies
-  in place: grow attaches its triangle to its object, which is shifted back inside the walls if
-  the triangle crosses one, and moves the agent out if it sinks in (an intervention); the buffer
+  in place to its object: grow attaches its triangle, reshape rebuilds it as its shape. The
+  object is shifted back inside the walls if its new part crosses one, and off the other objects
+  if it sinks into one, and the agent is moved out if it sinks in (an intervention); the buffer
   is dropped, as the frames jump.
 """
 
@@ -47,7 +48,7 @@ import torch
 import wandb
 from omegaconf import OmegaConf
 
-from online.environment import clear_growth, load, stage_world, to_prepare, validate
+from online.environment import clear_change, load, stage_world, to_prepare, validate
 from online.evals import buffer_losses, heldout_losses
 from online.policies import clip_to_arena, put_back
 from online.stream import model_segment, probe_segments, stream_targets
@@ -81,22 +82,28 @@ def _observe(env):
     return {"visual": env._render_frame("rgb_array"), "proprio": proprio}, state
 
 
-def _grow(env, i, triangle, env_step):
-    """Grow object i in place by the triangle (PushTEnv.grow), then make clear_growth's moves:
-    the growth's stream record."""
-    before = env._get_obs()
-    env.grow(i, triangle)
-    shift, agent = clear_growth(env, i, triangle)
+def _change(env, change, obj, env_step):
+    """Make the curriculum change to its object in place (PushTEnv.grow or reshape; obj: the
+    object in the new stage's world), then clear_change's moves: the change's stream record."""
+    i, before = change.object, env._get_obs()
+    if change.change == "grow":
+        env.grow(i, obj["grown"][-1])
+        made = {"triangle": obj["grown"][-1]}
+    else:
+        env.reshape(i, obj["shape"])
+        made = {"shape": obj["shape"]}
+    shift, agent = clear_change(env, change)
     if shift is not None:
-        env.blocks[i].position += tuple(shift)  # the triangle back inside the walls
+        env.blocks[i].position += tuple(shift)  # back inside the walls, off the other objects
         env.space.reindex_shapes_for_body(env.blocks[i])
     if agent is not None:
-        env.agent.position = tuple(agent)  # the agent out of the object
+        env.agent.position = tuple(agent)  # the agent out of the objects
         env.space.reindex_shapes_for_body(env.agent)
     return {
         "env_step": env_step,
+        "change": change.change,
         "object": i,
-        "triangle": triangle,
+        **made,
         "shift": None if shift is None else shift.tolist(),
         "agent": None if agent is None else agent.tolist(),
         "before": before.tolist(),
@@ -120,7 +127,6 @@ def main(cfg: OmegaConf):
         raise ValueError(f"reset is per_task or never; got {cfg.reset!r}")
     per_task = cfg.reset == "per_task"
     validate(cfg.environment, cfg.steps, cfg.chunks_per_target)
-    shape = ", ".join(o.shape for o in cfg.environment.setup.objects)  # the stream's label
     worlds = [stage_world(cfg.environment, s) for s in range(len(cfg.environment.curriculum) + 1)]
     seed(cfg.seed)
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
@@ -271,7 +277,7 @@ def main(cfg: OmegaConf):
         goal_env.update_env(worlds[stage])
         obs_g, _ = goal_env.prepare(cfg.seed, to_prepare(goal, goal_env.sim_hz))  # its frame
         obs_g = {k: v[None, None] for k, v in obs_g.items()}
-        changed, growth = target_idx > 0 and stage != targets[target_idx - 1][0], None
+        changed, record = target_idx > 0 and stage != targets[target_idx - 1][0], None
         if changed:  # a curriculum change lands at this target's start
             log.info(f"stage {stage} from step {step + 1}: {cfg.environment.curriculum[stage - 1]}")
         if per_task or target_idx == 0:  # a never-reset world starts once, at the first target
@@ -280,14 +286,14 @@ def main(cfg: OmegaConf):
             obs, state = env.prepare(cfg.seed, start)
             buffer.clear()  # emptied per target, as per sample in AdaJEPA
         else:
-            if changed:  # the object grows in place
-                i = cfg.environment.curriculum[stage - 1].object
-                growth = _grow(env, i, worlds[stage]["objects"][i]["grown"][-1], env_step)
-                n_interventions += growth["shift"] is not None or growth["agent"] is not None
+            if changed:  # the object changes in place
+                change = cfg.environment.curriculum[stage - 1]
+                record = _change(env, change, worlds[stage]["objects"][change.object], env_step)
+                n_interventions += record["shift"] is not None or record["agent"] is not None
                 obs, state = _observe(env)
                 buffer.clear()  # the frames jump: contiguity breaks
-                log.info(f"object {i} grew at env step {env_step}: shift {growth['shift']}, "
-                         f"agent moved to {growth['agent']}")
+                log.info(f"{change.change} of object {change.object} at env step {env_step}: "
+                         f"shift {record['shift']}, agent moved to {record['agent']}")
             start = state  # the last target's end
         policy.set_task({"obs_g": obs_g})
         video.set_task(target_idx, len(targets), goal, worlds[stage])
@@ -362,7 +368,7 @@ def main(cfg: OmegaConf):
             evaluate(step, target_idx)
         stream_row = {  # replaying the float32 actions from init_state re-renders the frames
             "target": target_idx,
-            "shape": shape,
+            "shape": ", ".join(o["shape"] for o in worlds[stage]["objects"]),  # its label
             "stage": stage,
             "pair": pair_idx,  # its index in the stage's train pairs
             ("init_state" if per_task else "start_state"): start.tolist(),
@@ -379,11 +385,11 @@ def main(cfg: OmegaConf):
         }
         if not per_task:  # the run replays from the first start_state, each shift re-applied to
             stream_row["interventions"] = interventions  # its object (reindexed) after its env_step
-        if growth is not None:  # replayed after its env_step: grow, then its shift and agent
-            stream_row["growth"] = growth
+        if record is not None:  # replayed after its env_step: the change, its shift and agent
+            stream_row["change"] = record
         _write(files["stream"], stream_row)
         log.info(
-            f"target {target_idx + 1}/{len(targets)} {shape} step={step} "
+            f"target {target_idx + 1}/{len(targets)} {stream_row['shape']} step={step} "
             f"({time.perf_counter() - t_target:.1f}s)"
         )
     clip = video.flush()  # the last, partial segment

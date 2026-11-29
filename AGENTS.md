@@ -82,9 +82,9 @@ and merged like any other change.
 - `analysis/`: scripts that read online runs' outputs (run dirs given as arguments):
   - `behaviour.py`: each run's behaviour from `stream.jsonl` (block motion, ‖a‖, wall pushes,
     corner parking, contact steps per object and between objects, each object's arena
-    coverage) as a markdown table, the agent's contact steps per part of the objects and stage
-    (`--parts`), and figures of sliding-window ‖a‖, block motion, the
-    one-step prediction error and the disagreement (`updates.jsonl`) over the stream;
+    coverage) as a markdown table, the agent's contact steps per part of the objects and the
+    object-object contact steps per stage (`--parts`), and figures of sliding-window ‖a‖, block
+    motion, the one-step prediction error and the disagreement (`updates.jsonl`) over the stream;
   - `behaviour_gif.py`: an animated grid of the runs' streams from their video clips.
   - Both read runs still training: `STEPS=<k>` limits every run to its first k steps.
 - `planning/`:
@@ -162,7 +162,7 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
 - A stage is the world between two curriculum changes; `[]` gives one stage. A change is
   `{at: <fraction in (0, 1)>, change: <type>, object: <index in setup.objects>, ...}`. It lands
   at loop step ceil(at x `steps`), where a target starts too, so a target lies in one stage.
-  `stage_world(env_cfg, k)` is stage k's world, the same in every run. The one type:
+  `stage_world(env_cfg, k)` is stage k's world, the same in every run. The types:
   - `grow` (with `seed: <int>`): attach an equilateral triangle outward on a boundary edge of
     the object, the edge drawn by `random.Random(seed)` among those whose triangle overlaps and
     touches the object nowhere else. The triangle is one more part of the same body (mass at its
@@ -170,11 +170,20 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
     stays put. A never-reset run grows the object in place; if the triangle crosses a wall, the
     object is shifted back, and if the agent then sinks more than 5 px into it, the agent is
     moved out (an intervention). e.g. `square_growing`: three growths, at 0.25, 0.5 and 0.75.
+  - `reshape` (with `shape: <a shape of PushTEnv.add_shape>`): rebuild the object as the shape
+    at angle 0, keeping its position, velocity and mass, with the shape's moment; growths go. A
+    never-reset run reshapes it in place; if the new outline crosses a wall, the object is
+    shifted back; if it then sinks more than 5 px into another object, it moves by the smallest
+    translation that also clears the others by 1 px; an agent more than 5 px in is moved out
+    (an intervention). e.g. `square_circle_triangle`: the circle becomes an equilateral
+    triangle of its area (side 121.6 px) at 0.5.
+- At a change, the stream row's `change` records it: its type, object, what it made, the shift,
+  the agent's move and the states before and after.
 - A state is the agent's xy, then x, y and angle per object, then the agent's velocity: 7
   numbers for one object, 10 for two, as the env's state. A grown object's pose is its body
   frame's, the setup object's own. The success check (`eval_state`) asks every object within
   20 px of its goal xy (the agent's xy counted with it) and 20° of its goal angle; a circle's
-  angle is free.
+  angle is free, a triangle's counts.
 - `goals`: `{"stages": [{"train": [...], "eval": [...]}]}`, each pair `{"start": <state>,
   "goal": <state>}`. Train pairs are the stream's targets; eval pairs are `online_eval.py`'s
   goals. No episode gives pairs to both.

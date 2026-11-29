@@ -3,8 +3,9 @@ goal and held-out files beside it, in JSON. Its five parts:
 - setup: the world at step 0; objects: one {shape} per block, a shape of PushTEnv.add_shape
   (square, circle, T, ...);
 - curriculum: changes to the world, each {at: <fraction of the run's steps>, change: <type>,
-  object: <its index in setup.objects>, ...}; grow, the one type, attaches an equilateral
-  triangle outward on a boundary edge of the object, the edge drawn by its `seed` (stage_world);
+  object: <its index in setup.objects>, ...} (stage_world): grow attaches an equilateral triangle
+  outward on a boundary edge of the object, the edge drawn by its `seed`; reshape rebuilds the
+  object as its `shape` (a shape of PushTEnv.add_shape), at angle 0;
 - collector: the heuristic policy (conf/online/policy/<name>.yaml) that collects its goal pairs
   and held-out segments (online/collect.py);
 - goals: per stage, (start, goal) state pairs, split train (the stream's targets) and eval
@@ -24,7 +25,7 @@ from pathlib import Path
 
 import numpy as np
 from shapely.affinity import translate
-from shapely.geometry import Point, Polygon, box
+from shapely.geometry import MultiPoint, Point, Polygon, box
 from shapely.geometry.polygon import orient
 from shapely.ops import nearest_points, unary_union
 
@@ -35,7 +36,7 @@ from online.video import block_polygons
 
 ENV_DIR = Path(__file__).resolve().parents[1] / "conf" / "online" / "environment"
 PARTS = ("name", "setup", "curriculum", "collector", "goals", "heldout")
-CHANGES = ("grow",)  # the curriculum's change types
+CHANGES = ("grow", "reshape")  # the curriculum's change types
 MIN_EVAL = 150  # eval pairs per stage: the n that separated arms in the October noise study
 MIN_HELDOUT = 100  # held-out segments per stage
 CONTACT_PX = 5.0  # px the agent, or an object, may sink into an object: contact under pushes
@@ -93,13 +94,17 @@ def target_starts(curriculum, steps, chunks_per_target):
 def stage_world(env_cfg, s):
     """The world of stage s as the env's update_env takes it, {"objects": [{shape, grown}, ...]}:
     the setup's objects, changed by the curriculum's first s changes. A grow adds a triangle
-    [a, apex, b], in its object's body frame, px, to the object's grown."""
+    [a, apex, b], in its object's body frame, px, to the object's grown; a reshape makes the
+    object its shape, without growths."""
     objects = [{"shape": o.shape, "grown": []} for o in env_cfg.setup.objects]
     outlines = [_outline(o["shape"]) for o in objects]
     for change in env_cfg.curriculum[:s]:
         i = change.object
-        outlines[i], triangle = _grow(outlines[i], change.seed)
-        objects[i]["grown"].append(triangle)
+        if change.change == "grow":
+            outlines[i], triangle = _grow(outlines[i], change.seed)
+            objects[i]["grown"].append(triangle)
+        else:
+            objects[i], outlines[i] = {"shape": change.shape, "grown": []}, _outline(change.shape)
     return {"objects": objects}
 
 
@@ -126,23 +131,55 @@ def _grow(outline, seed):
     return grown, np.array(triangle).tolist()
 
 
-def clear_growth(env, i, triangle):
-    """After object i grew by the triangle, the moves that leave a state the standard accepts,
-    as the put-back makes them: (shift, agent), each None when not needed. shift: the object's
-    translation that brings the triangle's apex inside the walls' inner faces (the rest of the
-    triangle is the old object's edge); agent: if the agent then sinks more than CONTACT_PX into
-    the object, its nearest position in ARENA 1 px clear of it."""
-    block = env.blocks[i]
-    apex = np.array(block.local_to_world(triangle[1]))
-    shift = wall_shift(apex[None])
-    block = unary_union(pymunk_to_shapely(block, block.shapes).geoms)
-    block = translate(block, *shift)
-    agent = Point(env.agent.position)
-    if _depth(block, agent) <= CONTACT_PX:
-        return (shift if shift.any() else None), None
+def clear_change(env, change):
+    """After a curriculum change to its object (PushTEnv.grow or reshape), the moves that leave a
+    state the standard accepts, as the put-back makes them: (shift, agent), each None when not
+    needed. shift: the object's translation that brings its new points inside the walls' inner
+    faces (a growth's apex, the rest of its triangle being the old object's edge; a new shape's
+    outline); if the object then sinks more than CONTACT_PX into another (check_state's rule),
+    the smallest translation that keeps it inside and clears every other object by 1 px. agent:
+    if the agent then sinks more than CONTACT_PX into the object, its nearest position in ARENA
+    1 px clear of every object."""
+    i, block = change.object, env.blocks[change.object]
+    footprints = [unary_union(pymunk_to_shapely(b, b.shapes).geoms) for b in env.blocks]
+    if change.change == "grow":
+        points = np.array([block.local_to_world(env.objects[i]["grown"][-1][1])])  # the apex
+    else:
+        points = np.array(footprints[i].exterior.coords)
+    others = footprints[:i] + footprints[i + 1:]
+    shift = wall_shift(points)
+    if any(_overlap(translate(footprints[i], *shift), o) for o in others):  # into another
+        corners = np.array(footprints[i].exterior.coords)
+        lo, hi = WALLS[0] - corners.min(0), WALLS[1] - corners.max(0)  # the object kept inside
+        reach = unary_union([_reach(block, b) for j, b in enumerate(env.blocks) if j != i])
+        free = box(*lo, *hi).difference(reach.buffer(1))
+        shift = np.array(nearest_points(free, Point(0, 0))[0].coords[0])
+    moved, agent = translate(footprints[i], *shift), Point(env.agent.position)
+    shift = shift if shift.any() else None
+    if _depth(moved, agent) <= CONTACT_PX:
+        return shift, None
     arena = box(ARENA[0], ARENA[0], ARENA[1], ARENA[1])
-    free = block.buffer(AGENT_RADIUS + 1).exterior.intersection(arena)
-    return (shift if shift.any() else None), np.array(nearest_points(free, agent)[0].coords[0])
+    free = moved.buffer(AGENT_RADIUS + 1).exterior.intersection(arena)
+    if others:  # and clear of the other objects
+        free = free.difference(unary_union(others).buffer(AGENT_RADIUS + 1))
+    return shift, np.array(nearest_points(free, agent)[0].coords[0])
+
+
+def _reach(block, other):
+    """The translations of `block` (a body) that make it meet `other` (a body): the union, over
+    their convex parts p and q, of the Minkowski difference q - p, the hull of the vertex
+    differences."""
+    hulls = []
+    for p in pymunk_to_shapely(block, block.shapes).geoms:
+        for q in pymunk_to_shapely(other, other.shapes).geoms:
+            d = np.array(q.exterior.coords)[:, None] - np.array(p.exterior.coords)[None]
+            hulls.append(MultiPoint(d.reshape(-1, 2)).convex_hull)
+    return unary_union(hulls)
+
+
+def _overlap(a, b):
+    """Two objects' footprints (shapely) reach more than CONTACT_PX into each other."""
+    return a.buffer(-CONTACT_PX).intersects(b) or b.buffer(-CONTACT_PX).intersects(a)
 
 
 def _depth(block, agent):
@@ -168,6 +205,9 @@ def validate(env_cfg, steps, chunks_per_target):
             raise ValueError(f"{name} curriculum: unknown change {change.get('change')!r}")
         if change.change == "grow" and not isinstance(change.get("seed"), int):
             raise ValueError(f"{name} curriculum: grow draws its edge from an integer seed; "
+                             f"got {change}")
+        if change.change == "reshape" and not _is_shape(change.get("shape")):
+            raise ValueError(f"{name} curriculum: reshape takes a shape of PushTEnv.add_shape; "
                              f"got {change}")
         i = change.get("object")
         if not isinstance(i, int) or not 0 <= i < len(env_cfg.setup.objects):
@@ -251,10 +291,19 @@ def check_state(world, env_cfg, where, state):
             raise ValueError(f"{where}: object {i} lies {past:.1f} px past a wall's inner face, "
                              f"outside the walls")
     for (i, a), (j, b) in itertools.combinations(enumerate(footprints), 2):
-        if a.buffer(-CONTACT_PX).intersects(b) or b.buffer(-CONTACT_PX).intersects(a):
+        if _overlap(a, b):
             raise ValueError(f"{where}: objects {i} and {j} overlap by more than {CONTACT_PX} px")
     agent = Point(*state[:2])
     for i, block in enumerate(footprints):
         into = _depth(block, agent)
         if into > CONTACT_PX:
             raise ValueError(f"{where}: the agent overlaps object {i} by {into:.1f} px")
+
+
+def _is_shape(shape):
+    """PushTEnv.add_shape builds the shape."""
+    try:
+        block_polygons({"shape": shape})
+    except ValueError:
+        return False
+    return True

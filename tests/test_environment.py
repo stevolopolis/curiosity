@@ -38,6 +38,10 @@ def _grow_without_seed(cfg, goals, heldout):
     cfg.curriculum = [{"at": 0.5, "change": "grow"}]
 
 
+def _reshape_to_no_shape(cfg, goals, heldout):
+    cfg.curriculum = [{"at": 0.5, "change": "reshape", "object": 0, "shape": "hexagon"}]
+
+
 def _change_without_object(cfg, goals, heldout):
     cfg.curriculum = [{"at": 0.5, "change": "grow", "seed": 0}]
 
@@ -100,6 +104,7 @@ def _agent_in_object(cfg, goals, heldout):
         (_fraction_past_one, r"fractions lie in \(0, 1\)"),
         (_unknown_change, "unknown change 'shrink'"),
         (_grow_without_seed, "grow draws its edge from an integer seed"),
+        (_reshape_to_no_shape, "reshape takes a shape of PushTEnv.add_shape"),
         (_change_without_object, "a change names its object, an index into setup.objects"),
         (_stage_without_steps, r"a stage has no steps in a run of 2000; .* \[0, 1000, 1000\]"),
         (_two_stage_goals, "goals: 2 stages; the curriculum gives 1"),

@@ -20,7 +20,8 @@ wall).
 With --table, the runs' summary as one markdown table, a row per run (the table under an
 exploration experiment's GIF grid): see table(). With --parts, the agent's contact steps per part
 of the objects (numbered over the objects in order, each object's built shape, then its growths:
-one object's part k is its growth k), per stage, as one markdown table: see parts().
+one object's part k is its growth k) and the object-object contact steps, per stage, as one
+markdown table: see parts().
 
 With --plot, the runs' mean |action| and block motion (any block) over the stream as a figure:
 see plot().
@@ -229,26 +230,31 @@ def table(runs):
 
 def parts(runs):
     """A markdown table, a row per <run dir>=<title> and stage: its env steps, those where the
-    agent touches an object, and per part (numbered over the objects; one object's part k is its
-    growth k) the env steps where the agent touches it, with their share of the contact steps (a
-    step touching two parts counts for each). From stream.jsonl's touched and stage."""
+    agent touches an object, those where two objects touch (block_contacts; - for a run from
+    before it), and per part (numbered over the objects; one object's part k is its growth k) the
+    env steps where the agent touches it, with their share of the contact steps (a step touching
+    two parts counts for each). From stream.jsonl's touched, block_contacts and stage."""
     rows, n_parts = [], 1
     for run, _, title in (arg.partition("=") for arg in runs):
         stages = {}
         for t in _tasks(run):
-            stages.setdefault(t["stage"], []).extend(t["touched"])
-        for s, touched in sorted(stages.items()):
+            touched, between = stages.setdefault(t["stage"], ([], []))
+            touched.extend(t["touched"])
+            between.extend(t.get("block_contacts", [None] * len(t["touched"])))
+        for s, (touched, between) in sorted(stages.items()):
             per_part = np.bincount([k for ks in touched for k in ks], minlength=1)
             n_parts = max(n_parts, len(per_part))
+            objects = "-" if None in between else sum(n > 0 for n in between)
             rows.append((title or Path(run).name, s, len(touched), sum(map(bool, touched)),
-                         per_part))
-    lines = ["| run | stage | env steps | contact steps | "
+                         objects, per_part))
+    lines = ["| run | stage | env steps | contact steps | object-object steps | "
              + " | ".join(f"part {k}" for k in range(n_parts)) + " |",
-             "|---|---|---|---|" + "---|" * n_parts]
-    for title, s, steps, contact, per_part in rows:
+             "|---|---|---|---|---|" + "---|" * n_parts]
+    for title, s, steps, contact, objects, per_part in rows:
         cells = [f"{n} ({n / max(contact, 1):.0%})" for n in per_part]
         cells += [""] * (n_parts - len(per_part))
-        lines.append(f"| {title} | {s} | {steps} | {contact} | " + " | ".join(cells) + " |")
+        lines.append(f"| {title} | {s} | {steps} | {contact} | {objects} | "
+                     + " | ".join(cells) + " |")
     return "\n".join(lines)
 
 

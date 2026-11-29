@@ -380,7 +380,7 @@ class PushTEnv(gym.Env):
         action_scale=100,
         with_velocity=False,
         with_target=True,
-        shape="T",  # "T" <- the original shape, "I", "L", "Z", "square", "small_tee", "+", "circle"
+        shape="T",  # one of add_shape's; "T" is the original
         color="LightSlateGray",
         agent_color="RoyalBlue",
         goal_color=None,  # None => default ("LightGreen" with target, else "White")
@@ -775,6 +775,17 @@ class PushTEnv(gym.Env):
         obj["grown"] = [*obj.get("grown", []), vertices]
         self._attach(self.blocks[i], vertices, len(obj["grown"]))
 
+    def reshape(self, i, shape):
+        """Rebuild block i in place as `shape` at angle 0, kept at later resets: the body keeps its
+        position, velocity and mass, with the new shape's moment; its growths go."""
+        old = self.blocks[i]
+        block = self.add_shape(shape, old.position, 0, color=self.color, scale=40)
+        block.velocity, block.angular_velocity = old.velocity, old.angular_velocity
+        block.moment, block.mass = block.moment * old.mass / block.mass, old.mass  # at its mass
+        self.space.remove(old, *old.shapes)
+        self.blocks[i], self.objects[i] = block, {"shape": shape}
+        self.block = self.blocks[0]
+
     def _attach(self, block, vertices, k):
         """Attach a convex polygon (body frame, px) to the block as its part k at the block's
         density: its mass, centre of gravity and moment become the union's (parallel axes). The
@@ -1076,6 +1087,30 @@ class PushTEnv(gym.Env):
         self.space.add(body, shape1)
         return body
 
+    def add_triangle(
+        self,
+        position,
+        angle,
+        scale=30,
+        color="LightSlateGray",
+        mask=pymunk.ShapeFilter.ALL_MASKS(),
+    ):
+        mass = 1
+        side = 4 * scale / 3**0.25  # equilateral, the area of add_square's at the same scale
+        r = side / (2 * np.sqrt(3))  # the inradius; the circumradius is 2r
+        vertices1 = [(0, -2 * r), (side / 2, r), (-side / 2, r)]  # a vertex toward -y
+        inertia1 = pymunk.moment_for_poly(mass, vertices=vertices1)
+        body = pymunk.Body(mass, inertia1)
+        shape1 = pymunk.Poly(body, vertices1)
+        shape1.color = pygame.Color(color)
+        shape1.filter = pymunk.ShapeFilter(mask=mask)
+        body.center_of_gravity = shape1.center_of_gravity
+        body.position = position
+        body.angle = angle
+        body.friction = 1
+        self.space.add(body, shape1)
+        return body
+
     def add_I(
         self,
         position,
@@ -1119,6 +1154,8 @@ class PushTEnv(gym.Env):
             return self.add_small_tee(*args, **kwargs)
         elif shape == "circle":
             return self.add_disc(*args, **kwargs)
+        elif shape == "triangle":
+            return self.add_triangle(*args, **kwargs)
         if shape == "+":
             return self.add_plus(*args, **kwargs)
         else:

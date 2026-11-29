@@ -11,7 +11,7 @@ from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
 from env.pusht.pusht_wrapper import PushTWrapper
-from online.environment import AGENT_RADIUS, ENV_DIR, clear_growth, stage_world
+from online.environment import AGENT_RADIUS, ENV_DIR, clear_change, stage_world
 from online.policies import ARENA, WALLS
 
 SQUARE_GROWING = OmegaConf.load(ENV_DIR / "square_growing.yaml")
@@ -129,13 +129,13 @@ def test_steps_into_contact_stack():
     ((256, 256), (256, 308), None, False),  # the agent 3 px into the square: contact, left
 ])
 def test_growth_clears_wall_and_agent(pose, agent, shift, moved):
-    """The right triangle grows on the stage-1 block: clear_growth shifts the block back by the
+    """The right triangle grows on the stage-1 block: clear_change shifts the block back by the
     apex's depth past the wall, and moves an agent more than contact into the block out of it,
     into the arena."""
     square = _grown_square(2)
     env = _env(_grown_square(1), (*agent, *pose, 0, 0, 0))
     env.grow(0, square["grown"][1])
-    got_shift, got_agent = clear_growth(env, 0, square["grown"][1])
+    got_shift, got_agent = clear_change(env, SQUARE_GROWING.curriculum[1])
     assert (got_shift is None) == (shift is None)
     if shift is not None:
         assert np.allclose(got_shift, shift)
