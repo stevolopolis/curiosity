@@ -20,7 +20,7 @@ from online.environment import ENV_DIR, MIN_HELDOUT, check_state, write
 SEGMENT_STEPS = 25  # env steps per segment, as the release's
 
 
-def collect(env_cfg, n, seed):
+def _collect(env_cfg, n, seed):
     """Per stage, n segments of the collector's play: {"start": state, "actions": env actions}.
     The world of every stage is the setup: no curriculum change type exists yet."""
     policy = hydra.utils.instantiate(
@@ -59,7 +59,7 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
     env_cfg = OmegaConf.load(ENV_DIR / f"{args.environment}.yaml")
-    write(args.out, collect(env_cfg, args.n, args.seed))
+    write(args.out, _collect(env_cfg, args.n, args.seed))
 
 
 if __name__ == "__main__":

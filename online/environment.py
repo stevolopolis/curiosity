@@ -94,14 +94,28 @@ def validate(env_cfg, steps, chunks_per_target):
     if len(env_cfg.setup.objects) != 1:
         raise ValueError(f"{name} setup: the env builds one object; got {env_cfg.setup.objects}")
     goals, heldout = load(env_cfg, "goals"), load(env_cfg, "heldout")
-    for part, data in (("goals", goals), ("heldout", heldout)):
+    for part, data, splits in (("goals", goals, ("train", "eval")),
+                               ("heldout", heldout, ("segments",))):
         if len(data["stages"]) != len(at):
             raise ValueError(f"{name} {part}: {len(data['stages'])} stages; the curriculum "
                              f"gives {len(at)}")
+        for s, held in enumerate(data["stages"]):
+            if any(split not in held for split in splits):
+                raise ValueError(f"{name} {part} stage {s}: needs {', '.join(splits)}")
     first = [math.ceil(a * steps) for a in at] + [steps]  # each stage's first loop step
     world = PushTWrapper(with_velocity=True)
     world.update_env({"shape": env_cfg.setup.objects[0].shape})
     for s, (g, h) in enumerate(zip(goals["stages"], heldout["stages"])):
+        train = {tuple(pair[key]) for pair in g["train"] for key in ("start", "goal")}
+        for i, pair in enumerate(g["eval"]):
+            if tuple(pair["start"]) in train or tuple(pair["goal"]) in train:
+                raise ValueError(f"{name} goals stage {s}: eval {i} shares a state with train")
+        for i, segment in enumerate(h["segments"]):
+            actions = np.asarray(segment["actions"], np.float64)
+            shaped = actions.ndim == 2 and actions.size and actions.shape[1] == 2
+            if not shaped or not np.isfinite(actions).all():
+                raise ValueError(f"{name} heldout stage {s} segment {i}: actions are "
+                                 f"{actions.shape}; need finite (T > 0, 2) env actions")
         least = {
             ("goals", "train"): math.ceil((first[s + 1] - first[s]) / chunks_per_target),
             ("goals", "eval"): MIN_EVAL,
