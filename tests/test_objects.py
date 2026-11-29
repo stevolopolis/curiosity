@@ -77,3 +77,15 @@ def test_put_back_moves_each_escaped_object_alone():
     world = _world(state)
     assert [i for i, _ in put_back(world)] == [0, 1]
     assert all(escape_shift(block) is None for block in world.blocks)
+
+
+def test_put_back_moves_an_object_it_lands_in_by_the_same_shift():
+    state = STATE.copy()
+    state[2:8] = (440, 300, 0, 530, 300, 0)  # the square at the right wall, the circle past it
+    world = _world(state)
+    shifts = put_back(world)
+    assert [i for i, _ in shifts] == [1, 0]
+    np.testing.assert_array_equal(shifts[0][1], shifts[1][1])
+    a, b = (pymunk_to_shapely(block, block.shapes) for block in world.blocks)
+    assert a.intersection(b).area == 0  # as before the put-back
+    assert all(escape_shift(block) is None for block in world.blocks)
