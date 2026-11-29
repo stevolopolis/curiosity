@@ -59,8 +59,10 @@ class PushTWrapper(PushTEnv):
         """
         Return True if the goal is reached: per block, as one block's check
         [agent_x, agent_y, then x, y, angle per block, agent_vx, agent_vy]
+        and the log margin, log max(pos_diff / 20, angle_diff / (np.pi/9)) over the blocks
+        (a circle's angle left out): < 0 iff success
         """
-        success = True
+        success, ratio = True, 0.0
         for i, obj in enumerate(self.objects):
             # if the agent's and the block's position difference is < 20, and the block's angle
             # difference < np.pi/9 (a circle has none), then success
@@ -76,9 +78,13 @@ class PushTWrapper(PushTEnv):
             angle_diff = np.abs((goal_state[a] - cur_state[a] + np.pi) % (2 * np.pi) - np.pi)
             angle_ok = obj["shape"] == "circle" or angle_diff < np.pi / 9
             success = success and pos_diff < 20 and angle_ok
+            ratio = max(ratio, pos_diff / 20)  # keep the largest distance per tolerance so far
+            if obj["shape"] != "circle":
+                ratio = max(ratio, angle_diff / (np.pi / 9))
         state_dist = np.linalg.norm(goal_state - cur_state)
         return {
             'success': success,
+            'margin': np.log(ratio),
             'state_dist': state_dist,
         }
 
