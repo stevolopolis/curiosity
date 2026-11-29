@@ -88,7 +88,7 @@ class NoveltyPolicy(_ChunkPolicy):
 
     def set_task(self, task):
         super().set_task(task)
-        self.contact.set_task(task)  # the memory and the memo stay: the target is irrelevant
+        self.contact.set_task(task)  # keep the memory and the memo: the target is irrelevant
 
     def act(self, env, obs):
         """Contact play for the first warmup steps, each chunk start joining the memory, then
@@ -132,7 +132,7 @@ class NoveltyPolicy(_ChunkPolicy):
             obs = {
                 "visual": self.preprocessor.transform(visual),
                 "proprio": visual.new_zeros(len(f), 1, len(self.preprocessor.proprio_mean)),
-            }  # encode_obs encodes a proprio too: zeros, as its output is dropped
+            }  # feed encode_obs a zero proprio; its latent is dropped
             latents.append(self.wm.encode_obs(obs)["visual"].flatten(1))
         return torch.cat(latents)[:n]
 
@@ -145,7 +145,7 @@ class NoveltyPolicy(_ChunkPolicy):
 
     def _score(self, z_hat):
         """The novelty of each predicted token's visual part; z_hat is its visual_prop."""
-        return self._novelty(z_hat[..., : self.wm.encoder.emb_dim])  # proprio: the agent's xy
+        return self._novelty(z_hat[..., : self.wm.encoder.emb_dim])  # drop proprio: agent xy
 
     def _plan(self, obs):
         """Start the chunk, then the random policy's draw until the memory holds k frames, then
