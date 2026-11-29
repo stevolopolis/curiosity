@@ -1,0 +1,16 @@
+# the trained square (side 80 px) grows an equilateral triangle on a boundary edge at 25%, 50%
+# and 75% of the steps: 4 stages. Each growth's edge is drawn by its seed, so every run and the
+# goal files see the same shapes. The goals and held-out segments are the collector's play from
+# seeded random starts, per stage (python -m online.collect square_growing
+# conf/online/environment/square_growing --seed 0): 100 train and 150 eval pairs, 100 segments.
+name: square_growing
+setup:                        # the world at step 0
+  objects: [{shape: square}]
+curriculum:                   # changes to the world at fractions of `steps`
+  - {at: 0.25, change: grow, seed: 0}
+  - {at: 0.5, change: grow, seed: 1}
+  - {at: 0.75, change: grow, seed: 2}
+collector: contact            # the heuristic policy (conf/online/policy/) that collects its goal
+                              # pairs and held-out segments (online/collect.py)
+goals: square_growing.goals.json      # per stage: (start, goal) state pairs, train / eval
+heldout: square_growing.heldout.json  # per stage: segments, a start state and env actions
