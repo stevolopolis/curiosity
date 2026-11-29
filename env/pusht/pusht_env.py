@@ -777,11 +777,11 @@ class PushTEnv(gym.Env):
 
     def reshape(self, i, shape):
         """Rebuild block i in place as `shape` at angle 0, kept at later resets: the body keeps its
-        position, velocity and mass, with the new shape's moment; its growths go."""
+        position and velocity; its growths go, and its mass and moment are the shape's, as a reset
+        builds it."""
         old = self.blocks[i]
         block = self.add_shape(shape, old.position, 0, color=self.color, scale=40)
         block.velocity, block.angular_velocity = old.velocity, old.angular_velocity
-        block.moment, block.mass = block.moment * old.mass / block.mass, old.mass  # at its mass
         self.space.remove(old, *old.shapes)
         self.blocks[i], self.objects[i] = block, {"shape": shape}
         self.block = self.blocks[0]
