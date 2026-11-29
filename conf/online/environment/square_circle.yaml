@@ -1,0 +1,13 @@
+# two objects: the trained square (side 80 px) and a circle of its area (radius 80 / sqrt(pi),
+# 45 px), both in the trained block's colour; the world never changes. The goals and held-out
+# segments are online/collect.py's: the contact collector's 25-step segments after its warm-up,
+# from seeded random starts (python -m online.collect square_circle
+# conf/online/environment/square_circle --train 200)
+name: square_circle
+setup:                        # the world at step 0
+  objects: [{shape: square}, {shape: circle}]
+curriculum: []                # changes to the world at fractions of `steps`; none yet
+collector: contact            # the heuristic policy (conf/online/policy/) that collects its
+                              # goal pairs and held-out segments (online/collect.py)
+goals: square_circle.goals.json      # per stage: (start, goal) state pairs, split train / eval
+heldout: square_circle.heldout.json  # per stage: segments, a start state and env actions
