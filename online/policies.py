@@ -166,8 +166,8 @@ class ContactPolicy:
         5 px gap (rotation ignored). Then the draw starting inside ARENA whose block ends
         farthest from the walls is taken, or the last draw if none starts inside. Near a wall,
         the first 10 draws head toward the arena centre."""
-        i = self.rng.integers(len(env.blocks)) if len(env.blocks) > 1 else 0
-        block = env.blocks[i]
+        obj = int(self.rng.integers(len(env.blocks))) if len(env.blocks) > 1 else 0
+        block = env.blocks[obj]
         c, verts = _block_centre(block), _block_vertices(block)
         to_centre = np.arctan2(env.window_size / 2 - c[1], env.window_size / 2 - c[0])
         near_wall = min(c.min(), env.window_size - c.max()) < self.wall_margin
@@ -183,7 +183,7 @@ class ContactPolicy:
             offset = self.rng.uniform(-self.lateral, self.lateral) * np.array([-d[1], d[0]])
             start = c + offset - (back + agent_r + 5) * d
             length = self.rng.uniform(*self.push_len) + agent_r + 5  # standoff, then the push
-            push = {"block": i, "start": start, "d": d, "length": length, "pushing": False,
+            push = {"block": obj, "start": start, "d": d, "length": length, "pushing": False,
                     "steps": 0}
             if not np.all((start >= ARENA[0]) & (start <= ARENA[1])):
                 continue
