@@ -5,8 +5,8 @@ latents of two chunk starts, encoded by the current world model, and the model a
 them. Heads on (z, a) train on a FIFO replay of these transitions, and CEM maximizes their score
 summed over each imagined rollout from the current frame:
 - prederror: one head predicts the log of the world model's one-step prediction error. Its replay
-  keeps each transition's frames and actions instead, and every batch re-encodes them, so z_t
-  and the error are the current model's as it adapts;
+  keeps each transition's frames and actions instead, and each chunk re-encodes them, so z_t and
+  the error are the current model's as it adapts;
 - disagree: an ensemble predicts z_{t+1} - z_t, each member on its own bootstrap of every batch;
   the score is the ensemble's variance (Plan2Explore).
 - disagree_pred: as disagree, but the heads read z_hat_{t+1}, the predictor's prediction from the
@@ -48,6 +48,8 @@ from online.stream import model_segment
 from plan import DummyWandbRun
 from planning.cem import CEMPlanner
 from utils import aggregate_dct, move_to_device
+
+_ENCODE_FRAMES = 128  # frames per encoder call in PredErrorPolicy: ~15 MB of activations each
 
 
 class _ScoreCEM(CEMPlanner):
@@ -289,13 +291,16 @@ class PredErrorPolicy(_CuriosityPolicy):
     the transition; CEM maximizes e summed over the rollout. Both z_t and the error are the
     current model's: the replay keeps each transition's window as indices into a store of the
     chunk-start frames (images as uint8, each stored once for every window that holds it) and
-    the actions executed from them, and every batch re-encodes its windows."""
+    the actions executed from them. Each chunk's training encodes the store under the current
+    model, which changes between chunks only, and each batch predicts from its windows'
+    tokens."""
 
     def __init__(self, **kwargs):
         super().__init__(n_heads=1, out_dim=1, **kwargs)
         self._store = {}  # the chunk-start frames: visual (uint8), proprio, action executed
         self._end = torch.zeros(0, dtype=torch.long, device=self.device)  # windows' last frames
         self._len = torch.zeros_like(self._end)  # the windows' frames before their last
+        self._tokens = None  # the store encoded under the current model, while training
 
     def set_task(self, task):
         """As the parent does; the frames past the newest window can join no window now, as
@@ -331,23 +336,38 @@ class PredErrorPolicy(_CuriosityPolicy):
     def _replay_len(self):
         return len(self._end)
 
+    def _train(self):
+        """Encode the store once for the chunk's batches, then train as the parent does."""
+        self._tokens = self._encode_store()
+        super()._train()
+        self._tokens = None  # stale after the next update
+
+    @torch.no_grad()
+    def _encode_store(self):
+        """Each stored frame's token under the current model, its action's included, encoded
+        _ENCODE_FRAMES frames at a time: (frames, 1, dim)."""
+        tokens = []
+        for s in range(0, len(self._store["action"]), _ENCODE_FRAMES):
+            frame = {k: v[s : s + _ENCODE_FRAMES, None] for k, v in self._store.items()}
+            visual = self.preprocessor.preprocess_obs_visual(frame["visual"])
+            obs = {"visual": self.preprocessor.transform(visual), "proprio": frame["proprio"]}
+            tokens.append(self.wm.encode(obs, frame["action"])[:, 0])
+        return torch.cat(tokens)
+
     @torch.no_grad()
     def _batch(self, idx):
         """The transitions idx under the current world model: the head's inputs (z_t, a_t) and
         targets, the log one-step prediction error of z_{t+1} from the window's frames before it,
         as AdaJEPA's prediction loss computes it: on the visual and proprio tokens."""
-        n, store = self.wm.num_hist, self._store
+        n = self.wm.num_hist
         end, c = self._end[idx], self._len[idx]
         frames = (end - c)[:, None] + torch.arange(n + 1, device=self.device)  # right-padded
-        frames = frames.clamp_max(len(store["action"]) - 1)  # padding past the newest frame
-        visual = self.preprocessor.preprocess_obs_visual(store["visual"][frames])
-        obs = {"visual": self.preprocessor.transform(visual), "proprio": store["proprio"][frames]}
-        z = self.wm.encode(obs, store["action"][frames])  # the windows, then padding
+        z = self._tokens[frames.clamp_max(len(self._tokens) - 1)]  # padding past the newest
         rows = torch.arange(len(idx), device=self.device)
         z_next = self.wm.visual_prop(z)[rows, c].flatten(1)
         err = F.mse_loss(self._predict(z[:, :n], c), z_next, reduction="none").mean(dim=1)
         z_t = self.wm.visual_only(z)[rows, c - 1].flatten(1)
-        x = torch.cat([z_t, store["action"][end - 1]], dim=1)
+        x = torch.cat([z_t, self._store["action"][end - 1]], dim=1)
         return x, err.clamp_min(1e-12).log()[:, None]  # a zero error would poison the head
 
     def _loss(self, x, y):
