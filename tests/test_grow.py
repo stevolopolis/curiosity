@@ -106,8 +106,16 @@ def test_contact_names_the_part(agent, push, part):
     """The agent pushing on a part of the stage-3 block, posed at (256, 256, 0), touches it
     alone, by PushTEnv's step info."""
     env = _env(stage_world(SQUARE_GROWING, 3), (*agent, 256, 256, 0, 0, 0))
-    touched = [env.step(np.array(push))[3]["touched"] for _ in range(6)]
+    touched = [np.flatnonzero(env.step(np.array(push))[3]["touched"]).tolist() for _ in range(6)]
     assert touched[0] == [] and touched[1:] == [[part]] * 5
+
+
+def test_steps_into_contact_stack():
+    """step_multiple (rollouts, MPC) stacks the infos of steps with and without contact: the agent
+    runs into the stage-1 block's triangle, part 1."""
+    env = _env(stage_world(SQUARE_GROWING, 1), (100, 256, 256, 256, 0, 0, 0))
+    touched = env.step_multiple(np.array([[0.3, 0]] * 10))[3]["touched"]
+    assert touched.shape == (10, 2) and not touched[0].any() and touched[-1].tolist() == [0, 1]
 
 
 @pytest.mark.parametrize("pose, agent, shift, moved", [

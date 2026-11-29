@@ -596,7 +596,7 @@ class PushTEnv(gym.Env):
             "block_pose": np.array(list(self.block.position) + [self.block.angle]),
             "goal_pose": self.goal_pose,
             "n_contacts": n_contact_points_per_step,
-            "touched": sorted(self.touched),  # the block parts the agent touched this step
+            "touched": np.isin(np.arange(1 + len(self.grown)), list(self.touched)),  # per part
         }
         return info
 

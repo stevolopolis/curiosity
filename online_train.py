@@ -300,7 +300,8 @@ def main(cfg: OmegaConf):
                 obs, _, _, info = env.step(env_action)
                 state = info["state"]
                 contacts.append(info.get("n_contacts"))  # PushTEnv's; other envs lack it
-                touched.append(info.get("touched"))  # the block parts the agent touched
+                parts = info.get("touched")  # PushTEnv's: per block part, touched this step
+                touched.append(None if parts is None else np.flatnonzero(parts).tolist())
                 env_step += 1
                 shift = None if per_task else escape_shift(env.block)
                 if shift is not None:
