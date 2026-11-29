@@ -1,6 +1,6 @@
 """An object's kick ({p, distance}; square_circle_kick's circle): the env kicks it at about p of
-the agent's contact onsets on it, the kick moves it `distance` px, its kicks replay given the
-env's seed and start state, and an object without a kick is never kicked.
+the agent's contact onsets on it, the kick moves it `distance` px and stops at a wall, its kicks
+replay given the env's seed and start state, and an object without a kick is never kicked.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -19,6 +19,8 @@ OBJECTS = OmegaConf.to_container(OmegaConf.load(ENV_DIR / "square_circle_kick.ya
 KICK = OBJECTS[1]["kick"]
 START = np.array([100, 420, 150, 160, 0.3, 350, 300, 1.0, 0, 0], np.float32)  # apart, at rest
 STEPS = 4000  # env steps of contact play: about 110 onsets on the circle, 55 on the square
+R = 2 * 40 / np.sqrt(np.pi)  # the circle's radius, px
+WALL = 7.0  # the left wall's inner face, px
 
 
 def _world(objects=OBJECTS):
@@ -30,6 +32,20 @@ def _world(objects=OBJECTS):
 def _kicks(t, info):
     """The kicks begun in env step t: (t, object, direction, speed)."""
     return [(t, i, d, v) for i, (d, v) in enumerate(info["kicks"].tolist()) if v > 0]
+
+
+def _approach(world, seed, start, push):
+    """From start, prepared with seed: the agent moves by `push` (its PD target's step, env
+    units) until it touches the circle, then stands, 40 env steps in all. The circle's
+    (x, y) after each and the kicks."""
+    world.prepare(seed, start)
+    touched, xy, kicks = False, [], []
+    for t in range(40):
+        _, _, _, info = world.step(np.zeros(2, np.float32) if touched else push)
+        touched = touched or info["agent_contacts"][1] > 0
+        xy.append(np.asarray(info["state"][5:7], np.float64))
+        kicks += _kicks(t, info)
+    return np.stack(xy), kicks
 
 
 def _replay(world, seed, start, actions):
@@ -88,34 +104,44 @@ def test_no_kick_on_an_object_without_one(play):
 
 def test_kicked_circle_moves_distance():
     """The agent moves into the circle from its left, its PD target 5 px ahead per env step,
-    and stops at the onset. A kick heading away from the agent moves the circle `distance` px along it: its end,
-    kicked (p = 1) against unkicked (p = 0), on the same seeds."""
+    and stands from the onset. A kick heading away from the agent moves the circle `distance` px
+    along it: its end, kicked (p = 1) against unkicked (p = 0), on the same seeds."""
     start = np.array([150, 256, 100, 100, 0.0, 256, 256, 0, 0, 0], np.float32)
     always, never = copy.deepcopy(OBJECTS), copy.deepcopy(OBJECTS)
     always[1]["kick"]["p"], never[1]["kick"]["p"] = 1.0, 0.0
     away = 0
     for seed in range(12):
-        ends, kicks = [], []
-        for objects in (always, never):
-            world = _world(objects)
-            world.prepare(seed, start)
-            touched, k = False, []
-            for _ in range(40):
-                action = np.zeros(2, np.float32) if touched else np.array([0.05, 0], np.float32)
-                _, _, _, info = world.step(action)
-                touched = touched or info["agent_contacts"][1] > 0
-                k += _kicks(0, info)
-            ends.append(np.asarray(info["state"][5:7], np.float64))
-            kicks.append(k)
-        assert len(kicks[0]) == 1 and not kicks[1], kicks
-        angle = kicks[0][0][2]
+        (xy, kicks), (xy0, kicks0) = (_approach(_world(objects), seed, start,
+                                                np.array([0.05, 0], np.float32))
+                                      for objects in (always, never))
+        assert len(kicks) == 1 and not kicks0, (kicks, kicks0)
+        angle = kicks[0][2]
         if abs(angle) > np.pi / 3:  # heads toward the agent's side: the agent may block it
             continue
         away += 1
-        moved = ends[0] - ends[1]
+        moved = xy[-1] - xy0[-1]
         assert abs(np.linalg.norm(moved) - KICK["distance"]) < 1.0, (seed, moved)
         assert abs(np.arctan2(moved[1], moved[0]) - angle) < 0.03, (seed, moved, angle)
     assert away >= 3, away
+
+
+def test_kick_into_a_wall_stops_at_it():
+    """The circle 10 px from the left wall, the agent 5 px to its right moves into it and stands
+    from the onset; p = 1. A kick heading into the wall (within 30 degrees) stops at it: the
+    solver resolves the circle's contacts every substep, so it sinks less than one substep's
+    move (distance / 10 = 4 px) past the inner face."""
+    cx = WALL + R + 10
+    start = np.array([cx + R + 15 + 5, 256, 400, 400, 0.0, cx, 256, 0, 0, 0], np.float32)
+    always = copy.deepcopy(OBJECTS)
+    always[1]["kick"]["p"] = 1.0
+    into = 0
+    for seed in range(30):
+        xy, kicks = _approach(_world(always), seed, start, np.array([-0.05, 0], np.float32))
+        if not kicks or abs(abs(kicks[0][2]) - np.pi) > np.pi / 6:
+            continue
+        into += 1
+        assert R - (xy[:, 0] - WALL).min() < KICK["distance"] / 10, (seed, xy[:, 0].min())
+    assert into >= 3, into
 
 
 def test_kicks_replay_given_the_seed_and_start(play):
@@ -132,4 +158,5 @@ def test_kicks_replay_given_the_seed_and_start(play):
     moved = START.copy()
     moved[0] += 0.01  # the agent 0.01 px over: the same play, other draws
     _, other_start = _replay(world, 0, moved, actions)
+    assert other_start, "no kick to compare"
     assert not set(k[2] for k in other_start) & set(k[2] for k in kicks)

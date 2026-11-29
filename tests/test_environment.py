@@ -122,6 +122,14 @@ def _kick_without_distance(cfg, goals, heldout):
     del cfg.setup.objects[1].kick.distance
 
 
+def _kick_infinite_distance(cfg, goals, heldout):
+    cfg.setup.objects[1].kick.distance = float("inf")
+
+
+def _kick_not_a_mapping(cfg, goals, heldout):
+    cfg.setup.objects[1].kick = 0.5
+
+
 def _object_unknown_field(cfg, goals, heldout):
     cfg.setup.objects[1].kik = cfg.setup.objects[1].pop("kick")  # a typo: no kick
 
@@ -129,8 +137,10 @@ def _object_unknown_field(cfg, goals, heldout):
 @pytest.mark.parametrize(
     "break_it, error",
     [
-        (_kick_p_past_one, r"setup object 1: a kick is \{p in \(0, 1\], distance > 0 px\}"),
+        (_kick_p_past_one, r"object 1: a kick is \{p in \(0, 1\], distance > 0 px, finite"),
         (_kick_without_distance, r"setup object 1: a kick is \{p in \(0, 1\]"),
+        (_kick_infinite_distance, r"setup object 1: a kick is \{p in \(0, 1\]"),
+        (_kick_not_a_mapping, r"setup object 1: a kick is \{p in \(0, 1\]"),
         (_object_unknown_field, r"setup object 1: unknown fields \['kik'\]"),
     ],
     ids=lambda x: x.__name__.lstrip("_") if callable(x) else None,
