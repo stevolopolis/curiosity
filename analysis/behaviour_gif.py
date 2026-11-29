@@ -15,7 +15,7 @@ world model, (heuristic) a scripted rule. A run whose policy has a contact warm-
 (policy.warmup in its .hydra/config.yaml) plays contact for its first warmup steps, labelled as
 such: contact (heuristic). A run given as <run dir>=<title> gets the title as a first line,
 naming the run when the arm does not.
-The arm is the run dir's name up to its first '-' (<policy>-<scenario>[-<label>]).
+The arm is the run dir's name up to its first '-' (<policy>-<environment>[-<label>]).
 
 usage: python behaviour_gif.py <out gif> <env_step | stream> <run dir>[@<first>][=<title>] [...]
 """

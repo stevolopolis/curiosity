@@ -18,6 +18,19 @@ link. -->
 <!-- Each review finding and what was done about it. Surprises, renames, anything that changes
 behaviour quietly. If stacked: the branch this merges into. -->
 
+## Environment checklist
+
+<!-- PRs that add or change an environment (conf/online/environment/) only; delete otherwise. -->
+
+- [ ] one yaml, `conf/online/environment/<name>.yaml`, with all five parts: setup, curriculum,
+      collector, goals, heldout
+- [ ] its goal and held-out files beside it, in JSON; no episode gives both train and eval pairs
+- [ ] per stage: train pairs >= ceil(the stage's steps / chunks_per_target), eval pairs >= 150,
+      held-out segments >= 100
+- [ ] the held-out file from `python -m online.collect <name> <out>`, or its source in the
+      yaml's comment
+- [ ] `python -m pytest tests` passes; its counts are in `## Checks`
+
 ## Checks
 
 <!-- Each check, the commit it ran at and its outcome. -->

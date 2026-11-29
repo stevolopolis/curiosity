@@ -22,9 +22,9 @@ class StreamVideo:
     orange (the block outline at the goal pose, a ring at the agent's goal position) under a
     header. add() returns the buffered frames every `every` env steps; flush() the rest."""
 
-    def __init__(self, every, policy, scenario):
+    def __init__(self, every, policy, environment):
         self.every = every
-        self.title = f"policy {policy} | scenario {scenario}"
+        self.title = f"policy {policy} | environment {environment}"
         self.env_step = 0
         self._frames = []
         self._shapes = {}  # per shape: the block's polygons in its body frame

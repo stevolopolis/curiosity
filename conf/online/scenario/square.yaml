@@ -1,5 +1,0 @@
-# the new shape alone
-name: square
-reset: per_task               # per_task: each target restarts the env; never: one world
-blocks:                       # in order; each block's targets come from its shapes' pools
-  - {shapes: [square], n_targets: 200}
