@@ -23,6 +23,7 @@ import itertools
 import json
 import math
 import random
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
@@ -233,11 +234,12 @@ def validate(env_cfg, steps, chunks_per_target):
         kick = obj.get("kick")
         if kick is None:
             continue
-        p, distance = kick.get("p"), kick.get("distance")
-        numbers = all(isinstance(x, (int, float)) for x in (p, distance))
-        if set(kick) != {"p", "distance"} or not numbers or not (0 < p <= 1 and distance > 0):
+        ok = isinstance(kick, Mapping) and set(kick) == {"p", "distance"}
+        ok = ok and all(isinstance(kick[k], (int, float)) and not isinstance(kick[k], bool)
+                        and math.isfinite(kick[k]) for k in ("p", "distance"))
+        if not (ok and 0 < kick["p"] <= 1 and kick["distance"] > 0):
             raise ValueError(f"{name} setup object {i}: a kick is {{p in (0, 1], distance > 0 "
-                             f"px}}; got {kick}")
+                             f"px, finite numbers}}; got {kick}")
     goals, heldout = load(env_cfg, "goals"), load(env_cfg, "heldout")
     for part, data, splits in (("goals", goals, ("train", "eval")),
                                ("heldout", heldout, ("segments",))):
