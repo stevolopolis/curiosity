@@ -95,3 +95,15 @@ def test_same_seed_same_sequence():
     apexes = [t[1] for t in stage_world(SQUARE_GROWING, 3)["grown"]]
     h = 40 + SIDE * np.sqrt(3) / 2
     assert np.allclose(apexes, [(-h, 0), (h, 0), (0, -h)])
+
+
+@pytest.mark.parametrize("agent, push, part", [((116, 256), (0.3, 0), 1),  # the left triangle
+                                               ((396, 256), (-0.3, 0), 2),  # the right one
+                                               ((256, 116), (0, 0.3), 3),  # the top one (y down)
+                                               ((256, 326), (0, -0.3), 0)])  # the square's base
+def test_contact_names_the_part(agent, push, part):
+    """The agent pushing on a part of the stage-3 block, posed at (256, 256, 0), touches it
+    alone, by PushTEnv's step info."""
+    env = _env(stage_world(SQUARE_GROWING, 3), (*agent, 256, 256, 0, 0, 0))
+    touched = [env.step(np.array(push))[3]["touched"] for _ in range(6)]
+    assert touched[0] == [] and touched[1:] == [[part]] * 5

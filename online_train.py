@@ -290,7 +290,7 @@ def main(cfg: OmegaConf):
         policy.set_task({"obs_g": obs_g})
         video.set_task(target_idx, len(targets), goal, worlds[stage])
         states, executed, chunk_losses, interventions = [state], [], [], []  # the stream record
-        contacts = []
+        contacts, touched = [], []
         for chunk in range(n_chunks):
             frames, env_actions, jumped = [obs], [], False
             for _ in range(frameskip):
@@ -300,6 +300,7 @@ def main(cfg: OmegaConf):
                 obs, _, _, info = env.step(env_action)
                 state = info["state"]
                 contacts.append(info.get("n_contacts"))  # PushTEnv's; other envs lack it
+                touched.append(info.get("touched"))  # the block parts the agent touched
                 env_step += 1
                 shift = None if per_task else escape_shift(env.block)
                 if shift is not None:
@@ -366,6 +367,7 @@ def main(cfg: OmegaConf):
             "chunk_starts": list(range(0, len(executed), frameskip)),
             "adajepa_loss": chunk_losses,
             "n_contacts": contacts,  # per env step; None in an env without the count
+            "touched": touched,  # per env step: 0 the setup's object, k its growth k
             "steps": [first_step, step],
         }
         if not per_task:  # the run replays from the first start_state, each shift re-applied
