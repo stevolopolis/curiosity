@@ -61,6 +61,9 @@ and merged like any other change.
     the rollout: per step, the Gaussian-channel capacity from the action to the predicted next
     token, by water-filling on its exact Jacobian, under the warm-up's one-step error as noise;
     after contact play. `observe` returns the empowerment of the newest real transition.
+  - `novelty.py`: `NoveltyPolicy`, CEM maximizing episodic novelty: each predicted token's
+    visual distance to its k-th nearest latent of the stream's chunk-start frames, re-encoded
+    under the current encoder each chunk. `observe` returns the newest real frame's novelty.
   - `buffer.py`: the update buffer, AdaJEPA's merged recent-N chunks (`buffer.replay_buffer`).
   - `updaters.py`: what each updater trains. `adajepa`: AdaJEPA's update (`AdaJEPATrainer`);
     `full_layers`: the same on the whole predictor and encoder; `full` (`FullFinetuner`, the

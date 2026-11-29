@@ -40,7 +40,7 @@ FRAMESKIP = 5
 NAMES = {"infogain": "info gain"}
 SOURCE = {"random": "heuristic", "contact": "heuristic", "goal": "cem", "prederror": "cem",
           "disagree": "cem", "disagree_pred": "cem", "progress": "cem", "empowerment": "cem",
-          "infogain": "cem"}
+          "infogain": "cem", "novelty": "cem"}
 
 
 def _labels(run, arm, steps):
