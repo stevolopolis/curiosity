@@ -60,6 +60,8 @@ class PushTWrapper(PushTEnv):
     def update_env(self, env_info):
         if 'shape' in env_info:
             self.shape = env_info['shape']
+        if 'grown' in env_info:
+            self.grown = env_info['grown']
         if 'color' in env_info:
             self.color = env_info['color']
         if 'agent_color' in env_info:

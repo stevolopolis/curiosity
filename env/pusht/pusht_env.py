@@ -13,6 +13,7 @@ import cv2
 import skimage.transform as st
 import pymunk.pygame_util
 import collections
+import math
 from matplotlib import cm
 import torch
 
@@ -383,6 +384,7 @@ class PushTEnv(gym.Env):
         goal_color=None,  # None => default ("LightGreen" with target, else "White")
     ):
         self.shape = shape
+        self.grown = []  # triangles grown onto the block (body frame, px), rebuilt at each reset
         self.color = color
         self.agent_color = agent_color
         self.goal_color_override = goal_color
@@ -732,6 +734,8 @@ class PushTEnv(gym.Env):
         self.agent = self.add_circle((256, 400), 15)
         # self.block = self.add_tee((256, 300), 0)
         self.block = self.add_shape(self.shape, (256, 300), 0, color=self.color, scale=40)
+        for vertices in self.grown:
+            self._attach(vertices)
         if getattr(self, "goal_color_override", None) is not None:
             self.goal_color = pygame.Color(self.goal_color_override)
         elif self.with_target:
@@ -747,6 +751,30 @@ class PushTEnv(gym.Env):
 
         self.max_score = 50 * 100
         self.success_threshold = 0.95  # 95% coverage.
+
+    def grow(self, vertices):
+        """Grow the block in place by a convex polygon (body frame, px), kept at later resets."""
+        self.grown = [*self.grown, vertices]
+        self._attach(vertices)
+
+    def _attach(self, vertices):
+        """Attach a convex polygon (body frame, px) to the block at the block's density: its mass,
+        centre of gravity and moment become the union's (parallel axes). The body frame stays, so
+        the state's pose and every old part stay where they are in the world."""
+        block = self.block
+        area = math.fsum(s.area for s in block.shapes)  # the old parts; fsum: in any set order
+        old = next(iter(block.shapes))
+        part = pymunk.Poly(block, vertices)
+        part.color, part.filter = old.color, old.filter
+        m0, c0 = block.mass, block.center_of_gravity
+        m1 = m0 * part.area / area
+        cog = (m0 * c0 + m1 * part.center_of_gravity) / (m0 + m1)
+        moment = block.moment + m0 * (c0 - cog).get_length_sqrd()  # the old parts about cog
+        moment += pymunk.moment_for_poly(m1, vertices, -cog)  # the new part about cog
+        position = block.position
+        block.mass, block.moment, block.center_of_gravity = m0 + m1, moment, cog
+        block.position = position  # keep the body frame: setting the cog alone would move it
+        self.space.add(part)
 
     def _add_segment(self, a, b, radius):
         shape = pymunk.Segment(self.space.static_body, a, b, radius)
