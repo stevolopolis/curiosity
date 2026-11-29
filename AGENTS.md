@@ -54,9 +54,11 @@ and merged like any other change.
     `DisagreePolicy`; `PredictionDisagreePolicy` and `ProgressPolicy`, whose heads read the
     predictor's predicted next token), after an optional contact-play warm-up (`warmup`).
     `ProgressPolicy` (gamma-Progress) regresses learning progress, the log error of an EMA of
-    the predictor less the current one's; it needs an adapting model. `online_train.py` passes
-    each chunk to a policy's `observe`, and logs what it returns (the disagreement, the
-    progress).
+    the predictor less the current one's; it needs an adapting model. `EnsembleDisagreePolicy`
+    (Plan2Explore) scores the variance of randomly initialized copies of the predictor's
+    architecture, which train after each update on its batch, with its loss and optimizer.
+    `online_train.py` passes each chunk to a policy's `observe`, and each update's batch to its
+    `update`, and logs what they return (the disagreement, the progress, the members' loss).
   - `infogain.py`: `InfoGainPolicy`, CEM maximizing the information gain of a linear-Gaussian
     belief over the input of the predictor's last feed-forward layer (the layer AdaJEPA adapts),
     less an action prior (`action_prior`), after contact play. The belief assumes a frozen
