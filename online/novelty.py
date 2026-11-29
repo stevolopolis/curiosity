@@ -119,16 +119,21 @@ class NoveltyPolicy(_ChunkPolicy):
 
     @torch.no_grad()
     def _encode_memory(self):
-        """Each memory frame's visual latent under the current encoder, as encode_obs makes it,
-        _ENCODE_FRAMES frames at a time: (frames, dim). The last call is padded with the newest
-        frame: with one shape for every call, the allocator reuses its blocks."""
+        """Each memory frame's visual latent under the current encoder, by encode_obs, as the
+        stream's frames are encoded (its memory layout picks the conv kernels: the encoder on
+        the transform's channels-last output rounds differently), _ENCODE_FRAMES frames at a
+        time: (frames, dim). The last call is padded with the newest frame: with one shape for
+        every call, the allocator reuses its blocks."""
         n = len(self._frames)
         frames = torch.arange(-(-n // _ENCODE_FRAMES) * _ENCODE_FRAMES, device=self.device)
         latents = []
         for f in frames.clamp_max(n - 1).split(_ENCODE_FRAMES):
             visual = self.preprocessor.preprocess_obs_visual(self._frames[f, None])
-            visual = self.preprocessor.transform(visual)[:, 0]
-            latents.append(self.wm.encoder(self.wm.encoder_transform(visual)).flatten(1))
+            obs = {
+                "visual": self.preprocessor.transform(visual),
+                "proprio": visual.new_zeros(len(f), 1, len(self.preprocessor.proprio_mean)),
+            }  # encode_obs encodes a proprio too: zeros, as its output is dropped
+            latents.append(self.wm.encode_obs(obs)["visual"].flatten(1))
         return torch.cat(latents)[:n]
 
     def _novelty(self, z):
