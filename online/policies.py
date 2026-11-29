@@ -251,15 +251,27 @@ def _agent_path(env, env_actions):
 
 def put_back(env):
     """Move each object (env.blocks) that escape_shift finds outside the walls back inside,
-    keeping its angle. Returns [(object index, shift)], empty if none escaped."""
+    keeping its angle, and by the same shift each object it would land in (deeper than
+    WALL_WIDTH), so the moved ones keep their layout and the physics pushes none apart. Returns
+    [(object index, shift)], empty if none escaped."""
     shifts = []
     for i, block in enumerate(env.blocks):
         shift = escape_shift(block)
-        if shift is not None:
-            block.position += tuple(shift)
-            env.space.reindex_shapes_for_body(block)  # else frames show the old pose
-            shifts.append((i, shift))
+        moving = [] if shift is None else [i]
+        while moving:  # move the object, then each one it lands in
+            j = moving.pop()
+            env.blocks[j].position += tuple(shift)
+            env.space.reindex_shapes_for_body(env.blocks[j])  # reindex: frames show the new pose
+            shifts.append((j, shift))
+            moving += _landed_in(env, j, [k for k, _ in shifts] + moving)
     return shifts
+
+
+def _landed_in(env, j, moved):
+    """The objects not in moved that object j overlaps by more than WALL_WIDTH px."""
+    footprints = [pymunk_to_shapely(b, b.shapes) for b in env.blocks]
+    inner = footprints[j].buffer(-WALL_WIDTH)
+    return [k for k, f in enumerate(footprints) if k not in moved and inner.intersects(f)]
 
 
 def escape_shift(block):
