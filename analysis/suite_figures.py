@@ -5,13 +5,16 @@ the step:
   stage's held-out segments, log scale.
 
 Each checkpoint counts on the stage current at its step, so a curve breaks at each world change
-(dashed). A grey segment per stage marks the released model on that stage: its step-0 row (the
-held-out rows score every stage) and, for success on a later stage, the rows of a :base copy
-(launch eval.sbatch's <policy>:base), given as `released:<env>=<copy dir>`. A policy keeps its
-colour in every figure (ORDER); the panels and curves follow the arguments' order.
+(dashed). A grey segment per stage marks the released model on that stage, from every run's step
+0 (the held-out rows score every stage) and from `released:<env>=<dir>`: a run dir of the
+released model, its config, its success rows each on its stage (e.g. a :base copy, launch
+eval.sbatch's <policy>:base) and, if there, its step-0 held-out row. An environment may have
+released dirs alone, before any policy runs. `pending:<env>=<note>` draws an empty panel saying
+the note. A policy keeps its colour in every figure (ORDER); panels and curves follow the
+arguments' order.
 
 usage (repo root, ts env): python analysis/suite_figures.py <out prefix>
-  <policy>:<env>=<run dir> [...] [released:<env>=<copy dir> ...]
+  [<policy>:<env>=<run dir> ...] [released:<env>=<dir> ...] [pending:<env>=<note> ...]
 """
 
 import json
@@ -54,14 +57,26 @@ def curves(run_dir):
         steps.append(row["step"])
         values.append(row["loss"][f"stage{s}"]["z_visual_loss"])
     assert held[0]["step"] == 0, run_dir
-    released = {"success": {0: sum(succ[0]["successes"])} if 0 in succ else {},
-                "heldout": {int(k[5:]): v["z_visual_loss"] for k, v in held[0]["loss"].items()}}
-    return points, released
+    return points, _levels({0: succ[0]} if 0 in succ else {}, held[0])
 
 
-def _released(copy_dir):
-    """A :base copy's success per stage: the released model on each later stage's goals."""
-    return {row["stage"]: sum(row["successes"]) for row in read_successes(copy_dir).values()}
+def released(path):
+    """A released model's dir: its level per stage, {metric: {stage: value}}, from its success
+    rows (each on its stage) and its step-0 held-out row, if it has one."""
+    path = Path(path)
+    held = path / "heldout.jsonl"
+    row = json.loads(held.open().readline()) if held.exists() else None
+    assert row is None or row["step"] == 0, held
+    return _levels(read_successes(path), row)
+
+
+def _levels(success_rows, heldout_row):
+    levels = {"success": {r["stage"]: sum(r["successes"]) for r in success_rows.values()},
+              "heldout": {}}
+    if heldout_row is not None:  # step 0 scores every stage's segments
+        levels["heldout"] = {int(k[5:]): v["z_visual_loss"]
+                             for k, v in heldout_row["loss"].items()}
+    return levels
 
 
 def _style(ax, steps):
@@ -77,53 +92,67 @@ def _style(ax, steps):
         ax.spines[side].set_color(AXIS)
 
 
+def _panel(ax, metric, runs, levels, cfg):
+    """One environment's panel: its policies' curves and the released model's levels."""
+    steps = cfg.steps
+    changes = [(c.at * steps, c.change) for c in cfg.environment.curriculum]
+    bounds = [0] + [at for at, _ in changes] + [steps]
+    for policy, points in runs:
+        for s, (x, y) in sorted(points[metric].items()):  # a line per stage
+            ax.plot(x, y, color=CATEGORICAL[ORDER.index(policy)], lw=2, marker="o", ms=5,
+                    mec=SURFACE, mew=1.5, label=policy if s == 0 else None)
+    for s, y in sorted(levels[metric].items()):
+        ax.hlines(y, bounds[s], bounds[s + 1], color=MUTED, lw=2, ls=(0, (2, 2)),
+                  label="released model" if s == 0 else None, zorder=1)
+    for at, change in changes:
+        ax.axvline(at, color=AXIS, lw=1, ls="--", zorder=0)
+        ax.annotate(change, (at, 1), xycoords=("data", "axes fraction"), xytext=(3, -10),
+                    textcoords="offset points", fontsize=7, color=MUTED)
+    _style(ax, steps)
+    if metric == "success":
+        ax.set_ylim(bottom=0)
+    else:
+        ax.set_yscale("log")
+        ax.yaxis.set_major_locator(ticker.LogLocator(subs=(1, 1.5, 2, 3, 4, 5, 6, 8)))
+        ax.yaxis.set_major_formatter(ticker.FuncFormatter(lambda v, _: f"{v:.3g}"))
+        ax.yaxis.set_minor_formatter(ticker.NullFormatter())
+
+
 def main():
-    out, runs, copies = sys.argv[1], {}, {}
+    out, envs, n = sys.argv[1], {}, None
     for arg in sys.argv[2:]:
-        key, _, path = arg.partition("=")
-        policy, _, env = key.partition(":")
-        if policy == "released":
-            copies[env] = path
+        key, _, value = arg.partition("=")
+        kind, _, name = key.partition(":")
+        env = envs.setdefault(name, {"runs": [], "levels": {"success": {}, "heldout": {}},
+                                     "cfg": None, "note": None})
+        if kind == "pending":
+            env["note"] = value
+            continue
+        assert kind == "released" or kind in ORDER, f"{kind}: add it to ORDER for a colour"
+        if kind == "released":
+            levels = released(value)
         else:
-            assert policy in ORDER, f"{policy}: add it to ORDER for a colour of its own"
-            runs.setdefault(env, []).append((policy, path))
+            points, levels = curves(value)
+            env["runs"].append((kind, points))
+        for metric, level in levels.items():
+            env["levels"][metric] |= level
+        env["cfg"] = env["cfg"] or OmegaConf.load(Path(value) / ".hydra" / "config.yaml")
+        n = n or len(next(iter(read_successes(value).values()))["successes"])
     for metric, title in METRICS.items():
-        fig, axes = plt.subplots(1, len(runs), figsize=(4.2 * len(runs), 3.6), squeeze=False,
+        fig, axes = plt.subplots(1, len(envs), figsize=(4.2 * len(envs), 3.6), squeeze=False,
                                  layout="constrained")
         fig.set_facecolor(SURFACE)
-        for ax, (env, env_runs) in zip(axes[0], runs.items()):
-            cfg = OmegaConf.load(Path(env_runs[0][1]) / ".hydra" / "config.yaml")
-            steps = cfg.steps
-            changes = [(c.at * steps, c.change) for c in cfg.environment.curriculum]
-            bounds = [0] + [at for at, _ in changes] + [steps]
-            for i, (policy, path) in enumerate(env_runs):
-                points, released = curves(path)
-                for s, (x, y) in sorted(points[metric].items()):  # a line per stage
-                    ax.plot(x, y, color=CATEGORICAL[ORDER.index(policy)], lw=2, marker="o",
-                            ms=5, mec=SURFACE, mew=1.5, label=policy if s == 0 else None)
-                if i == 0:  # the released model: the same step-0 checkpoint in every run
-                    levels = released[metric] | (_released(copies[env]) if metric == "success"
-                                                 and env in copies else {})
-                    for s, y in sorted(levels.items()):
-                        ax.hlines(y, bounds[s], bounds[s + 1], color=MUTED, lw=2,
-                                  ls=(0, (2, 2)), label="released model" if s == 0 else None,
-                                  zorder=1)
-            for at, change in changes:
-                ax.axvline(at, color=AXIS, lw=1, ls="--", zorder=0)
-                ax.annotate(change, (at, 1), xycoords=("data", "axes fraction"), xytext=(3, -10),
-                            textcoords="offset points", fontsize=7, color=MUTED)
-            _style(ax, steps)
-            ax.set_title(env, color=INK, fontsize=10, loc="left")
-            if metric == "success":
-                ax.set_ylim(bottom=0)
-            else:
-                ax.set_yscale("log")
-                ax.yaxis.set_major_locator(ticker.LogLocator(subs=(1, 1.5, 2, 3, 4, 5, 6, 8)))
-                ax.yaxis.set_major_formatter(ticker.FuncFormatter(lambda v, _: f"{v:.3g}"))
-                ax.yaxis.set_minor_formatter(ticker.NullFormatter())
-        n = len(next(iter(read_successes(next(iter(runs.values()))[0][1]).values()))["successes"])
-        axes[0, 0].set_ylabel(title.format(n=n), color=INK, fontsize=9)
-        axes[0, 0].legend(frameon=False, fontsize=8, labelcolor=INK)
+        for ax, (name, env) in zip(axes[0], envs.items()):
+            ax.set_title(name, color=INK, fontsize=10, loc="left")
+            if env["note"] is not None:  # nothing to draw yet
+                ax.set_axis_off()
+                ax.text(0.5, 0.5, env["note"], transform=ax.transAxes, ha="center",
+                        va="center", fontsize=9, color=MUTED)
+                continue
+            _panel(ax, metric, env["runs"], env["levels"], env["cfg"])
+        first = next(ax for ax, env in zip(axes[0], envs.values()) if env["note"] is None)
+        first.set_ylabel(title.format(n=n), color=INK, fontsize=9)
+        first.legend(frameon=False, fontsize=8, labelcolor=INK)
         fig.savefig(f"{out}-{metric}.png", dpi=130)
         plt.close(fig)
         print(f"wrote {out}-{metric}.png")

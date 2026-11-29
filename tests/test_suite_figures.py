@@ -1,6 +1,7 @@
 """analysis/suite_figures.py counts each checkpoint on the stage current at its step: success
 from the eval row, the held-out loss of that stage's segments, and the released model's level
-per stage from step 0."""
+per stage from step 0; a released model's dir gives a level per stage of its own rows, and draws
+alone, beside a pending panel."""
 
 import json
 import sys
@@ -41,3 +42,15 @@ def test_curves_count_each_step_on_its_stage(tmp_path, monkeypatch):
     suite_figures.main()
     assert {p.name for p in tmp_path.glob("suite-*.png")} == {"suite-success.png",
                                                                "suite-heldout.png"}
+
+
+def test_released_alone_draws_each_stage(tmp_path, monkeypatch):
+    run = _run(tmp_path / "released-square_growing")
+    assert suite_figures.released(run) == {"success": {0: 1, 1: 3},  # step 40's row last
+                                           "heldout": {0: 0.10, 1: 0.50}}
+    monkeypatch.setattr(sys, "argv", ["suite_figures.py", str(tmp_path / "step0"),
+                                      f"released:square_growing={run}",
+                                      "pending:square_circle_kick=pending"])
+    suite_figures.main()
+    assert {p.name for p in tmp_path.glob("step0-*.png")} == {"step0-success.png",
+                                                               "step0-heldout.png"}
