@@ -1,9 +1,9 @@
 """The environment standard: a world is one yaml, conf/online/environment/<name>.yaml, with its
 goal and held-out files beside it, in JSON. Its five parts:
 - setup: the world at step 0; objects: one {shape} per block, a shape of PushTEnv.add_shape
-  (square, circle, T, ...), with an optional kick, {p, distance}: at each contact onset (the
-  agent's first contact after an env step without one), with probability p, the env moves the
-  block distance px in a uniformly random direction over one env step;
+  (square, circle, T, ...), with an optional kick, {p, distance}: at the start of each env step
+  after one in which the agent touched the block, with probability p, the env moves the block
+  distance px in a uniformly random direction over that env step;
 - curriculum: changes to the world, each {at: <fraction of the run's steps>, change: <type>,
   object: <its index in setup.objects>, ...} (stage_world): grow attaches an equilateral triangle
   outward on a boundary edge of the object, the edge drawn by its `seed`; reshape rebuilds the

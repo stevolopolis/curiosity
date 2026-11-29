@@ -6,10 +6,10 @@ of one block or several (an environment's objects). Block motion is the per-env-
 of a block's (x, y) in px; a step "moves" a block when it shifts by more than 0.5 px or turns by
 more than 0.01 rad. A block is at a wall when its position lies within NEAR px of one, in a corner
 when within NEAR px of two. Contact steps are the env steps where the agent touches a block
-(stream.jsonl's agent_contacts) and where two blocks touch (block_contacts). A contact onset is a
-contact step after an env step without one, as the env's kicks count them; the env kicks a block
-whose object has a kick at about p of its onsets (stream.jsonl's kicks). A block's arena
-coverage is the share of the cells of a COVER x COVER grid over the arena that its centre enters.
+(stream.jsonl's agent_contacts) and where two blocks touch (block_contacts). The env kicks a
+block whose object has a kick in about p of the env steps after its contact steps
+(stream.jsonl's kicks). A block's arena coverage is the share of the cells of a COVER x COVER
+grid over the arena that its centre enters.
 
 With --window <tasks>, each run also gets one line per window of that many tasks: the blocks'
 motion and wall time (any block), the agent's wall time and distance to the nearest block, the
@@ -90,14 +90,6 @@ def _contacts(tasks):
     return agent, np.concatenate([np.asarray(t["block_contacts"]) for t in tasks]) > 0
 
 
-def _onsets(agent):
-    """Per block, the contact onsets of agent (n, k): the steps it touches after one it does
-    not, over the stream as one world (reset: never). The env counts the start's contact as the
-    step before the first, so the two can differ at the stream's first step, and in a per_task
-    run at each target's first."""
-    return (agent & ~np.vstack([np.zeros_like(agent[:1]), agent[:-1]])).sum(0)
-
-
 def _kicks(tasks):
     """Per block, the env's kicks over the stream; None for a run from before stream.jsonl
     recorded them."""
@@ -165,7 +157,6 @@ def summarize(run):
             "mean_abs_action": round(float(np.mean(acts)), 3), "interventions": interv,
             "agent_contact_steps": None if agent is None else agent.sum(0).tolist(),
             "block_contact_steps": None if agent is None else int(touch.sum()),
-            "contact_onsets": None if agent is None else _onsets(agent).tolist(),
             "kicks": _kicks(tasks),
             "arena_coverage": np.round(_coverage(tasks), 3).tolist()}
 
@@ -227,12 +218,12 @@ def table(runs):
     the mean |action| in steps 101-200, the fraction of env steps that move a block, the
     interventions, the step from which the agent stays within CORNER px of an arena corner, the
     env steps where the agent touches each block and where two blocks touch, each block's kicks
-    of its contact onsets, and each block's arena coverage (blocks in the state's order, " / "
+    of its contact steps, and each block's arena coverage (blocks in the state's order, " / "
     between them)."""
     corners = np.array([[x, y] for x in ARENA for y in ARENA])
     lines = ["| run | mean ‖a‖ | mean ‖a‖, steps 101–200 | env steps where a block moves "
              "| wall pushes | parked at a corner | env steps the agent touches each block "
-             "| env steps two blocks touch | kicks of contact onsets, each block "
+             "| env steps two blocks touch | kicks of contact steps, each block "
              "| arena coverage, each block |",
              "|---|---|---|---|---|---|---|---|---|---|"]
     for run, _, title in (arg.partition("=") for arg in runs):
@@ -244,7 +235,7 @@ def table(runs):
         touches, touch = _contacts(tasks)
         kicks = _kicks(tasks)
         kicked = "–" if touches is None or kicks is None else " / ".join(
-            f"{k} of {n}" for k, n in zip(kicks, _onsets(touches)))
+            f"{k} of {n}" for k, n in zip(kicks, touches.sum(0)))
         touches = "–" if touches is None else " / ".join(str(n) for n in touches.sum(0))
         touch = "–" if touch is None else str(touch.sum())
         cover = " / ".join(f"{c:.2f}" for c in _coverage(tasks))
