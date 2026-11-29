@@ -7,11 +7,12 @@ import numpy as np
 import pymunk
 import pytest
 from omegaconf import OmegaConf
-from shapely.geometry import Polygon
+from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
 from env.pusht.pusht_wrapper import PushTWrapper
-from online.environment import ENV_DIR, stage_world
+from online.environment import AGENT_RADIUS, ENV_DIR, clear_growth, stage_world
+from online.policies import ARENA, WALLS
 
 SQUARE_GROWING = OmegaConf.load(ENV_DIR / "square_growing.yaml")
 SIDE = 80.0  # px: the square's side at the env's scale 40
@@ -107,3 +108,27 @@ def test_contact_names_the_part(agent, push, part):
     env = _env(stage_world(SQUARE_GROWING, 3), (*agent, 256, 256, 0, 0, 0))
     touched = [env.step(np.array(push))[3]["touched"] for _ in range(6)]
     assert touched[0] == [] and touched[1:] == [[part]] * 5
+
+
+@pytest.mark.parametrize("pose, agent, shift, moved", [
+    ((440, 256), (100, 100), (WALLS[1] - 440 - 40 - SIDE * np.sqrt(3) / 2, 0), False),  # a wall
+    ((256, 256), (326, 256), None, True),  # the agent inside the new triangle
+    ((256, 256), (256, 308), None, False),  # the agent 3 px into the square: contact, left
+])
+def test_growth_clears_wall_and_agent(pose, agent, shift, moved):
+    """The right triangle grows on the stage-1 block: clear_growth shifts the block back by the
+    apex's depth past the wall, and moves an agent more than contact into the block out of it,
+    into the arena."""
+    world = stage_world(SQUARE_GROWING, 2)
+    env = _env(stage_world(SQUARE_GROWING, 1), (*agent, *pose, 0, 0, 0))
+    env.grow(world["grown"][1])
+    got_shift, got_agent = clear_growth(env, world["grown"][1])
+    assert (got_shift is None) == (shift is None)
+    if shift is not None:
+        assert np.allclose(got_shift, shift)
+    assert (got_agent is not None) == moved
+    if moved:
+        block = unary_union([Polygon([env.block.local_to_world(v) for v in s.get_vertices()])
+                             for s in env.block.shapes])
+        assert block.distance(Point(got_agent)) >= AGENT_RADIUS
+        assert np.all((got_agent >= ARENA[0]) & (got_agent <= ARENA[1]))
