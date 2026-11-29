@@ -4,7 +4,9 @@ online_train.py builds the config's class with these keyword arguments: wm (the 
 the same object the updater adapts in place), preprocessor, frameskip, action_dim
 (frameskip * 2), seed and arena_clip, plus the config's own keys. A policy takes the ones it
 needs and drops the rest through **kwargs. Then the loop calls:
-- set_task(task): a new target starts; task["obs_g"] is its goal frame.
+- set_task(task): a new target starts; task["obs_g"] is its goal frame, and task["jumped"]
+  says the frames jump from the last chunk's (the env restarts, or a curriculum change
+  lands in place), so the buffer is empty.
 - act(env, obs): the next env action, float32, shape (2,).
 - observe(obs_seqs, act_seqs), if the policy has it: after each chunk and before that step's
   update, the buffer's chunks(), newest last. A dict it returns is logged with the step's row.
