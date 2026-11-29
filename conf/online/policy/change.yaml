@@ -1,0 +1,16 @@
+# CEM toward the model actions whose predicted next token adaptation has moved most, per chunk:
+# |f_theta - f_theta_old|^2, theta_old progress's EMA of the predictor and the action encoder;
+# rollouts start from the last num_hist real frames. With a frozen model (updater.steps=0) the
+# score is 0.
+defaults:
+  - contact@contact           # the warm-up policy: contact.yaml's settings, under policy.contact
+  - _self_
+
+_target_: online.change.ChangePolicy
+_recursive_: false            # contact is built inside the policy, with its runtime seed
+name: change
+plan_cfg: adajepa_plan_cem_pushobj.yaml  # under conf/: its planner.sub_planner is the CEM
+min_updates: 32               # until theta_old has stepped this often, the random policy's actions
+warmup: 0                     # steps of contact play first (0: the random start alone)
+# theta_old <- gamma theta_old + (1 - gamma) theta, once per stream update (one per chunk):
+gamma: 0.999375               # progress.yaml's: a horizon of 8000 env steps, 1 - 5 / 8000

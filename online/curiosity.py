@@ -441,8 +441,7 @@ class ProgressPolicy(_PredictionPolicy):
 
     def __init__(self, wm, gamma, **kwargs):
         super().__init__(wm=wm, n_heads=1, out_dim=1, **kwargs)
-        self._old = AveragedModel(wm.predictor, multi_avg_fn=get_ema_multi_avg_fn(gamma))
-        self._old.update_parameters(wm.predictor)  # copy theta_0 once: later calls step the EMA
+        self._old = _ema(wm.predictor, gamma)
         self._pending = None  # the newest transition, until the stream update trains on it
         self._progress = None  # p of the transition scored at this chunk start
 
@@ -478,6 +477,14 @@ class ProgressPolicy(_PredictionPolicy):
 
     def _score(self, z_hat):
         return self.heads[0](z_hat)[..., 0]
+
+
+def _ema(module, gamma):
+    """theta_old: an EMA of module's parameters (an AveragedModel, its own copy), each
+    update_parameters(module) call stepping theta_old <- gamma theta_old + (1 - gamma) theta."""
+    old = AveragedModel(module, multi_avg_fn=get_ema_multi_avg_fn(gamma))
+    old.update_parameters(module)  # copy theta_0 once: later calls step the EMA
+    return old
 
 
 def _newest_window(obs_buffer, act_buffer, n, device):
