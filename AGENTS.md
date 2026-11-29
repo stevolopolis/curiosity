@@ -163,7 +163,7 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
 - A stage is the world between two curriculum changes; `[]` gives one stage. A change is
   `{at: <fraction in (0, 1)>, change: <type>}`; no type exists yet, so `validate` rejects any.
 - An object may carry a kick, `{p, distance}`, e.g. `square_circle_kick`'s circle,
-  `{shape: circle, kick: {p: 0.1, distance: 40}}`. At the start of each env step after one in
+  `{shape: circle, kick: {p: 0.1, distance: 80}}`. At the start of each env step after one in
   which the agent touched the object (after a reset: when the start state touches it), the env
   draws from its own RNG: with probability p it drives the object distance px in a uniformly
   random direction within that env step (distance / 9 px in each of its last 9 substeps, the

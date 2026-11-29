@@ -104,7 +104,7 @@ def test_kicks_draw_after_every_contact_step():
     outlives the step, the kick's does not."""
     play = _play(_kicked(1.0), 1000)
     after = 1 + np.flatnonzero(play["contacts"][:-1, 1])  # the steps after a contact step
-    assert len(after) >= 100, len(after)
+    assert len(after) >= 30, len(after)  # 80 px kicks scatter the circle: 35, the last at 314
     assert [t for t, i, _, _ in play["kicks"] if i == 1] == after.tolist()
     speed = KICK["distance"] * 100 / 9  # px/s: distance over 9 substeps of 1 / 100 s
     assert all(i == 1 and v == speed for _, i, _, v in play["kicks"])
@@ -155,7 +155,7 @@ def test_kick_into_a_wall_stops_at_it():
     """The circle 10 px from the left wall, the agent 5 px to its right moves into it and stands
     from the contact on; p = 1. A kick heading into the wall (within 30 degrees) stops at it: the
     solver resolves the circle's contacts every substep, so it sinks less than one substep's
-    move (distance / 9 = 4.4 px) past the inner face."""
+    move (distance / 9 = 8.9 px) past the inner face."""
     cx = WALL + R + 10
     start = np.array([cx + R + 15 + 5, 256, 400, 400, 0.0, cx, 256, 0, 0, 0], np.float32)
     into = 0
@@ -181,7 +181,7 @@ def test_kicks_replay_given_the_seed_and_start(play):
     assert [k[2] for k in other_seed] != [k[2] for k in kicks]
     moved = START.copy()
     moved[0] += 0.01  # the agent 0.01 px over: the same play, other draws
-    _, other_start = _replay(world, 0, moved, actions)
+    _, other_start = _replay(world, 0, moved, play["actions"][:2000])  # its first kicks
     assert other_start, "no kick to compare"
     assert not set(k[2] for k in other_start) & set(k[2] for k in kicks)
 
