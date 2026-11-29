@@ -29,7 +29,16 @@ def _fraction_past_one(cfg, goals, heldout):
 
 
 def _unknown_change(cfg, goals, heldout):
+    cfg.curriculum = [{"at": 0.5, "change": "shrink"}]
+
+
+def _grow_without_seed(cfg, goals, heldout):
     cfg.curriculum = [{"at": 0.5, "change": "grow"}]
+
+
+def _stage_without_steps(cfg, goals, heldout):
+    cfg.curriculum = [{"at": 0.4999, "change": "grow", "seed": 0},  # both at step 1000
+                      {"at": 0.5, "change": "grow", "seed": 1}]
 
 
 def _two_object_world(cfg, goals, heldout):
@@ -70,7 +79,9 @@ def _agent_in_object(cfg, goals, heldout):
     [
         (_drop_collector, "missing collector"),
         (_fraction_past_one, r"fractions lie in \(0, 1\)"),
-        (_unknown_change, "unknown change 'grow'"),
+        (_unknown_change, "unknown change 'shrink'"),
+        (_grow_without_seed, "grow draws its edge from an integer seed"),
+        (_stage_without_steps, r"a stage has no steps in a run of 2000; .* \[0, 1000, 1000\]"),
         (_two_object_world, "the env builds one object"),
         (_two_stage_goals, "goals: 2 stages; the curriculum gives 1"),
         (_too_few_train, "goals stage 0: 99 train, fewer than 100"),

@@ -1,0 +1,97 @@
+"""The grow change's geometry: stage_world's triangles and PushTEnv's growth in place.
+
+usage (repo root, ts env, CPU): python -m pytest tests
+"""
+
+import numpy as np
+import pymunk
+import pytest
+from omegaconf import OmegaConf
+from shapely.geometry import Polygon
+from shapely.ops import unary_union
+
+from env.pusht.pusht_wrapper import PushTWrapper
+from online.environment import ENV_DIR, stage_world
+
+SQUARE_GROWING = OmegaConf.load(ENV_DIR / "square_growing.yaml")
+SIDE = 80.0  # px: the square's side at the env's scale 40
+
+
+def _grown(seeds):
+    """The square grown once per seed."""
+    cfg = OmegaConf.create({
+        "setup": {"objects": [{"shape": "square"}]},
+        "curriculum": [{"at": 0.5, "change": "grow", "seed": s} for s in seeds],
+    })
+    return stage_world(cfg, len(seeds))
+
+
+SEQUENCES = [_grown([k, 1000 + k, 2000 + k, 3000 + k, 4000 + k, 5000 + k]) for k in range(50)]
+
+
+def test_new_edges_equal_the_old():
+    for world in SEQUENCES:
+        for a, apex, b in np.array(world["grown"]):
+            sides = [np.linalg.norm(apex - a), np.linalg.norm(b - apex), np.linalg.norm(b - a)]
+            assert np.allclose(sides, SIDE), sides
+
+
+def test_no_self_overlap():
+    """Each triangle meets the object grown so far in its edge alone; six growths per sequence,
+    so some draws must skip an edge."""
+    for world in SEQUENCES:
+        body = Polygon([(-40, -40), (40, -40), (40, 40), (-40, 40)])
+        for triangle in world["grown"]:
+            triangle = Polygon(triangle)
+            assert triangle.intersection(body).area < 1e-6
+            assert triangle.intersection(body).length == pytest.approx(SIDE)
+            body = unary_union([body, triangle])
+            assert body.geom_type == "Polygon" and body.is_valid
+
+
+def _env(world, state=(60, 60, 256, 256, 0.7, 0, 0)):
+    env = PushTWrapper(with_velocity=True)
+    env.update_env(world)
+    env.prepare(0, np.array(state, np.float32))
+    return env
+
+
+def test_mass_and_cog_updated():
+    """The grown block's mass is the square's density times its area, its centre of gravity the
+    union's centroid, its moment the parts' about that centroid."""
+    world = stage_world(SQUARE_GROWING, 3)
+    block = _env(world).block
+    parts = [Polygon([(-40, -40), (40, -40), (40, 40), (-40, 40)])]
+    parts += [Polygon(t) for t in world["grown"]]
+    area = sum(p.area for p in parts)
+    assert block.mass == pytest.approx(area / SIDE**2)
+    cog = unary_union(parts).centroid
+    assert tuple(block.center_of_gravity) == pytest.approx((cog.x, cog.y))
+    moment = sum(pymunk.moment_for_poly(p.area / SIDE**2, p.exterior.coords[:-1], (-cog.x, -cog.y))
+                 for p in parts)
+    assert block.moment == pytest.approx(moment)
+
+
+def test_old_part_stays():
+    """Growing in place keeps the pose and every old vertex where they are, through a physics
+    step (the agent far off, nothing touching)."""
+    world = stage_world(SQUARE_GROWING, 3)
+    env = _env(stage_world(SQUARE_GROWING, 1))
+    pose, old = env._get_obs()[2:5], list(env.block.shapes)  # the square and its first triangle
+    before = [tuple(env.block.local_to_world(v)) for s in old for v in s.get_vertices()]
+    for triangle in world["grown"][1:]:
+        env.grow(triangle)
+    env.space.step(1 / env.sim_hz)
+    after = [tuple(env.block.local_to_world(v)) for s in old for v in s.get_vertices()]
+    assert np.allclose(after, before, rtol=0, atol=1e-9)
+    assert np.allclose(env._get_obs()[2:5], pose, rtol=0, atol=1e-4)
+    assert env.grown == world["grown"]  # kept: a reset rebuilds the same block
+    assert _env(world).block.mass == env.block.mass
+
+
+def test_same_seed_same_sequence():
+    """square_growing's growths: left, right, then top (y down), at every call."""
+    assert stage_world(SQUARE_GROWING, 3) == stage_world(SQUARE_GROWING, 3)
+    apexes = [t[1] for t in stage_world(SQUARE_GROWING, 3)["grown"]]
+    h = 40 + SIDE * np.sqrt(3) / 2
+    assert np.allclose(apexes, [(-h, 0), (h, 0), (0, -h)])

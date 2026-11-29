@@ -27,18 +27,16 @@ class StreamVideo:
         self.title = f"policy {policy} | environment {environment}"
         self.env_step = 0
         self._frames = []
-        self._shapes = {}  # per shape: the block's polygons in its body frame
         self._task = None
 
-    def set_task(self, index, n_tasks, state_g, shape):
-        """Draw this task's goal from the next frame on; state_g is the env state at the goal."""
-        if shape not in self._shapes:
-            self._shapes[shape] = block_polygons(shape)
+    def set_task(self, index, n_tasks, state_g, world):
+        """Draw this task's goal from the next frame on; state_g is the env state at the goal, in
+        the world (stage_world) of the task's stage."""
         c, s = np.cos(state_g[4]), np.sin(state_g[4])
         rot = np.array([[c, s], [-s, c]])  # row vectors: v @ rot = R(angle) v
         self._task = {
-            "label": f"task {index + 1}/{n_tasks}: {shape}",
-            "polygons": [p @ rot + state_g[2:4] for p in self._shapes[shape]],  # px at WINDOW
+            "label": f"task {index + 1}/{n_tasks}: {world['shape']}",
+            "polygons": [p @ rot + state_g[2:4] for p in block_polygons(world)],  # px at WINDOW
             "agent": np.asarray(state_g[:2]),
         }
 
@@ -67,13 +65,14 @@ class StreamVideo:
         return frames
 
 
-def block_polygons(shape):
-    """The block's polygons in its body frame, px, from the env's own builder on an empty space.
-    A state's block sits at position + R(angle) v, as pymunk's local_to_world maps it."""
+def block_polygons(world):
+    """The block's polygons in its body frame, px, in a world as update_env takes it: the env's
+    own builder's on an empty space, then the triangles grown onto it. A state's block sits at
+    position + R(angle) v, as pymunk's local_to_world maps it."""
     builder = object.__new__(PushTEnv)  # skip __init__: it draws a seed from the global RNG
     builder.space = pymunk.Space()
-    body = builder.add_shape(shape, (0, 0), 0, scale=40)  # as PushTEnv._setup builds it
-    return [np.array(s.get_vertices()) for s in body.shapes]
+    body = builder.add_shape(world["shape"], (0, 0), 0, scale=40)  # as PushTEnv._setup builds it
+    return [np.array(s.get_vertices()) for s in body.shapes] + [np.array(t) for t in world["grown"]]
 
 
 def _text(img, text, y):

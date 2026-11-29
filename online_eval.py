@@ -30,7 +30,7 @@ import wandb
 from omegaconf import OmegaConf
 
 from env.venv import SubprocVectorEnv
-from online.environment import load, stage, validate
+from online.environment import load, stage, stage_world, validate
 from online.success import compare_to_step0, make_workspace, read_successes, success_eval
 from plan import load_model, segments_dset
 
@@ -65,8 +65,8 @@ def _evaluate(cfg, run_dir, run_cfg, step):
         ]
     )
     try:
-        shape = env_cfg.setup.objects[0].shape
-        ws = make_workspace(plan_dict, wm, dset, envs, model_cfg, pairs, shape, cfg.seed)
+        world = stage_world(env_cfg, s)
+        ws = make_workspace(plan_dict, wm, dset, envs, model_cfg, pairs, world, cfg.seed)
         t0 = time.perf_counter()
         successes = success_eval(ws, cfg.seed)
         t_eval = time.perf_counter() - t0

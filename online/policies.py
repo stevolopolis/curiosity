@@ -247,9 +247,14 @@ def escape_shift(block):
     translation that puts every vertex back inside the inner faces; else None. A resting contact
     sits about 0.1 px inside a wall (pymunk's collision slop), and hard pushes go deeper and
     recover."""
-    verts = _block_vertices(block)
-    shift = np.maximum(WALLS[0] - verts.min(0), 0) + np.minimum(WALLS[1] - verts.max(0), 0)
+    shift = wall_shift(_block_vertices(block))
     return shift if np.abs(shift).max() > WALL_WIDTH else None
+
+
+def wall_shift(verts):
+    """The smallest translation that puts every vertex (n, 2) inside the walls' inner faces: zero
+    when they all are."""
+    return np.maximum(WALLS[0] - verts.min(0), 0) + np.minimum(WALLS[1] - verts.max(0), 0)
 
 
 def _approach(env, block, agent, start, speed):
