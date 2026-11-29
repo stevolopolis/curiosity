@@ -531,6 +531,7 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
             self.members = nn.ModuleList(_random_init(wm.predictor) for _ in range(n_members))
         self.members.to(self.device).requires_grad_(True).eval()
         self._optimizers = None  # one per member, built at the first update
+        self._dropout_rng = torch.Generator(self.device).manual_seed(seed).get_state()
         self._act_rng = torch.Generator().manual_seed(seed)  # random draws, as RandomPolicy's
         self._memo, self._hist, self._env_step, self._updates = None, None, 0, 0
 
@@ -584,21 +585,31 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
     def update(self, trainer, obs_seqs, act_seqs):
         """Train the members on the batch the world model's update just trained on: trainer.steps
         steps of each member's optimizer on trainer's prediction loss of the merged batch, its
-        latents encoded once, detached. Returns the members' mean loss at the last step."""
+        latents encoded once, detached. Their dropout draws from their own seeded stream, so the
+        world model's RNG is as if they did not train. Returns the members' mean loss at the last
+        step."""
         if self._optimizers is None:  # the class and lr the update gives the predictor
             self._optimizers = [trainer.predictor_optimizer(m.parameters()) for m in self.members]
         (obs,), (act,) = trainer._merge_segments(obs_seqs, act_seqs)
         with torch.no_grad():
             z = self.wm.encode(*trainer._prepare_segment(obs, act))
+        cuda = self.device.type == "cuda"
+        if cuda:  # the global generator dropout draws from on the members' device
+            rng = torch.cuda.default_generators[self.device.index or 0]
+        else:
+            rng = torch.default_generator
         self.members.train()  # dropout on, as the update trains the predictor
-        for _ in range(trainer.steps):
-            losses = []
-            for member, optimizer in zip(self.members, self._optimizers):
-                loss = trainer._prediction_loss(z, predictor=member)
-                optimizer.zero_grad()
-                loss.backward()
-                optimizer.step()
-                losses.append(loss.item())
+        with torch.random.fork_rng(devices=[self.device] if cuda else []):  # restored after
+            rng.set_state(self._dropout_rng)
+            for _ in range(trainer.steps):
+                losses = []
+                for member, optimizer in zip(self.members, self._optimizers):
+                    loss = trainer._prediction_loss(z, predictor=member)
+                    optimizer.zero_grad()
+                    loss.backward()
+                    optimizer.step()
+                    losses.append(loss.item())
+            self._dropout_rng = rng.get_state()
         self.members.eval()
         self._updates += 1
         return {"policy/member_loss": float(np.mean(losses))}
