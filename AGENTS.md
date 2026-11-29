@@ -81,10 +81,11 @@ and merged like any other change.
     test against step 0.
 - `analysis/`: scripts that read online runs' outputs (run dirs given as arguments):
   - `behaviour.py`: each run's behaviour from `stream.jsonl` (block motion, ‖a‖, wall pushes,
-    corner parking, contact steps per object and between objects, each object's arena
-    coverage) as a markdown table, the agent's contact steps per part of the objects and the
-    object-object contact steps per stage (`--parts`), and figures of sliding-window ‖a‖, block
-    motion, the one-step prediction error and the disagreement (`updates.jsonl`) over the stream;
+    corner parking, contact steps per object and between objects, kicks of contact onsets per
+    object, each object's arena coverage) as a markdown table, the agent's contact steps per part
+    of the objects and the object-object contact steps per stage (`--parts`), and figures of
+    sliding-window ‖a‖, block motion, the one-step prediction error and the disagreement
+    (`updates.jsonl`) over the stream;
   - `behaviour_gif.py`: an animated grid of the runs' streams from their video clips.
   - Both read runs still training: `STEPS=<k>` limits every run to its first k steps.
 - `planning/`:
@@ -179,6 +180,14 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
     triangle of its area (side 121.6 px) at 0.5.
 - At a change, the stream row's `change` records it: its type, object, what it made, the shift,
   the agent's move and the states before and after.
+- An object may carry a kick, `{p, distance}`, e.g. `square_circle_kick`'s circle,
+  `{shape: circle, kick: {p: 0.5, distance: 40}}`. At each contact onset, the agent's first
+  contact after an env step without one, the env draws from its own RNG: with probability p it
+  holds the object at distance px per env step in a uniformly random direction for one env step,
+  contacts resolved, and the env's damping (0: no momentum) stops it there. The RNG is seeded by
+  the env's seed and its start state, so a replay of a start state and actions repeats its
+  kicks; collect.py and the held-out replay prepare with `EPISODE_SEED`. The step's info and
+  `stream.jsonl` log each kick: env step, object, direction (rad) and speed (px/s).
 - A state is the agent's xy, then x, y and angle per object, then the agent's velocity: 7
   numbers for one object, 10 for two, as the env's state. A grown object's pose is its body
   frame's, the setup object's own. The success check (`eval_state`) asks every object within
@@ -189,7 +198,8 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
   goals. No episode gives pairs to both.
 - `heldout`: `{"stages": [{"segments": [...]}]}`, each segment `{"start": <state>, "actions":
   [[x, y], ...]}` in env units; the held-out losses replay them.
-- Per stage, `validate` asks for:
+- `validate` asks each object for known fields (`shape`, `kick`) and a kick for p in (0, 1]
+  and distance > 0. Per stage, it asks for:
   - train pairs >= the stage's targets (one every `chunks_per_target` steps and at its
     change), so a run never repeats a target;
   - eval pairs >= 150, the n that separated arms in the October noise study;

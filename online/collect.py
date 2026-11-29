@@ -25,7 +25,7 @@ from shapely.ops import unary_union
 
 from env.pusht.pusht_wrapper import PushTWrapper
 from online.environment import (
-    AGENT_RADIUS, ENV_DIR, MIN_EVAL, MIN_HELDOUT, check_state, stage_world, write,
+    AGENT_RADIUS, ENV_DIR, EPISODE_SEED, MIN_EVAL, MIN_HELDOUT, check_state, stage_world, write,
 )
 from online.policies import ARENA, WALLS
 from online.video import block_polygons
@@ -70,12 +70,12 @@ def _episodes(world, bodies, env_cfg, where, n, steps, seed):
     )
     episodes = []
     while len(episodes) < n:
-        obs, _ = world.prepare(0, _rest(bodies, rng))
+        obs, _ = world.prepare(EPISODE_SEED, _rest(bodies, rng))
         policy.set_task({})
         for _ in range(env_cfg.recipe.warmup):  # play into the episode
             obs, _, _, _ = world.step(policy.act(world, obs))
         start = world._get_obs()
-        obs, _ = world.prepare(0, start)  # load it, as a run and the held-out replay do
+        obs, _ = world.prepare(EPISODE_SEED, start)  # load it, as the held-out replay does
         actions = []
         for _ in range(steps):
             actions.append(policy.act(world, obs))
