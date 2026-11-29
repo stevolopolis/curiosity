@@ -46,7 +46,7 @@ class PushTWrapper(PushTEnv):
     def update_env(self, env_info):
         if 'shape' in env_info:
             self.objects = [{"shape": env_info['shape']}]
-        if 'objects' in env_info:  # one {shape} per block
+        if 'objects' in env_info:  # one {shape[, kick]} per block
             self.objects = [dict(o) for o in env_info['objects']]
         if 'color' in env_info:
             self.color = env_info['color']
