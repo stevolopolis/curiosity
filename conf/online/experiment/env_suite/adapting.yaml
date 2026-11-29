@@ -1,0 +1,25 @@
+# @package _global_
+# The environment-suite sweep's adaptor: updater=full with every lr x 0.1 on the recent66 buffer,
+# 64 four-frame windows per update (#25's lr_tenth_recent66, the provisional pick).
+# exploration/adapting's settings, from the config it extends: a default of exploration/adapting
+# here would resolve its own default under experiment/exploration/exploration/. 2000 steps, a
+# checkpoint and the held-out losses every 200 steps, each checkpoint scored by online_eval.py.
+# The policy and environment come from the command line: policy=<name> environment=<name>.
+defaults:
+  - exploration/frozen
+  - override /updater: full
+  - _self_
+
+updater:
+  steps: 1
+  predictor_lr: 5e-5
+  encoder_lr: 1e-6
+  action_encoder_lr: 5e-5
+buffer:
+  replay_buffer: recent66
+steps: 2000
+eval:
+  every: 200
+wandb:
+  project: curiosity
+  group: online-explorers-env-suite
