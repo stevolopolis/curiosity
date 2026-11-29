@@ -192,12 +192,12 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
   - no pair whose start already meets its goal by the env's success check (`eval_state`): such
     a goal is trivial and inflates success.
 - Collect the goal pairs and held-out segments with the collector, then name the files under
-  `goals` and `heldout`. Each episode starts at rest, every object at a random pose clear of
-  the others and the agent at a random spot clear of them all. The collector plays 50 env steps
-  (`WARMUP_STEPS`), whose end is the start, then 50 more for a train or eval pair (start, end)
-  or 25 for a held-out segment (start, env actions). An episode is drawn again when
-  `validate`'s state check or its trivial-goal check rejects it. Each split draws from its own
-  seed:
+  `goals` and `heldout`. The yaml's `recipe` sets the play, e.g. `{warmup: 50, pair_steps: 50}`.
+  Per stage, from seeded random rests (every object at a random pose 20 px inside the walls,
+  clear of the others, the agent at rest at a random spot clear of them all), the collector
+  plays `warmup` env steps to the start, then `pair_steps` to a pair's goal, or 25 (the
+  release's) for a held-out segment's actions. An episode is drawn again when its start or end
+  fails the state check or its start already meets its end; each split draws from its own seed:
 
   ```bash
   python -m online.collect <name> conf/online/environment/<name> \
