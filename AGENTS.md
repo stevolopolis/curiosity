@@ -224,10 +224,29 @@ and merged like any other change.
 - Once an experiment PR merges, its body keeps `## What` and `## Results`; GitHub's edit
   history keeps the rest.
 
+### The results log
+
+Issue #12 is the program's results log. Its body keeps `## Goal` and `## Recipe`, then:
+
+- `### Environments`: an entry per environment, a GIF of contact play in it, then two
+  sentences: how the environment works, and what an optimal explorer would do there.
+- `### Policies`: an entry per policy, pseudo code a reader can map line by line onto the code
+  (its names, the per-chunk and per-update steps, the warm-up, the model call the signal comes
+  from, the CEM objective, the hyper-parameters with their config values), then one sentence.
+- `### Results`: the MPC success figure (a panel per environment, a curve per policy), the
+  held-out prediction-error figure in the same layout, and one GIF per policy, a tile per
+  environment.
+- A new environment adds its entry, its panel in both figures and its tile in every policy's
+  GIF, run on every shortlisted policy.
+- A new policy adds its entry, its curve in every panel and its own GIF.
+- Every policy run on the suite joins the shortlist, `### Policies`; only the issue's owner
+  prunes it.
+
 ### Tags
 
 - `sweep/<date>-<name>`: the commit a sweep launched from.
 - `fig/pr<N>-<slug>`: a commit with no parent holding the figures a PR body shows.
+- `fig/issue12-<slug>`: likewise, for the figures and GIFs the results log (#12) shows.
 - `archive/<type>-<slug>`: an unmerged branch's tip, tagged before the branch is deleted.
 
 ### Agents
