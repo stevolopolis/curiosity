@@ -11,13 +11,18 @@ summed over each imagined rollout from the current frame:
   real window of up to num_hist frames, and regress the encoded z_{t+1}, both a token's visual and
   proprio parts. Its transitions come from the loop's buffer (observe), and its rollouts start
   from the last num_hist real frames.
+- disagree_ensemble: Plan2Explore with full predictors. Members of the world model's predictor's
+  architecture, each randomly initialized, predict the next token from a window of tokens; they
+  train in the stream's update, after the world model, on its batch (update). CEM rolls out with
+  the world model from the last num_hist real frames and maximizes the members' variance at each
+  imagined token.
 - progress: gamma-Progress (Kim et al., ICML 2020). As disagree_pred, but one head on z_hat_{t+1}
   regresses the transition's learning progress p = log L(theta_old) - log L(theta): L is the
   one-step prediction error on its window, theta the predictor as the stream update leaves it,
   and theta_old an EMA of theta, stepped after every update. p is scored once the update has
   trained on the transition. It is high where the error is falling, and ~0 where nothing is
   being learned (learned already, or noise). A frozen model has theta_old = theta, so p = 0.
-Both disagree policies' observe returns the ensemble's variance at the newest real transition,
+The disagree policies' observe returns the ensemble's variance at the newest real transition,
 before the heads train on it; online_train.py logs it as policy/disagreement. Likewise
 progress's observe returns p of the transition scored at the chunk's start, as policy/progress.
 For the first `warmup` steps (none by default) the policy plays contact (contact.yaml's
@@ -31,6 +36,7 @@ The heads take nothing from the world model's gradients or RNG: they init and sa
 own seeded RNG.
 """
 
+import copy
 from pathlib import Path
 
 import hydra
@@ -103,6 +109,16 @@ class _PredictionScoreCEM(_ScoreCEM):
         return self.score_fn(self.wm.visual_prop(z[:, -self.horizon :]).flatten(2))
 
 
+class _WindowScoreCEM(_PredictionScoreCEM):
+    """_PredictionScoreCEM whose score_fn(z, horizon) reads the whole rollout z, the real frames'
+    tokens then the predicted ones, each with its action, and scores its last horizon tokens."""
+
+    def _rollout_score(self, z_0, act):
+        """score_fn of each predicted token: (samples, horizon)."""
+        _, z = self.wm.rollout(obs_0=None, act=act, z_obs_0=z_0)
+        return self.score_fn(z, self.horizon)
+
+
 class _CuriosityPolicy(_ChunkPolicy):
     """Records transitions, trains the heads after each chunk and plans with CEM on their
     score. Subclasses implement _target(z) (the head's target from the encoded window, whose
@@ -134,22 +150,9 @@ class _CuriosityPolicy(_ChunkPolicy):
         **kwargs,
     ):
         super().__init__(preprocessor, frameskip, arena_clip)
-        path = Path(__file__).resolve().parents[1] / "conf" / plan_cfg
-        plan = OmegaConf.load(path).planner
-        sub = OmegaConf.to_container(plan.sub_planner)
-        del sub["target"]
-        sub["horizon"] //= frameskip  # env steps -> model steps, as GoalPolicy gets it
-        self.cem = self._cem_class(
-            self._score,
-            wm=wm,
-            action_dim=action_dim,
-            preprocessor=preprocessor,
-            evaluator=None,
-            wandb_run=DummyWandbRun(),
-            log_filename=None,
-            **sub,
+        self.cem, self.reuse_actions = _score_cem(
+            self._cem_class, self._score, wm, preprocessor, frameskip, action_dim, plan_cfg
         )
-        self.reuse_actions = plan.reuse_actions
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
         self.warmup = warmup
         self.wm = wm
@@ -478,6 +481,172 @@ class ProgressPolicy(_PredictionPolicy):
 
     def _score(self, z_hat):
         return self.heads[0](z_hat)[..., 0]
+
+
+class EnsembleDisagreePolicy(_ChunkPolicy):
+    """Plan2Explore with full predictors. n_members predictors of the world model's predictor's
+    architecture, each randomly initialized (_random_init) from the policy's seeded RNG, predict
+    the next token's visual and proprio parts from a window of up to num_hist tokens.
+    - Training (update): after each stream update that trains the world model, on its batch: as
+      many steps (trainer.steps) of its prediction loss (AdaJEPA's sliding window, which under
+      updater=full is z_loss on the same windows), on the latents of the world model's current
+      encoder, detached. Each member has its own optimizer, of the class and lr the update gives
+      the predictor, kept for the run. A frozen model (updater.steps=0) trains no member.
+    - Score: CEM rolls out with the world model's predictor from the last num_hist real frames;
+      at each imagined token, the members' variance (mean over dims) of their predictions of it
+      from the window before it, summed over the rollout.
+    observe returns the score of the newest real transition, before the members train on it, as
+    policy/disagreement. For the first `warmup` steps the policy plays contact (contact.yaml's
+    ContactPolicy, the same seed); then the random policy's actions until the members have
+    trained min_updates times. In a never-reset world (arena_clip) plans and draws alike are
+    projected to the actions the env executes (arena_projection)."""
+
+    def __init__(
+        self,
+        wm,
+        preprocessor,
+        frameskip,
+        action_dim,
+        seed,
+        plan_cfg,
+        n_members,
+        min_updates,
+        warmup,
+        contact,
+        arena_clip=False,
+        **kwargs,
+    ):
+        super().__init__(preprocessor, frameskip, arena_clip)
+        self.cem, self.reuse_actions = _score_cem(
+            _WindowScoreCEM, self._score, wm, preprocessor, frameskip, action_dim, plan_cfg
+        )
+        self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
+        self.warmup = warmup
+        self.min_updates = min_updates
+        self.wm = wm
+        self.action_dim = action_dim
+        self.device = next(wm.parameters()).device
+        with torch.random.fork_rng(devices=[]):  # the members' init; the global RNG resumes after
+            torch.default_generator.manual_seed(seed)
+            self.members = nn.ModuleList(_random_init(wm.predictor) for _ in range(n_members))
+        self.members.to(self.device).requires_grad_(True).eval()
+        self._optimizers = None  # one per member, built at the first update
+        self._act_rng = torch.Generator().manual_seed(seed)  # random draws, as RandomPolicy's
+        self._memo, self._hist, self._env_step, self._updates = None, None, 0, 0
+
+    def set_task(self, task):
+        super().set_task(task)
+        self.contact.set_task(task)
+        self._memo = None
+        if not self.arena_clip:  # the env restarts and the loop empties its buffer
+            self._hist = None
+
+    def act(self, env, obs):
+        """Contact play for the first warmup steps, then _ChunkPolicy's."""
+        if self._env_step >= self.warmup * self.frameskip:
+            return super().act(env, obs)
+        self._env_step += 1
+        return self.contact.act(env, obs)
+
+    def _plan(self, obs):
+        """The random policy's draw until the members have trained min_updates times, then CEM's,
+        rolled out from the last num_hist real frames."""
+        if self._updates < self.min_updates:
+            action = torch.randn(1, 1, self.action_dim, generator=self._act_rng)
+            return action if self._project is None else self._project(action)
+        self.cem.hist = None
+        if self._hist is not None:
+            obs_h, act_h = self._hist
+            with torch.no_grad():
+                self.cem.hist = (self.wm.encode_obs(obs_h), act_h)  # under the current encoder
+        obs_0 = {k: v[None, None] for k, v in obs.items()}
+        actions, _ = self.cem.plan(
+            obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project
+        )
+        self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
+        return actions.detach()[:, :1].cpu()
+
+    @torch.no_grad()
+    def observe(self, obs_buffer, act_buffer):
+        """The members' disagreement at the newest real transition, before they train on it: at
+        its window, the buffer's last min(num_hist, len) chunk starts with their actions (the
+        newest is the chunk just executed), encoded as finetune does. The window's newest
+        min(num_hist - 1, len) frames start the next plan's rollout. Nothing with an empty
+        buffer."""
+        if not obs_buffer:
+            self._hist = None
+            return {}
+        n = self.wm.num_hist
+        obs, act, self._hist = _newest_window(obs_buffer, act_buffer, n, self.device)
+        z = self.wm.encode(obs, torch.cat([act, torch.zeros_like(act[:, :1])], dim=1))
+        return {"policy/disagreement": float(self._disagreement(z[:, :-1]))}
+
+    def update(self, trainer, obs_seqs, act_seqs):
+        """Train the members on the batch the world model's update just trained on: trainer.steps
+        steps of each member's optimizer on trainer's prediction loss of the merged batch, its
+        latents encoded once, detached. Returns the members' mean loss at the last step."""
+        if self._optimizers is None:  # the class and lr the update gives the predictor
+            self._optimizers = [trainer.predictor_optimizer(m.parameters()) for m in self.members]
+        (obs,), (act,) = trainer._merge_segments(obs_seqs, act_seqs)
+        with torch.no_grad():
+            z = self.wm.encode(*trainer._prepare_segment(obs, act))
+        self.members.train()  # dropout on, as the update trains the predictor
+        for _ in range(trainer.steps):
+            losses = []
+            for member, optimizer in zip(self.members, self._optimizers):
+                loss = trainer._prediction_loss(z, predictor=member)
+                optimizer.zero_grad()
+                loss.backward()
+                optimizer.step()
+                losses.append(loss.item())
+        self.members.eval()
+        self._updates += 1
+        return {"policy/member_loss": float(np.mean(losses))}
+
+    def _score(self, z, horizon):
+        """_disagreement at each of the rollout's last horizon tokens, from the up to num_hist
+        tokens before it, as wm.rollout predicts it: (samples, horizon)."""
+        n, end = self.wm.num_hist, z.shape[1]
+        windows = [z[:, max(t - n, 0) : t] for t in range(end - horizon, end)]
+        return torch.stack([self._disagreement(w) for w in windows], dim=1)
+
+    def _disagreement(self, window):
+        """The members' variance (mean over dims) of their predictions of the token after window,
+        (b, c, p, d), its visual and proprio parts: (b,)."""
+        preds = [self.wm.predict(window, m)[:, -1:] for m in self.members]
+        return torch.stack([self.wm.visual_prop(p).flatten(1) for p in preds]).var(dim=0).mean(-1)
+
+
+def _score_cem(cem_class, score_fn, wm, preprocessor, frameskip, action_dim, plan_cfg):
+    """The plan config's sub_planner as a cem_class on score_fn, with its horizon in model steps,
+    and the config's reuse_actions."""
+    path = Path(__file__).resolve().parents[1] / "conf" / plan_cfg
+    plan = OmegaConf.load(path).planner
+    sub = OmegaConf.to_container(plan.sub_planner)
+    del sub["target"]
+    sub["horizon"] //= frameskip  # env steps -> model steps, as GoalPolicy gets it
+    cem = cem_class(
+        score_fn,
+        wm=wm,
+        action_dim=action_dim,
+        preprocessor=preprocessor,
+        evaluator=None,
+        wandb_run=DummyWandbRun(),
+        log_filename=None,
+        **sub,
+    )
+    return cem, plan.reuse_actions
+
+
+def _random_init(predictor):
+    """A copy of predictor on the CPU with every weight drawn anew, as ViTPredictor's constructor
+    draws it: pos_embedding ~ N(0, 1), each layer by its reset_parameters."""
+    member = copy.deepcopy(predictor).cpu()
+    for module in member.modules():
+        if hasattr(module, "reset_parameters"):
+            module.reset_parameters()
+    nn.init.normal_(member.pos_embedding)
+    return member
 
 
 def _newest_window(obs_buffer, act_buffer, n, device):
