@@ -60,6 +60,15 @@ def _float32(x):
     return float(str(np.float32(x)))
 
 
+def to_prepare(states, sim_hz):
+    """The states to env.prepare for a frame that shows `states` themselves, as the frame of a
+    rollout that reaches them does: prepare steps physics once (1 / sim_hz s), which moves the
+    kinematic agent by its velocity (the layout's last two numbers), so it starts that far back."""
+    states = np.array(states, dtype=np.float32)
+    states[..., :2] -= states[..., -2:] / sim_hz
+    return states
+
+
 def stage(curriculum, step, steps):
     """The stage a loop step falls in: the number of curriculum changes at or before it."""
     return sum(change.at * steps <= step for change in curriculum)

@@ -11,12 +11,13 @@ import numpy as np
 import torch
 from scipy.stats import binomtest
 
+from online.environment import to_prepare
 from plan import PlanWorkspace
 
 
 class _PairWorkspace(PlanWorkspace):
     """PlanWorkspace on (start, goal) state pairs in a world of one shape: each pair's start and
-    goal frames are its states' renders."""
+    goal frames show its states (to_prepare)."""
 
     def __init__(self, pairs, shape, **kwargs):
         self._pairs, self._shape = pairs, shape
@@ -27,7 +28,8 @@ class _PairWorkspace(PlanWorkspace):
         self.state_g = np.asarray([p["goal"] for p in self._pairs], dtype=np.float32)
         self.env.update_env([{"shape": self._shape}] * len(self._pairs))
         obs_0, _ = self.env.prepare(self.eval_seed, self.state_0)
-        obs_g, _ = self.env.prepare(self.eval_seed, self.state_g)
+        sim_hz = self.env.get_env_attr("sim_hz")[0]
+        obs_g, _ = self.env.prepare(self.eval_seed, to_prepare(self.state_g, sim_hz))
         self.obs_0 = {k: v[:, None] for k, v in obs_0.items()}
         self.obs_g = {k: v[:, None] for k, v in obs_g.items()}
         self.gt_actions = None

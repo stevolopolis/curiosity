@@ -42,7 +42,7 @@ import torch
 import wandb
 from omegaconf import OmegaConf
 
-from online.environment import load, validate
+from online.environment import load, to_prepare, validate
 from online.evals import buffer_losses, heldout_losses
 from online.policies import clip_to_arena, escape_shift
 from online.stream import model_segment, probe_segments, stream_targets
@@ -241,7 +241,7 @@ def main(cfg: OmegaConf):
     for target_idx, (stage, pair_idx, pair) in enumerate(targets):
         t_target, first_step = time.perf_counter(), step + 1
         goal = np.asarray(pair["goal"], dtype=np.float32)
-        obs_g, _ = goal_env.prepare(cfg.seed, goal)  # the goal state's frame
+        obs_g, _ = goal_env.prepare(cfg.seed, to_prepare(goal, goal_env.sim_hz))  # its frame
         obs_g = {k: v[None, None] for k, v in obs_g.items()}
         if per_task or target_idx == 0:  # a never-reset world starts once, at the first target
             start = np.asarray(pair["start"], dtype=np.float32)
