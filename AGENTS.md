@@ -236,6 +236,9 @@ Issue #12 is the program's results log. Its body keeps `## Goal` and `## Recipe`
 - `### Results`: the MPC success figure (a panel per environment, a curve per policy), the
   held-out prediction-error figure in the same layout, and one GIF per policy, a tile per
   environment.
+- As soon as an environment's goal and held-out files are final, `### Results` shows the
+  released model's point per stage in both figures (step 0: MPC success and held-out visual
+  prediction error), before any policy runs. Every policy's curves start from it.
 - A new environment adds its entry, its panel in both figures and its tile in every policy's
   GIF, run on every shortlisted policy.
 - A new policy adds its entry, its curve in every panel and its own GIF.
