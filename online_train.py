@@ -3,8 +3,9 @@
 The environment (conf/online/environment/; online/environment.py, which checks it first) is the
 world, its goals and its held-out segments. Each target is a task, a train pair of the stage
 current at its start: reach the pair's goal state from its start state, the goal frame rendered
-from the goal state. A run takes the stage's pairs in an order drawn from `seed`. The stream runs
-`steps` loop steps, a chunk of one model step each, a target every chunks_per_target. The policy
+from the goal state in the stage's world. A run takes the stage's pairs in an order drawn from
+`seed`. The stream runs `steps` loop steps, a chunk of one model step each, a target every
+chunks_per_target and at each curriculum change, which lands at its target's start. The policy
 (conf/online/policy/) picks each env step's action. Each chunk goes to the buffer
 (conf/online/buffer/; online/buffer.py: the merged recent-N buffer, as AdaJEPAMPCPlanner keeps
 it), and every update_every chunks the updater (conf/online/updater/; online/updaters.py) runs
@@ -20,11 +21,15 @@ success into it while it trains; WANDB_MODE=disabled or offline keeps that mode 
 <run_dir>/done marks the end, just before the wandb run finishes.
 
 `reset` picks how the world runs:
-- per_task: each target restarts the env at its start state; the buffer empties.
+- per_task: each target restarts the env at its start state, in its stage's world; the buffer
+  empties.
 - never: the env starts once, at the first target's start state, and each target starts where
   the last ended. The buffer slides across targets. The agent's PD
   target is clipped into the arena, and each object pushed out through a wall is put back (an
-  intervention: the chunk it falls in and the buffer are dropped).
+  intervention: the chunk it falls in and the buffer are dropped). A curriculum change applies
+  in place: grow attaches its triangle to its object, which is shifted back inside the walls if
+  the triangle crosses one, and moves the agent out if it sinks in (an intervention); the buffer
+  is dropped, as the frames jump.
 """
 
 import json
@@ -42,7 +47,7 @@ import torch
 import wandb
 from omegaconf import OmegaConf
 
-from online.environment import load, to_prepare, validate
+from online.environment import clear_growth, load, stage_world, to_prepare, validate
 from online.evals import buffer_losses, heldout_losses
 from online.policies import clip_to_arena, put_back
 from online.stream import model_segment, probe_segments, stream_targets
@@ -76,6 +81,29 @@ def _observe(env):
     return {"visual": env._render_frame("rgb_array"), "proprio": proprio}, state
 
 
+def _grow(env, i, triangle, env_step):
+    """Grow object i in place by the triangle (PushTEnv.grow), then make clear_growth's moves:
+    the growth's stream record."""
+    before = env._get_obs()
+    env.grow(i, triangle)
+    shift, agent = clear_growth(env, i, triangle)
+    if shift is not None:
+        env.blocks[i].position += tuple(shift)  # the triangle back inside the walls
+        env.space.reindex_shapes_for_body(env.blocks[i])
+    if agent is not None:
+        env.agent.position = tuple(agent)  # the agent out of the object
+        env.space.reindex_shapes_for_body(env.agent)
+    return {
+        "env_step": env_step,
+        "object": i,
+        "triangle": triangle,
+        "shift": None if shift is None else shift.tolist(),
+        "agent": None if agent is None else agent.tolist(),
+        "before": before.tolist(),
+        "after": env._get_obs().tolist(),
+    }
+
+
 def _write(f, row):
     f.write(json.dumps(row) + "\n")
     f.flush()
@@ -92,8 +120,8 @@ def main(cfg: OmegaConf):
         raise ValueError(f"reset is per_task or never; got {cfg.reset!r}")
     per_task = cfg.reset == "per_task"
     validate(cfg.environment, cfg.steps, cfg.chunks_per_target)
-    objects = cfg.environment.setup.objects
-    shape = ", ".join(o.shape for o in objects)  # the stream's label of the world's objects
+    shape = ", ".join(o.shape for o in cfg.environment.setup.objects)  # the stream's label
+    worlds = [stage_world(cfg.environment, s) for s in range(len(cfg.environment.curriculum) + 1)]
     seed(cfg.seed)
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 
@@ -123,8 +151,6 @@ def main(cfg: OmegaConf):
     goal_env = gym.make(  # renders the targets' goal states off the stream env
         model_cfg.env.name, *model_cfg.env.args, **model_cfg.env.kwargs
     ).unwrapped
-    for e in (env, goal_env):
-        e.update_env({"objects": objects})
 
     buffer = hydra.utils.instantiate(cfg.buffer)
     trainer = hydra.utils.instantiate(cfg.updater, wm=wm)
@@ -137,7 +163,7 @@ def main(cfg: OmegaConf):
              f"{[len(s['train']) for s in goals['stages']]}")
     t0 = time.perf_counter()
     probes = probe_segments(
-        env, preprocessor, frameskip, load(cfg.environment, "heldout"), cfg.seed
+        env, preprocessor, frameskip, load(cfg.environment, "heldout"), worlds, cfg.seed
     )
     log.info(f"Replayed held-out segments in {time.perf_counter() - t0:.1f}s")
     policy = hydra.utils.instantiate(
@@ -239,22 +265,35 @@ def main(cfg: OmegaConf):
 
     step, updates, env_step, n_interventions, n_contact_steps, loss = 0, 0, 0, 0, 0, None
     evaluate(step, 0)
-    for target_idx, (stage, pair_idx, pair) in enumerate(targets):
+    for target_idx, (stage, pair_idx, pair, n_chunks) in enumerate(targets):
         t_target, first_step = time.perf_counter(), step + 1
         goal = np.asarray(pair["goal"], dtype=np.float32)
+        goal_env.update_env(worlds[stage])
         obs_g, _ = goal_env.prepare(cfg.seed, to_prepare(goal, goal_env.sim_hz))  # its frame
         obs_g = {k: v[None, None] for k, v in obs_g.items()}
+        changed, growth = target_idx > 0 and stage != targets[target_idx - 1][0], None
+        if changed:  # a curriculum change lands at this target's start
+            log.info(f"stage {stage} from step {step + 1}: {cfg.environment.curriculum[stage - 1]}")
         if per_task or target_idx == 0:  # a never-reset world starts once, at the first target
+            env.update_env(worlds[stage])  # built at prepare
             start = np.asarray(pair["start"], dtype=np.float32)
             obs, state = env.prepare(cfg.seed, start)
             buffer.clear()  # emptied per target, as per sample in AdaJEPA
         else:
+            if changed:  # the object grows in place
+                i = cfg.environment.curriculum[stage - 1].object
+                growth = _grow(env, i, worlds[stage]["objects"][i]["grown"][-1], env_step)
+                n_interventions += growth["shift"] is not None or growth["agent"] is not None
+                obs, state = _observe(env)
+                buffer.clear()  # the frames jump: contiguity breaks
+                log.info(f"object {i} grew at env step {env_step}: shift {growth['shift']}, "
+                         f"agent moved to {growth['agent']}")
             start = state  # the last target's end
         policy.set_task({"obs_g": obs_g})
-        video.set_task(target_idx, len(targets), goal, [o.shape for o in objects])
+        video.set_task(target_idx, len(targets), goal, worlds[stage])
         states, executed, chunk_losses, interventions = [state], [], [], []  # the stream record
-        contacts, agent_contacts, block_contacts = [], [], []
-        for chunk in range(min(cfg.chunks_per_target, cfg.steps - step)):
+        contacts, agent_contacts, block_contacts, touched = [], [], [], []
+        for chunk in range(n_chunks):
             frames, env_actions, jumped = [obs], [], False
             for _ in range(frameskip):
                 env_action = policy.act(env, obs)
@@ -265,6 +304,8 @@ def main(cfg: OmegaConf):
                 contacts.append(info.get("n_contacts"))  # PushTEnv's; other envs lack it
                 agent_contacts.append(info.get("agent_contacts"))
                 block_contacts.append(info.get("block_contacts"))
+                parts = info.get("touched")  # PushTEnv's: per block part, touched this step
+                touched.append(None if parts is None else np.flatnonzero(parts).tolist())
                 env_step += 1
                 shifts = [] if per_task else put_back(env)
                 if shifts:
@@ -303,7 +344,7 @@ def main(cfg: OmegaConf):
             step += 1
             chunk_contacts = sum((n or 0) > 0 for n in contacts[-frameskip:])
             n_contact_steps += chunk_contacts
-            row = {"step": step, "target": target_idx, "chunk": chunk, **stats}
+            row = {"step": step, "stage": stage, "target": target_idx, "chunk": chunk, **stats}
             if step % cfg.update_every == 0:
                 row.update(adapt_once())
                 updates += trainer.steps > 0 and "train/adajepa_loss" in row  # none if frozen
@@ -333,10 +374,13 @@ def main(cfg: OmegaConf):
             "n_contacts": contacts,  # per env step; None in an env without the count
             "agent_contacts": agent_contacts,  # per env step, the agent's with each object
             "block_contacts": block_contacts,  # per env step, between objects
+            "touched": touched,  # per env step, the parts touched, numbered over the objects
             "steps": [first_step, step],
         }
         if not per_task:  # the run replays from the first start_state, each shift re-applied to
             stream_row["interventions"] = interventions  # its object (reindexed) after its env_step
+        if growth is not None:  # replayed after its env_step: grow, then its shift and agent
+            stream_row["growth"] = growth
         _write(files["stream"], stream_row)
         log.info(
             f"target {target_idx + 1}/{len(targets)} {shape} step={step} "

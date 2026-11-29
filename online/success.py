@@ -16,18 +16,17 @@ from plan import PlanWorkspace
 
 
 class _PairWorkspace(PlanWorkspace):
-    """PlanWorkspace on (start, goal) state pairs in a world of the given objects (an
-    environment's setup.objects): each pair's start and goal frames show its states
-    (to_prepare)."""
+    """PlanWorkspace on (start, goal) state pairs in one world (stage_world's: its objects):
+    each pair's start and goal frames show its states (to_prepare)."""
 
-    def __init__(self, pairs, objects, **kwargs):
-        self._pairs, self._objects = pairs, objects
+    def __init__(self, pairs, world, **kwargs):
+        self._pairs, self._world = pairs, world
         super().__init__(**kwargs)
 
     def prepare_targets(self):
         self.state_0 = np.asarray([p["start"] for p in self._pairs], dtype=np.float32)
         self.state_g = np.asarray([p["goal"] for p in self._pairs], dtype=np.float32)
-        self.env.update_env([{"objects": self._objects}] * len(self._pairs))
+        self.env.update_env([self._world] * len(self._pairs))
         obs_0, _ = self.env.prepare(self.eval_seed, self.state_0)
         sim_hz = self.env.get_env_attr("sim_hz")[0]
         obs_g, _ = self.env.prepare(self.eval_seed, to_prepare(self.state_g, sim_hz))
@@ -36,9 +35,9 @@ class _PairWorkspace(PlanWorkspace):
         self.gt_actions = None
 
 
-def make_workspace(plan_dict, wm, dset, env, model_cfg, pairs, objects, seed):
-    """plan.py's MPC workspace on the (start, goal) state pairs of a world of the given objects
-    (plain dicts, {shape}), sharing the live wm; env holds one env per pair."""
+def make_workspace(plan_dict, wm, dset, env, model_cfg, pairs, world, seed):
+    """plan.py's MPC workspace on the (start, goal) state pairs of one world (stage_world's, plain
+    dicts: sent to the workers), sharing the live wm; env holds one env per pair."""
     cfg_dict = copy.deepcopy(plan_dict)  # PlanWorkspace rescales the planner config in place
     cfg_dict.update(seed=seed, n_evals=len(pairs), goal_source="pairs")
     cwd = os.getcwd()
@@ -47,7 +46,7 @@ def make_workspace(plan_dict, wm, dset, env, model_cfg, pairs, objects, seed):
         try:
             ws = _PairWorkspace(
                 pairs,
-                objects,
+                world,
                 cfg_dict=cfg_dict,
                 wm=wm,
                 dset=dset,
