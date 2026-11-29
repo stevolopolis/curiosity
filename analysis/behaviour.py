@@ -88,7 +88,9 @@ def _contacts(tasks):
 
 def _onsets(agent):
     """Per block, the contact onsets of agent (n, k): the steps it touches after one it does
-    not; the stream's first step counts one if it touches."""
+    not, over the stream as one world (reset: never). The env counts the start's contact as the
+    step before the first, so the two can differ at the stream's first step, and in a per_task
+    run at each target's first."""
     return (agent & ~np.vstack([np.zeros_like(agent[:1]), agent[:-1]])).sum(0)
 
 
