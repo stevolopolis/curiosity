@@ -8,10 +8,12 @@ by the change of the prediction itself,
 - f: the predictor's next token from the window w of up to num_hist tokens, each frame's action
   in a embedded by the action encoder and set into its token, as wm.rollout sets it.
 - theta: the world model as the stream update leaves it. theta_old: progress's EMA of it (_ema,
-  the same gamma), stepped once after every update, as progress steps it: theta_old <- gamma
-  theta_old + (1 - gamma) theta. It covers the modules the step reads besides the encoder: the
-  predictor and the action encoder. The encoder (visual and proprio, encode_obs) makes the
-  window's real tokens; the imagined ones are theta's predictions; both nets read those tokens.
+  the same gamma), stepped as progress steps it, theta_old <- gamma theta_old + (1 - gamma)
+  theta, at each chunk start after observe took a transition: after that chunk's update under
+  update_every 1 (a step whether or not the update trained). It covers the modules the step
+  reads besides the encoder: the predictor and the action encoder. The encoder (visual and
+  proprio, encode_obs) makes the window's real tokens; the imagined ones are theta's
+  predictions; both nets read those tokens.
 - The rollout is theta's, from the last num_hist real frames with their executed actions
   (_PredictionScoreCEM). At each imagined step both nets predict the next token from the same
   window and actions; CEM maximizes the sum over the horizon.
@@ -139,7 +141,7 @@ class ChangePolicy(_ChunkPolicy):
         return self.contact.act(env, obs)
 
     def _step_old(self):
-        """Step theta_old toward theta if observe took a transition: the update has run since."""
+        """Step theta_old toward theta if observe took a transition since the last step."""
         if self._observed:
             self.cem.old.update_parameters(self._theta)
             self._observed, self._updates = False, self._updates + 1

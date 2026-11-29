@@ -12,5 +12,5 @@ name: change
 plan_cfg: adajepa_plan_cem_pushobj.yaml  # under conf/: its planner.sub_planner is the CEM
 min_updates: 32               # until theta_old has stepped this often, the random policy's actions
 warmup: 0                     # steps of contact play first (0: the random start alone)
-# theta_old <- gamma theta_old + (1 - gamma) theta, once per stream update (one per chunk):
+# theta_old <- gamma theta_old + (1 - gamma) theta, at each chunk start after a transition:
 gamma: 0.999375               # progress.yaml's: a horizon of 8000 env steps, 1 - 5 / 8000
