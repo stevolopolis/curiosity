@@ -1,7 +1,7 @@
-# the trained square (side 80 px) grows an equilateral triangle on a boundary edge at 25%, 50%
-# and 75% of the steps: 4 stages. Each growth's edge is drawn by its seed, so every run and the
-# goal files see the same shapes. The goals and held-out segments are the collector's play from
-# seeded random rests, per stage, by the recipe (python -m online.collect square_growing
+# the square (side 80 px, a new shape) grows an equilateral triangle on a boundary edge at 25%,
+# 50% and 75% of the steps: 4 stages. Each growth's edge is drawn by its seed, so every run and
+# the goal files see the same shapes. The goals and held-out segments are the collector's play
+# from seeded random rests, per stage, by the recipe (python -m online.collect square_growing
 # conf/online/environment/square_growing --seed 0): 100 train and 150 eval pairs, 100 segments.
 name: square_growing
 setup:                        # the world at step 0
