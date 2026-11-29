@@ -149,7 +149,7 @@ class EmpowermentPolicy(_ChunkPolicy):
     def set_task(self, task):
         super().set_task(task)
         self.contact.set_task(task)  # the memo stays: the target is irrelevant to this policy
-        if not self.arena_clip:  # the env restarts and the loop empties its buffer
+        if task["jumped"]:  # the env restarts or the world changes: the loop empties its buffer
             self._hist = None
 
     def act(self, env, obs):

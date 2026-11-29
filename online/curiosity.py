@@ -438,7 +438,7 @@ class _PredictionPolicy(_CuriosityPolicy):
 
     def set_task(self, task):
         super().set_task(task)
-        if not self.arena_clip:  # the env restarts and the loop empties its buffer
+        if task["jumped"]:  # the env restarts or the world changes: the loop empties its buffer
             self._hist = None
 
     def _start_chunk(self, obs):
@@ -622,7 +622,7 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
         super().set_task(task)
         self.contact.set_task(task)
         self._memo = None
-        if not self.arena_clip:  # the env restarts and the loop empties its buffer
+        if task["jumped"]:  # the env restarts or the world changes: the loop empties its buffer
             self._hist = None
 
     def act(self, env, obs):
