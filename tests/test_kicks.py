@@ -104,11 +104,11 @@ def test_kicks_draw_after_every_contact_step():
     outlives the step, the kick's does not."""
     play = _play(_kicked(1.0), 1000)
     after = 1 + np.flatnonzero(play["contacts"][:-1, 1])  # the steps after a contact step
-    assert len(after) >= 30, len(after)  # 80 px kicks scatter the circle: 35, the last at 314
     assert [t for t, i, _, _ in play["kicks"] if i == 1] == after.tolist()
     speed = KICK["distance"] * 100 / 9  # px/s: distance over 9 substeps of 1 / 100 s
     assert all(i == 1 and v == speed for _, i, _, v in play["kicks"])
     assert play["speeds"][after].max() < speed / 2, play["speeds"][after].max()
+    assert len(after) >= 30, len(after)  # 80 px kicks scatter the circle: 35, the last at 314
 
 
 def test_kicks_fire_at_about_p_of_the_draws(play):
