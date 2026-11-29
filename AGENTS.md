@@ -46,9 +46,9 @@ and merged like any other change.
   table: successes per step, with a paired sign test against step 0.
 - `online/`: their plug-ins and helpers.
   - `policies.py`: the data-collection policies: `GoalPolicy` (CEM toward the target's goal
-    frame), `RandomPolicy`, `ContactPolicy` (scripted contact play: go behind the block, push
-    it, repeat). In a never-reset world, `arena_projection` makes CEM plan only the actions the
-    env executes.
+    frame), `RandomPolicy`, `ContactPolicy` (scripted contact play: pick an object, go behind
+    it, push it, repeat). In a never-reset world, `arena_projection` makes CEM plan only the
+    actions the env executes, and `put_back` moves each object pushed out through a wall back.
   - `curiosity.py`: exploration policies, CEM on a learned intrinsic score (`PredErrorPolicy`,
     `DisagreePolicy`; `PredictionDisagreePolicy` and `ProgressPolicy`, whose heads read the
     predictor's predicted next token), after an optional contact-play warm-up (`warmup`).
@@ -71,7 +71,8 @@ and merged like any other change.
     optimizer states, on the world model's own loss. The decoder never trains.
   - `environment.py`: the environment standard: reads an environment's goal and held-out files,
     and `validate`, which `online_train.py` and `online_eval.py` run first.
-  - `collect.py`: writes an environment's held-out file from its collector's play.
+  - `collect.py`: writes an environment's goal pairs and held-out segments from its
+    collector's play.
   - `stream.py`: the stream's targets, drawn from the environment's train goals, and the
     held-out segments' replay.
   - `evals.py`: the world model's loss terms on the update buffer and held-out segments, and the
@@ -81,7 +82,8 @@ and merged like any other change.
     test against step 0.
 - `analysis/`: scripts that read online runs' outputs (run dirs given as arguments):
   - `behaviour.py`: each run's behaviour from `stream.jsonl` (block motion, ‖a‖, wall pushes,
-    corner parking) as a markdown table, and figures of sliding-window ‖a‖, block motion, the
+    corner parking, contact steps per object and between objects, each object's arena
+    coverage) as a markdown table, and figures of sliding-window ‖a‖, block motion, the
     one-step prediction error and the disagreement (`updates.jsonl`) over the stream;
   - `behaviour_gif.py`: an animated grid of the runs' streams from their video clips.
   - Both read runs still training: `STEPS=<k>` limits every run to its first k steps.
@@ -147,8 +149,9 @@ files beside it, in JSON. It has five parts:
 
 ```yaml
 name: square
-setup:                        # the world at step 0
-  objects: [{shape: square}]
+setup:                        # the world at step 0: its objects, each of PushT's shapes
+  objects: [{shape: square}]  # (square, T, circle, ...), at scale 40, e.g. square_circle's
+                              # [{shape: square}, {shape: circle}]
 curriculum: []                # changes to the world at fractions of `steps`; none yet
 collector: contact            # the heuristic policy (conf/online/policy/) that collects its
                               # held-out segments
@@ -159,7 +162,9 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
 - A stage is the world between two curriculum changes; `[]` gives one stage. A change is
   `{at: <fraction in (0, 1)>, change: <type>}`; no type exists yet, so `validate` rejects any.
 - A state is the agent's xy, then x, y and angle per object, then the agent's velocity: 7
-  numbers for one object, as the env's state.
+  numbers for one object, 10 for two, as the env's state. The success check (`eval_state`)
+  asks every object within 20 px of its goal xy (the agent's xy counted with it) and 20° of
+  its goal angle; a circle's angle is free.
 - `goals`: `{"stages": [{"train": [...], "eval": [...]}]}`, each pair `{"start": <state>,
   "goal": <state>}`. Train pairs are the stream's targets; eval pairs are `online_eval.py`'s
   goals. No episode gives pairs to both.
@@ -171,15 +176,22 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
   - eval pairs >= 150, the n that separated arms in the October noise study;
   - held-out segments >= 100;
   - every state in the setup's layout, loading into the env with each object inside the walls
-    (at most the walls' 4 px thickness past an inner face) and the agent at most 5 px into it
-    (contact);
+    (at most the walls' 4 px thickness past an inner face), no two objects more than 5 px into
+    each other, and the agent at most 5 px into any (contact);
   - no eval pair sharing a state with a train pair, and finite (T, 2) held-out actions;
   - no pair whose start already meets its goal by the env's success check (`eval_state`): such
     a goal is trivial and inflates success.
-- Collect the held-out segments with the collector, then name the file under `heldout`:
+- Collect the goal pairs and held-out segments with the collector, then name the files under
+  `goals` and `heldout`. Each episode starts at rest, every object at a random pose clear of
+  the others and the agent at a random spot clear of them all. The collector plays 50 env steps
+  (`WARMUP_STEPS`), whose end is the start, then 50 more for a train or eval pair (start, end)
+  or 25 for a held-out segment (start, env actions). An episode is drawn again when
+  `validate`'s state check or its trivial-goal check rejects it. Each split draws from its own
+  seed:
 
   ```bash
-  python -m online.collect <name> conf/online/environment/<name>.heldout.json [--n 100 --seed 0]
+  python -m online.collect <name> conf/online/environment/<name> \
+      [--train 100 --eval 150 --heldout 100 --seed 0]
   ```
 
 - Run the test: `python -m pytest tests`. It validates every environment with

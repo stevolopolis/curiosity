@@ -64,8 +64,8 @@ for step in 1..steps:
     if a new target starts: policy.set_task(render(target.goal))  # every chunks_per_target
     for _ in range(frameskip):                    # one chunk = 5 env steps
         obs, info = env.step(clip_to_arena(policy.act(env, obs)))
-        record(info["n_contacts"])
-        if the block escaped: put it back         # an intervention
+        record(info["n_contacts"], info["agent_contacts"], info["block_contacts"])
+        for each object that escaped: put it back # an intervention
     buffer.clear() if the chunk had an intervention else buffer.add(chunk)
     policy.observe(*buffer.chunks())              # the policy's newest transition
     if step % update_every == 0:
@@ -74,7 +74,7 @@ for step in 1..steps:
     if step % eval.every == 0 or step == steps:   # never with eval.every null
         log(heldout_losses())
         save(checkpoints/model_step<step>.pth)
-    if the target ends: append its stream.jsonl row   # actions, states, n_contacts, interventions
+    if the target ends: append its stream.jsonl row   # actions, states, contacts, interventions
 touch(done)
 
 # online_eval.py step=watch, beside it
@@ -116,10 +116,12 @@ goals file and the run's `hydra.yaml` (the model).
 An environment is one yaml, `conf/online/environment/<name>.yaml`, with five parts; its goal and
 held-out files sit beside it, in JSON. `AGENTS.md` has the file formats.
 
-- `setup`: the world at step 0, e.g. `objects: [{shape: square}]`.
+- `setup`: the world at step 0, e.g. `objects: [{shape: square}]` or `square_circle`'s
+  `[{shape: square}, {shape: circle}]`.
 - `curriculum`: changes to the world at fractions of `steps`, each `{at, change}`; a stage is
   the world between two. None exists yet: use `[]`, one stage.
-- `collector`: the heuristic policy (`conf/online/policy/`) that collects its held-out segments.
+- `collector`: the heuristic policy (`conf/online/policy/`) that collects its goal pairs and
+  held-out segments.
 - `goals`: per stage, (start, goal) state pairs, split train (the stream's targets) and eval
   (the success eval's goals), no episode in both.
 - `heldout`: per stage, segments (a start state and env actions) for the held-out losses.
@@ -127,12 +129,13 @@ held-out files sit beside it, in JSON. `AGENTS.md` has the file formats.
 A state is the agent's xy, then x, y and angle per object, then the agent's velocity. Per stage,
 `online/environment.py: validate` asks for at least ceil(the stage's steps / chunks_per_target)
 train pairs, 150 eval pairs and 100 held-out segments, every state inside the walls with the
-agent at most 5 px into an object, and no pair whose start already meets its goal.
+agent and the other objects at most 5 px into an object, and no pair whose start already meets
+its goal.
 `online_train.py` and `online_eval.py` run it first.
 
 ```bash
-# the held-out segments: the collector's play from seeded random start states
-python -m online.collect <name> conf/online/environment/<name>.heldout.json
+# the goal pairs and held-out segments: the collector's play from seeded random starts
+python -m online.collect <name> conf/online/environment/<name>
 # every environment against the standard (CPU)
 python -m pytest tests
 ```
@@ -159,15 +162,18 @@ python analysis/behaviour_gif.py <out.gif> stream <run dir>[@<first>][=<title>] 
 # analysis/behaviour.py
 for run in runs:
     rows = <run>/stream.jsonl                     # a row per target; STEPS=<k>: the first k steps
-    per env step, from the states (agent xy | block xy, angle | agent v) and actions:
-        block_moves = |Δ block xy| > 0.5 px or |Δ angle| > 0.01 rad
-        at_wall, in_corner = block (or agent) within 60 px of one wall, of two
-        |a|, agent-block distance, PD target on the arena's edge
+    per env step, from the states (agent xy | per block: xy, angle | agent v) and actions:
+        block_moves = for any block, |Δ xy| > 0.5 px or |Δ angle| > 0.01 rad
+        at_wall, in_corner = a block (or the agent) within 60 px of one wall, of two
+        |a|, distance to the nearest block, PD target on the arena's edge
+        agent_contacts[i] > 0, block_contacts > 0 # the agent touches block i; two blocks touch
     interventions = len(row["interventions"]) summed
+    arena coverage = per block, the share of a 10 x 10 grid's cells its centre enters
     print(summary over the stream)                # default
     print(a row per window of n tasks)            # --window n
 --table: a row per run: mean |a|, mean |a| on steps 101-200, block-moves fraction,
-         wall pushes, the step from which the agent stays parked at a corner
+         wall pushes, the step from which the agent stays parked at a corner, contact steps
+         per block and between blocks, each block's arena coverage
 --plot, --plot-loss, --plot-disagreement: curves over WINDOW-step windows, from stream.jsonl
          (|a|, block motion) or updates.jsonl (one-step loss, policy/disagreement)
 
