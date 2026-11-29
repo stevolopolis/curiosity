@@ -463,7 +463,6 @@ class PushTEnv(gym.Env):
             state = np.array(state)
         self._set_state(state)
         self._touching = [n > 0 for n in self.n_agent_contact_points]  # the start's contacts
-        self._drives = {}  # block index -> [kick velocity, substeps left]
         self._kick_rng = np.random.default_rng(  # kicks replay given the seed and the state
             [int(self._seed), *np.asarray(state, np.float64).view(np.uint64).tolist()]
         )
@@ -492,6 +491,7 @@ class PushTEnv(gym.Env):
             if self.relative:
                 action = self.agent.position + action
             self.latest_action = action
+            drives = self._draw_kicks(n_steps)  # this env step's kicks, from the last's contacts
             for i in range(n_steps):
                 # Step PD control.
                 # self.agent.velocity = self.k_p * (act - self.agent.position)    # P control works too.
@@ -499,12 +499,12 @@ class PushTEnv(gym.Env):
                     Vec2d(0, 0) - self.agent.velocity
                 )
                 self.agent.velocity += acceleration * dt
-                self._drive(dt)
+                if i < n_steps - 1:  # the last substep moves the kicks on, then stops them
+                    self._drive(drives, dt)
 
                 # Step physics.
                 self.space.step(dt)
-                self._start_kicks(n_steps)
-            self._touching = [n > 0 for n in self.n_agent_contact_points]
+            self._touching = [n > 0 for n in self.n_agent_contact_points]  # for the next draw
 
         # compute reward: the blocks' mean coverage of their goals
         goal_body = self._get_goal_pose_body(self.goal_pose)
@@ -536,7 +536,7 @@ class PushTEnv(gym.Env):
         info["state"] = state
         info["max_coverage"] = max(self.coverage_arr)
         info["final_coverage"] = self.coverage_arr[-1]
-        info["kicks"] = self.kicks  # per block, its kick begun in this step: direction, speed
+        info["kicks"] = self.kicks  # per block, its kick in this env step: direction, speed
 
         return observation, reward, done, info
 
@@ -675,35 +675,33 @@ class PushTEnv(gym.Env):
         elif len(blocks) == 2:
             self.n_block_contact_points += n
 
-    def _start_kicks(self, n_steps):
-        """Kick each block whose object has a kick, {p, distance}, at its contact onset: the
-        agent's first contact after an env step without one. With probability p, from the env's
-        own RNG, the block moves distance px in a uniformly random direction over the next
-        n_steps substeps (one env step), its contacts resolved (_drive). self.kicks gets its
-        direction (rad) and speed (px/s); (0, 0) stays for a block not kicked."""
+    def _draw_kicks(self, n_steps):
+        """At an env step's start, draw a kick for each block whose object has a kick, {p,
+        distance}, and that the agent touched in the last env step (after a reset, at the start
+        state): with probability p, from the env's own RNG, the block moves distance px in a
+        uniformly random direction within this env step, its contacts resolved, and stops at
+        the step's end. A substep moves a body by the velocity the substep before left it, so the
+        drive (_drive) holds the kick's velocity through the first n_steps - 1 substeps' solves
+        and the block moves in the last n_steps - 1. self.kicks gets its direction (rad) and
+        speed (px/s); (0, 0) stays for a block not kicked. Returns {block index: velocity}."""
+        drives = {}
         for i, obj in enumerate(self.objects):
             kick = obj.get("kick")
-            if kick is None or self._touching[i] or not self.n_agent_contact_points[i]:
+            if kick is None or not self._touching[i] or self._kick_rng.random() >= kick["p"]:
                 continue
-            self._touching[i] = True  # one onset per contact
-            if self._kick_rng.random() < kick["p"]:
-                angle = self._kick_rng.uniform(-np.pi, np.pi)
-                speed = kick["distance"] * self.sim_hz / n_steps  # px/s for one env step
-                self._drives[i] = [speed * np.array([np.cos(angle), np.sin(angle)]), n_steps]
-                self.kicks[i] = angle, speed
+            angle = self._kick_rng.uniform(-np.pi, np.pi)
+            speed = kick["distance"] * self.sim_hz / (n_steps - 1)  # px/s over n_steps - 1 moves
+            drives[i] = speed * np.array([np.cos(angle), np.sin(angle)])
+            self.kicks[i] = angle, speed
+        return drives
 
-    def _drive(self, dt):
+    def _drive(self, drives, dt):
         """Hold each kicked block at its kick's velocity through the next substep's solve: the
         velocity update turns the force into that velocity, the space's damping (0) having
         removed the last one."""
-        for i, drive in list(self._drives.items()):
-            velocity, left = drive
+        for i, velocity in drives.items():
             block = self.blocks[i]
             block.force = tuple(block.mass * velocity / dt)
-            if left == 1:
-                del self._drives[i]
-            else:
-                drive[1] -= 1
 
     def _set_state(self, state):
         """state: the agent's xy, then x, y and angle per block, then (with_velocity) the
