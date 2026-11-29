@@ -72,21 +72,23 @@ def _replay(world, seed, start, actions):
 
 def _play(objects, steps):
     """steps env steps of the contact collector from START, prepared with seed 0: the actions,
-    the states after them, per step whether the agent touches each object, and the kicks."""
+    the states after them, per step whether the agent touches each object and the circle's speed
+    (px/s, the body's, which the state leaves out), and the kicks."""
     world = _world(objects)
     policy = hydra.utils.instantiate(OmegaConf.load(ENV_DIR.parent / "policy" / "contact.yaml"),
                                      seed=0)
     obs, _ = world.prepare(0, START)
     policy.set_task({})
-    actions, states, contacts, kicks = [], [], [], []
+    actions, states, contacts, speeds, kicks = [], [], [], [], []
     for t in range(steps):
         actions.append(policy.act(world, obs))
         obs, _, _, info = world.step(actions[-1])
         states.append(info["state"])
         contacts.append(np.asarray(info["agent_contacts"]) > 0)
+        speeds.append(float(np.linalg.norm(world.blocks[1].velocity)))
         kicks += _kicks(t, info)
     return {"actions": actions, "states": np.stack(states), "contacts": np.stack(contacts),
-            "kicks": kicks}
+            "speeds": np.array(speeds), "kicks": kicks}
 
 
 @pytest.fixture(scope="module")
@@ -98,12 +100,15 @@ def play():
 def test_kicks_draw_after_every_contact_step():
     """With p = 1 every draw kicks: the circle is kicked in exactly the env steps after those in
     which the agent touches it (START touches nothing), driven distance px over 9 of its 10
-    substeps."""
+    substeps, and ends each kicked step below half the kick's speed: its contacts' velocity
+    outlives the step, the kick's does not."""
     play = _play(_kicked(1.0), 1000)
     after = 1 + np.flatnonzero(play["contacts"][:-1, 1])  # the steps after a contact step
     assert len(after) >= 100, len(after)
     assert [t for t, i, _, _ in play["kicks"] if i == 1] == after.tolist()
-    assert all(i == 1 and v == KICK["distance"] * 100 / 9 for _, i, _, v in play["kicks"])
+    speed = KICK["distance"] * 100 / 9  # px/s: distance over 9 substeps of 1 / 100 s
+    assert all(i == 1 and v == speed for _, i, _, v in play["kicks"])
+    assert play["speeds"][after].max() < speed / 2, play["speeds"][after].max()
 
 
 def test_kicks_fire_at_about_p_of_the_draws(play):

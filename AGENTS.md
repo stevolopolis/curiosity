@@ -167,8 +167,9 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
   which the agent touched the object (after a reset: when the start state touches it), the env
   draws from its own RNG: with probability p it drives the object distance px in a uniformly
   random direction within that env step (distance / 9 px in each of its last 9 substeps, the
-  solver resolving its contacts), and the env's damping (0: no momentum) stops it at the step's
-  end. No kick outlives its env step, so a state saved at a step's end holds no kick in flight.
+  solver resolving its contacts); the env's damping (0: no momentum) drops the kick's velocity
+  at the step's last substep, so the object ends the step with what its contacts give it, as any
+  object does. No kick outlives its env step: a state saved at a step's end holds none in flight.
   The RNG is seeded by the env's seed and its start state, so a replay of a start state and
   actions repeats its kicks; collect.py and the held-out replay prepare with `EPISODE_SEED`.
   The step's info and `stream.jsonl` log each kick: env step, object, direction (rad) and speed

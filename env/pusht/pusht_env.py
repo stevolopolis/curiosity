@@ -491,7 +491,7 @@ class PushTEnv(gym.Env):
             if self.relative:
                 action = self.agent.position + action
             self.latest_action = action
-            drives = self._draw_kicks(n_steps)  # this env step's kicks, from the last's contacts
+            drives = self._draw_kicks(n_steps)  # draw this step's kicks from the last's contacts
             for i in range(n_steps):
                 # Step PD control.
                 # self.agent.velocity = self.k_p * (act - self.agent.position)    # P control works too.
@@ -499,12 +499,12 @@ class PushTEnv(gym.Env):
                     Vec2d(0, 0) - self.agent.velocity
                 )
                 self.agent.velocity += acceleration * dt
-                if i < n_steps - 1:  # the last substep moves the kicks on, then stops them
+                if i < n_steps - 1:  # drive all but the last substep, which moves the kicks on
                     self._drive(drives, dt)
 
                 # Step physics.
                 self.space.step(dt)
-            self._touching = [n > 0 for n in self.n_agent_contact_points]  # for the next draw
+            self._touching = [n > 0 for n in self.n_agent_contact_points]  # keep for the next draw
 
         # compute reward: the blocks' mean coverage of their goals
         goal_body = self._get_goal_pose_body(self.goal_pose)
@@ -679,11 +679,13 @@ class PushTEnv(gym.Env):
         """At an env step's start, draw a kick for each block whose object has a kick, {p,
         distance}, and that the agent touched in the last env step (after a reset, at the start
         state): with probability p, from the env's own RNG, the block moves distance px in a
-        uniformly random direction within this env step, its contacts resolved, and stops at
-        the step's end. A substep moves a body by the velocity the substep before left it, so the
-        drive (_drive) holds the kick's velocity through the first n_steps - 1 substeps' solves
-        and the block moves in the last n_steps - 1. self.kicks gets its direction (rad) and
-        speed (px/s); (0, 0) stays for a block not kicked. Returns {block index: velocity}."""
+        uniformly random direction within this env step, its contacts resolved. A substep moves a
+        body by the velocity the substep before left it, so the drive (_drive) holds the kick's
+        velocity through the first n_steps - 1 substeps' solves, the block moves in the last
+        n_steps - 1, and the last velocity update (no force, damping 0) drops the kick: the block
+        ends the step with what its contacts give it, as any block does. self.kicks gets its
+        direction (rad) and speed (px/s); (0, 0) stays for a block not kicked. Returns {block
+        index: velocity}."""
         drives = {}
         for i, obj in enumerate(self.objects):
             kick = obj.get("kick")
