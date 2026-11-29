@@ -28,24 +28,26 @@ def test_margin_is_negative_iff_success(path):
     rng = np.random.default_rng(0)
     outcomes = []
     for pair in load(cfg, "goals")["stages"][0]["eval"]:
-        goal = np.asarray(pair["goal"], np.float32)  # as the success eval's state_g
+        goal = np.asarray(pair["goal"], np.float32)  # cast as the success eval casts state_g
         probes = [np.asarray(pair["start"], np.float64)]
-        for _ in range(4):  # the agent and every object moved and turned around the goal
+        for _ in range(4):  # move and turn the agent and every object around the goal
             near = goal.astype(np.float64)
-            near[:-2] += rng.normal(0, 6, near.size - 2)  # px on xy
-            near[4:-2:3] = goal[4:-2:3] + rng.uniform(-0.5, 0.5, len(world.objects))  # radians
+            near[:-2] += rng.normal(0, 6, near.size - 2)  # shift every xy, px
+            near[4:-2:3] = goal[4:-2:3] + rng.uniform(-0.5, 0.5, len(world.objects))  # turn, rad
             probes.append(near)
+        probes.append(np.where(np.arange(goal.size) == 0, np.nan, goal))  # lose the agent's x
         for cur in probes:
             result = world.eval_state(goal, cur)
             assert result["success"] == (result["margin"] < 0), (pair, cur, result)
             outcomes.append(result["success"])
-    assert 0.1 < np.mean(outcomes) < 0.9  # both outcomes, so the test is not vacuous
+    assert 0.1 < np.mean(outcomes) < 0.9  # check both outcomes occur: the test is not vacuous
 
 
 @pytest.mark.parametrize("path", ENVIRONMENTS, ids=lambda p: p.stem)
 def test_margin_at_the_tolerances(path):
     cfg, world = _world(path)
     goal = np.round(load(cfg, "goals")["stages"][0]["eval"][0]["goal"]).astype(np.float32)
+    xy = [slice(2 + 3 * i, 4 + 3 * i) for i in range(len(world.objects))]  # each object's xy
 
     def margin(cur, success):
         result = world.eval_state(goal, cur)
@@ -53,24 +55,30 @@ def test_margin_at_the_tolerances(path):
         return result["margin"]
 
     for i, obj in enumerate(world.objects):
-        at = goal.copy()
-        at[2 + 3 * i: 4 + 3 * i] += (12, 16)  # the object exactly 20 px off
-        assert margin(at, False) == 0
-        at = goal.copy()
-        at[0] += 12  # the joint exactly 20 px: the agent 12 px, the object 16 px off
-        at[3 + 3 * i] += 16
-        assert margin(at, False) == 0
-        at[3 + 3 * i] -= 0.01
-        assert margin(at, True) < 0
-        near = goal.copy()
-        near[:2] += (6, 8)  # every joint 10 px: half the tolerance
-        assert np.isclose(margin(near, True), np.log(0.5))
-        near[4 + 3 * i] += np.pi / 9 * 0.75  # three quarters of the angle's tolerance
-        if obj["shape"] == "circle":
-            near[4 + 3 * i] += np.pi  # a circle's angle is free
-            assert np.isclose(margin(near, True), np.log(0.5))
+        a = 4 + 3 * i  # the object's angle
+        cur = goal.copy()
+        cur[xy[i]] += (12, 16)  # move the object exactly 20 px
+        assert margin(cur, False) == 0
+        cur = goal.copy()
+        cur[[0, 3 + 3 * i]] += (12, 16)  # split the joint's 20 px: agent x 12, object y 16
+        assert margin(cur, False) == 0
+        cur[3 + 3 * i] -= 0.01  # bring the joint just inside 20 px
+        assert margin(cur, True) < 0
+        cur = goal.copy()
+        for x in xy:
+            cur[x] += (18, 24)  # move every object 30 px
+        cur[xy[i]] += (6, 8)  # move this one 40 px, the worst
+        assert np.isclose(margin(cur, False), np.log(2))
+        cur = goal.copy()
+        cur[:2] += (6, 8)  # move the agent 10 px: every joint at half its tolerance
+        assert np.isclose(margin(cur, True), np.log(0.5))
+        cur[a] += 2 * np.pi / 9  # turn the object by twice the angle's tolerance
+        if obj["shape"] == "circle":  # skip the angle: a circle's is free
+            assert np.isclose(margin(cur, True), np.log(0.5))
             continue
-        assert np.isclose(margin(near, True), np.log(0.75))
-        near[4 + 3 * i] = goal[4 + 3 * i] + np.pi / 9  # the angle at its tolerance
-        result = world.eval_state(goal, near)
+        assert np.isclose(margin(cur, False), np.log(2))
+        cur[a] = goal[a] + 0.75 * np.pi / 9  # turn it by three quarters of the tolerance
+        assert np.isclose(margin(cur, True), np.log(0.75))
+        cur[a] = goal[a] + np.pi / 9  # turn it by the tolerance itself
+        result = world.eval_state(goal, cur)
         assert result["success"] == (result["margin"] < 0) and abs(result["margin"]) < 1e-6

@@ -78,9 +78,9 @@ class PushTWrapper(PushTEnv):
             angle_diff = np.abs((goal_state[a] - cur_state[a] + np.pi) % (2 * np.pi) - np.pi)
             angle_ok = obj["shape"] == "circle" or angle_diff < np.pi / 9
             success = success and pos_diff < 20 and angle_ok
-            ratio = max(ratio, pos_diff / 20)  # keep the largest distance per tolerance so far
+            ratio = np.maximum(ratio, pos_diff / 20)  # keep the worst tolerance share, NaN too
             if obj["shape"] != "circle":
-                ratio = max(ratio, angle_diff / (np.pi / 9))
+                ratio = np.maximum(ratio, angle_diff / (np.pi / 9))
         state_dist = np.linalg.norm(goal_state - cur_state)
         return {
             'success': success,
