@@ -82,7 +82,7 @@ and merged like any other change.
     test against step 0.
 - `analysis/`: scripts that read online runs' outputs (run dirs given as arguments):
   - `behaviour.py`: each run's behaviour from `stream.jsonl` (block motion, ‖a‖, wall pushes,
-    corner parking, contact steps per object and between objects, kicks of contact onsets per
+    corner parking, contact steps per object and between objects, kicks of contact steps per
     object, each object's arena coverage) as a markdown table, and figures of sliding-window
     ‖a‖, block motion, the one-step prediction error and the disagreement (`updates.jsonl`) over
     the stream;
@@ -163,13 +163,16 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
 - A stage is the world between two curriculum changes; `[]` gives one stage. A change is
   `{at: <fraction in (0, 1)>, change: <type>}`; no type exists yet, so `validate` rejects any.
 - An object may carry a kick, `{p, distance}`, e.g. `square_circle_kick`'s circle,
-  `{shape: circle, kick: {p: 0.5, distance: 40}}`. At each contact onset, the agent's first
-  contact after an env step without one, the env draws from its own RNG: with probability p it
-  holds the object at distance px per env step in a uniformly random direction for one env step,
-  contacts resolved, and the env's damping (0: no momentum) stops it there. The RNG is seeded by
-  the env's seed and its start state, so a replay of a start state and actions repeats its
-  kicks; collect.py and the held-out replay prepare with `EPISODE_SEED`. The step's info and
-  `stream.jsonl` log each kick: env step, object, direction (rad) and speed (px/s).
+  `{shape: circle, kick: {p: 0.1, distance: 40}}`. At the start of each env step after one in
+  which the agent touched the object (after a reset: when the start state touches it), the env
+  draws from its own RNG: with probability p it drives the object distance px in a uniformly
+  random direction within that env step (distance / 9 px in each of its last 9 substeps, the
+  solver resolving its contacts), and the env's damping (0: no momentum) stops it at the step's
+  end. No kick outlives its env step, so a state saved at a step's end holds no kick in flight.
+  The RNG is seeded by the env's seed and its start state, so a replay of a start state and
+  actions repeats its kicks; collect.py and the held-out replay prepare with `EPISODE_SEED`.
+  The step's info and `stream.jsonl` log each kick: env step, object, direction (rad) and speed
+  (px/s).
 - A state is the agent's xy, then x, y and angle per object, then the agent's velocity: 7
   numbers for one object, 10 for two, as the env's state. The success check (`eval_state`)
   asks every object within 20 px of its goal xy (the agent's xy counted with it) and 20° of
