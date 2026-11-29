@@ -10,9 +10,12 @@ defaults:
   - override /updater: full
   - _self_
 
-updater:
+updater:                      # every value as launched, whatever updater=full's defaults
   steps: 1
   ckpt_path: null             # no saved optimizer states: all three start fresh
+  predictor_lr: 5e-4
+  encoder_lr: 1e-5
+  action_encoder_lr: 5e-4
 buffer:
   replay_buffer: recent66
 checkpoint_every: 200

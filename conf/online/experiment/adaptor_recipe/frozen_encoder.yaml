@@ -9,9 +9,14 @@ defaults:
   - override /updater: full
   - _self_
 
-updater:
+updater:                      # every value as launched, whatever updater=full's defaults
   steps: 1
+  ckpt_path: ${ckpt_base_path}/checkpoints/model_${model_epoch}.pth  # the release's states
+  predictor_lr: 5e-4
   encoder_lr: 0
+  action_encoder_lr: 5e-4
+buffer:
+  replay_buffer: recent5
 checkpoint_every: 200
 heldout:
   every: 200

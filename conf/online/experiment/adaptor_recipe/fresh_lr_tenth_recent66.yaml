@@ -10,7 +10,7 @@ defaults:
   - override /updater: full
   - _self_
 
-updater:
+updater:                      # every value as launched, whatever updater=full's defaults
   steps: 1
   ckpt_path: null             # no saved optimizer states: all three start fresh
   predictor_lr: 5e-5

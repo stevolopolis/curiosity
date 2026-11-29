@@ -10,8 +10,12 @@ defaults:
   - override /updater: full_layers
   - _self_
 
-updater:
+updater:                      # every value as launched, whatever updater=full's defaults
   steps: 1
+  lr: 5e-4
+  encoder_lr: 1e-5
+buffer:
+  replay_buffer: recent5
 checkpoint_every: 200
 heldout:
   every: 200
