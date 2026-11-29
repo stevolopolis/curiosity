@@ -1,15 +1,14 @@
 """Collect an environment's goal pairs and held-out segments: per stage, its collector, a
-heuristic policy (conf/online/policy/<collector>.yaml), plays from seeded random starts: each
-object at a random pose START_MARGIN px inside the walls, clear of the objects placed before it,
-the agent at rest at a random spot in ARENA clear of them all. It plays WARMUP env steps, so the
-agent starts at play rather than anywhere, then SEGMENT_STEPS more, the length of the release's
-segments. An episode is the state after the warm-up (its start), those env actions, and the state
-they reach replayed from the start (its end). A train or eval pair is (the start, the end); a
-held-out segment is (the start, the env actions). An episode is drawn again when
-online/environment.py's check rejects its start or end, or when its start already meets its end
-by the env's success check (eval_state, a trivial goal). Each split of each stage draws from its
-own seed, so the splits share no episode. Writes <out>.goals.json and <out>.heldout.json, which
-the environment's yaml then names.
+heuristic policy (conf/online/policy/<collector>.yaml), plays episodes from seeded random rests:
+each object at a random pose START_MARGIN px inside the walls, clear of the objects placed before
+it, the agent at rest at a random spot in ARENA clear of them all. It plays WARMUP_STEPS env steps
+into the episode, whose state is the start, then from the start loaded as a run loads it
+GOAL_STEPS more for a train or eval pair, (the start, the state it ends in), or SEGMENT_STEPS, the
+length of the release's segments, for a held-out segment, (the start, the env actions). An
+episode is drawn again when online/environment.py's check rejects its start or end, or when its
+start already meets its end by the env's success check (eval_state, a trivial goal). Each split
+of each stage draws from its own seed, so the splits share no episode. Writes <out>.goals.json
+and <out>.heldout.json, which the environment's yaml then names.
 
 usage (repo root, ts env, CPU):
   python -m online.collect <environment name> <out> [--train 100] [--eval 150] [--heldout 100]
@@ -29,9 +28,10 @@ from online.environment import AGENT_RADIUS, ENV_DIR, MIN_EVAL, MIN_HELDOUT, che
 from online.policies import ARENA, WALLS
 from online.video import block_polygons
 
-SEGMENT_STEPS = 25  # env steps per segment, as the release's
-WARMUP = 50  # env steps of play before a segment: the agent starts at play, not anywhere
-START_MARGIN = 20  # px a start's objects keep from the walls' inner faces
+WARMUP_STEPS = 50  # env steps played before the start, so it starts mid-play, as the release's
+GOAL_STEPS = 50  # env steps from a pair's start to its goal: the objects move as in the release's
+SEGMENT_STEPS = 25  # env steps per held-out segment, as the release's
+START_MARGIN = 20  # px a rest's objects keep from the walls' inner faces
 SPLITS = ("train", "eval", "heldout")
 
 
@@ -48,8 +48,9 @@ def _collect(env_cfg, counts, seed):
     for s in range(len(env_cfg.curriculum) + 1):
         episodes = {}
         for j, split in enumerate(SPLITS):
+            steps = SEGMENT_STEPS if split == "heldout" else GOAL_STEPS
             episodes[split] = _episodes(world, bodies, env_cfg, f"stage {s} {split}",
-                                        counts[split], [seed, s, j])
+                                        counts[split], steps, [seed, s, j])
         goals.append({split: [{"start": e["start"], "goal": e["end"]} for e in episodes[split]]
                       for split in ("train", "eval")})
         heldout.append({"segments": [{"start": e["start"], "actions": e["actions"]}
@@ -57,9 +58,11 @@ def _collect(env_cfg, counts, seed):
     return {"stages": goals}, {"stages": heldout}
 
 
-def _episodes(world, bodies, env_cfg, where, n, seed):
-    """n episodes of the collector in the world, from starts drawn by default_rng(seed):
-    {"start", "actions", "end"}. bodies: each object's polygon in its body frame."""
+def _episodes(world, bodies, env_cfg, where, n, steps, seed):
+    """n episodes of the collector in the world, from rests drawn by default_rng(seed), each
+    `steps` env steps from its start: {"start", "actions", "end"}, each start and end taken by
+    check_state and the start short of the end by eval_state. bodies: each object's polygon in
+    its body frame."""
     rng = np.random.default_rng(seed)
     policy = hydra.utils.instantiate(
         OmegaConf.load(ENV_DIR.parent / "policy" / f"{env_cfg.collector}.yaml"),
@@ -67,16 +70,17 @@ def _episodes(world, bodies, env_cfg, where, n, seed):
     )
     episodes = []
     while len(episodes) < n:
-        obs, _ = world.prepare(0, _start(bodies, rng))
+        obs, _ = world.prepare(0, _rest(bodies, rng))
         policy.set_task({})
-        for _ in range(WARMUP):
+        for _ in range(WARMUP_STEPS):  # play into the episode
             obs, _, _, _ = world.step(policy.act(world, obs))
-        start, actions = world._get_obs(), []  # the segment starts at play
-        for _ in range(SEGMENT_STEPS):
+        start = world._get_obs()
+        obs, _ = world.prepare(0, start)  # load it, as a run and the held-out replay do
+        actions = []
+        for _ in range(steps):
             actions.append(policy.act(world, obs))
-            obs, _, _, _ = world.step(actions[-1])
-        actions = np.stack(actions)
-        end = world.rollout(0, start, actions)[1][-1]  # replayed, as the held-out losses do
+            obs, _, _, info = world.step(actions[-1])
+        end = info["state"]
         try:
             for key, state in (("start", start), ("end", end)):
                 check_state(world, env_cfg, f"{where} {key}", state)
@@ -84,12 +88,12 @@ def _episodes(world, bodies, env_cfg, where, n, seed):
             continue
         if world.eval_state(end, start)["success"]:  # a trivial goal: draw again
             continue
-        episodes.append({"start": start, "actions": actions, "end": end})
+        episodes.append({"start": start, "actions": np.stack(actions), "end": end})
     return episodes
 
 
-def _start(bodies, rng):
-    """A start state: each body (its polygon in its body frame) at a random pose START_MARGIN px
+def _rest(bodies, rng):
+    """A rest state: each body (its polygon in its body frame) at a random pose START_MARGIN px
     inside the walls' inner faces and clear of the bodies placed before it, the agent at rest at
     a random spot in ARENA clear of them all."""
     lo, hi = WALLS[0] + START_MARGIN, WALLS[1] - START_MARGIN
