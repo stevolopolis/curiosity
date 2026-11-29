@@ -7,9 +7,9 @@ name: square_growing
 setup:                        # the world at step 0
   objects: [{shape: square}]
 curriculum:                   # changes to the world at fractions of `steps`
-  - {at: 0.25, change: grow, seed: 0}
-  - {at: 0.5, change: grow, seed: 1}
-  - {at: 0.75, change: grow, seed: 2}
+  - {at: 0.25, change: grow, object: 0, seed: 0}
+  - {at: 0.5, change: grow, object: 0, seed: 1}
+  - {at: 0.75, change: grow, object: 0, seed: 2}
 collector: contact            # the heuristic policy (conf/online/policy/) that collects its goal
                               # pairs and held-out segments (online/collect.py)
 recipe:                       # online/collect.py's play; the held-out segments are 25 steps
