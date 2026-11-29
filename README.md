@@ -64,7 +64,7 @@ for step in 1..steps:
     if a new target starts: policy.set_task(render(target.goal))  # every chunks_per_target
     for _ in range(frameskip):                    # one chunk = 5 env steps
         obs, info = env.step(clip_to_arena(policy.act(env, obs)))
-        record(info["n_contacts"], info["agent_contacts"], info["block_contacts"])
+        record(info["n_contacts"], info["agent_contacts"], info["block_contacts"], info["kicks"])
         for each object that escaped: put it back # an intervention
     buffer.clear() if the chunk had an intervention else buffer.add(chunk)
     policy.observe(*buffer.chunks())              # the policy's newest transition
@@ -74,7 +74,7 @@ for step in 1..steps:
     if step % eval.every == 0 or step == steps:   # never with eval.every null
         log(heldout_losses())
         save(checkpoints/model_step<step>.pth)
-    if the target ends: append its stream.jsonl row   # actions, states, contacts, interventions
+    if the target ends: append its stream.jsonl row   # actions, states, contacts, kicks, ...
 touch(done)
 
 # online_eval.py step=watch, beside it
@@ -117,7 +117,9 @@ An environment is one yaml, `conf/online/environment/<name>.yaml`, with five par
 held-out files sit beside it, in JSON. `AGENTS.md` has the file formats.
 
 - `setup`: the world at step 0, e.g. `objects: [{shape: square}]` or `square_circle`'s
-  `[{shape: square}, {shape: circle}]`.
+  `[{shape: square}, {shape: circle}]`. An object's `kick: {p, distance}` has the env move it
+  distance px in a random direction at p of the agent's contact onsets on it
+  (`square_circle_kick`'s circle).
 - `curriculum`: changes to the world at fractions of `steps`, each `{at, change}`; a stage is
   the world between two. None exists yet: use `[]`, one stage.
 - `collector`: the heuristic policy (`conf/online/policy/`) that collects its goal pairs and
@@ -167,13 +169,16 @@ for run in runs:
         at_wall, in_corner = a block (or the agent) within 60 px of one wall, of two
         |a|, distance to the nearest block, PD target on the arena's edge
         agent_contacts[i] > 0, block_contacts > 0 # the agent touches block i; two blocks touch
+        contact onset = a contact step after one without, per block
     interventions = len(row["interventions"]) summed
+    kicks = per block, len(row["kicks"]) summed
     arena coverage = per block, the share of a 10 x 10 grid's cells its centre enters
     print(summary over the stream)                # default
     print(a row per window of n tasks)            # --window n
 --table: a row per run: mean |a|, mean |a| on steps 101-200, block-moves fraction,
          wall pushes, the step from which the agent stays parked at a corner, contact steps
-         per block and between blocks, each block's arena coverage
+         per block and between blocks, kicks of contact onsets per block, each block's arena
+         coverage
 --plot, --plot-loss, --plot-disagreement: curves over WINDOW-step windows, from stream.jsonl
          (|a|, block motion) or updates.jsonl (one-step loss, policy/disagreement)
 
