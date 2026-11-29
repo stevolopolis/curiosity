@@ -112,8 +112,9 @@ def _panel(ax, metric, runs, levels, cfg):
                     textcoords="offset points", fontsize=7, color=MUTED)
     _style(ax, steps)
     ax.margins(y=0.15)  # room for the change and value labels
-    if metric == "success":
-        ax.set_ylim(bottom=0)
+    if metric == "success":  # room above the highest point for its labels
+        ys = [v for _, points in runs for _, y in points[metric].values() for v in y]
+        ax.set_ylim(0, 1.2 * max(ys + list(levels[metric].values()) + [1]))
     else:
         ax.set_yscale("log")
         ax.yaxis.set_major_locator(ticker.LogLocator(subs=(1, 1.5, 2, 3, 4, 5, 6, 8)))
@@ -155,7 +156,7 @@ def main():
             _panel(ax, metric, env["runs"], env["levels"], env["cfg"])
         first = next(ax for ax, env in zip(axes[0], envs.values()) if env["note"] is None)
         first.set_ylabel(title.format(n=n), color=INK, fontsize=9)
-        first.legend(frameon=False, fontsize=8, labelcolor=INK)
+        first.legend(frameon=False, fontsize=8, labelcolor=INK, loc="lower left")
         fig.savefig(f"{out}-{metric}.png", dpi=130)
         plt.close(fig)
         print(f"wrote {out}-{metric}.png")
