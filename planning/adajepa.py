@@ -7,6 +7,8 @@ from utils import move_to_device
 
 log = logging.getLogger(__name__)
 
+_OPTIMIZERS = {"adam": torch.optim.Adam, "adamw": torch.optim.AdamW, "sgd": torch.optim.SGD}
+
 
 class AdaJEPATrainer:
     """AdaJEPA trainer: test-time adaptation of the predictor (and optionally
@@ -185,14 +187,13 @@ class AdaJEPATrainer:
         if self.finetune_encoder:
             param_groups.append({"params": self._ada_encoder_params, "lr": self.encoder_lr})
             log.info("AdaJEPA optimizer: predictor_lr=%.2e  encoder_lr=%.2e", self.lr, self.encoder_lr)
-        optimizers = {
-            "adam": torch.optim.Adam,
-            "adamw": torch.optim.AdamW,
-            "sgd": torch.optim.SGD,
-        }
-        if self.optimizer_name not in optimizers:
+        if self.optimizer_name not in _OPTIMIZERS:
             raise ValueError(f"Unknown AdaJEPA optimizer: {self.optimizer_name!r}")
-        return optimizers[self.optimizer_name](param_groups)
+        return _OPTIMIZERS[self.optimizer_name](param_groups)
+
+    def predictor_optimizer(self, params):
+        """A new optimizer over params, of the class and lr the update gives the predictor."""
+        return _OPTIMIZERS[self.optimizer_name](params, lr=self.lr)
 
     def _prepare_segment(self, obs, act):
         """Move one (obs, act) segment to device and pad a dummy action for the
@@ -221,10 +222,12 @@ class AdaJEPATrainer:
         z: torch.Tensor,
         detach_src: bool = True,
         detach_tgt: bool = True,
+        predictor=None,
     ) -> torch.Tensor:
         """Sliding-window 1-step MSE on obs tokens (visual+proprio, no action).
 
         z: (b, T+1, p, d) embeddings of T+1 frames.
+        predictor: the module that predicts; None: the world model's.
         """
         T = z.shape[1] - 1
         if T < 1:
@@ -238,7 +241,7 @@ class AdaJEPATrainer:
                 z_src = z_src.detach()
             if detach_tgt:
                 z_tgt = z_tgt.detach()
-            z_pred = self.wm.predict(z_src)
+            z_pred = self.wm.predict(z_src, predictor)
             if self.wm.concat_dim == 0:
                 loss = self.criterion(z_pred[:, :, :-1, :], z_tgt[:, :, :-1, :])
             else:
