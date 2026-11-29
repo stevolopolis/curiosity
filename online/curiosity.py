@@ -297,6 +297,13 @@ class PredErrorPolicy(_CuriosityPolicy):
         self._end = torch.zeros(0, dtype=torch.long, device=self.device)  # windows' last frames
         self._len = torch.zeros_like(self._end)  # the windows' frames before their last
 
+    def set_task(self, task):
+        """As the parent does; the frames past the newest window can join no window now, as
+        windows never span a task: drop them."""
+        super().set_task(task)
+        keep = int(self._end.max()) + 1 if len(self._end) else 0
+        self._store = {k: v[:keep] for k, v in self._store.items()}
+
     def _add_frame(self, obs):
         """Add the chunk-start frame to the store, its proprio normalized as transform_obs does,
         with a zero action until _record writes the one executed from it."""
