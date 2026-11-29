@@ -136,9 +136,7 @@ def main(cfg: OmegaConf):
     log.info(f"{len(targets)} targets; train pairs per stage: "
              f"{[len(s['train']) for s in goals['stages']]}")
     t0 = time.perf_counter()
-    probes = probe_segments(
-        env, preprocessor, frameskip, load(cfg.environment, "heldout"), cfg.seed
-    )
+    probes = probe_segments(env, preprocessor, frameskip, load(cfg.environment, "heldout"))
     log.info(f"Replayed held-out segments in {time.perf_counter() - t0:.1f}s")
     policy = hydra.utils.instantiate(
         cfg.policy,
@@ -253,7 +251,7 @@ def main(cfg: OmegaConf):
         policy.set_task({"obs_g": obs_g})
         video.set_task(target_idx, len(targets), goal, [o.shape for o in objects])
         states, executed, chunk_losses, interventions = [state], [], [], []  # the stream record
-        contacts, agent_contacts, block_contacts = [], [], []
+        contacts, agent_contacts, block_contacts, kicks = [], [], [], []
         for chunk in range(min(cfg.chunks_per_target, cfg.steps - step)):
             frames, env_actions, jumped = [obs], [], False
             for _ in range(frameskip):
@@ -266,6 +264,9 @@ def main(cfg: OmegaConf):
                 agent_contacts.append(info.get("agent_contacts"))
                 block_contacts.append(info.get("block_contacts"))
                 env_step += 1
+                kicks += [{"env_step": env_step, "object": i, "direction": d, "speed": v}
+                          for i, (d, v) in enumerate(np.asarray(info.get("kicks", [])).tolist())
+                          if v > 0]  # PushTEnv's; other envs lack it
                 shifts = [] if per_task else put_back(env)
                 if shifts:
                     before, (obs, state) = state, _observe(env)
@@ -333,6 +334,7 @@ def main(cfg: OmegaConf):
             "n_contacts": contacts,  # per env step; None in an env without the count
             "agent_contacts": agent_contacts,  # per env step, the agent's with each object
             "block_contacts": block_contacts,  # per env step, between objects
+            "kicks": kicks,  # each kick's env step, object, direction (rad) and speed (px/s)
             "steps": [first_step, step],
         }
         if not per_task:  # the run replays from the first start_state, each shift re-applied to

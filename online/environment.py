@@ -1,7 +1,9 @@
 """The environment standard: a world is one yaml, conf/online/environment/<name>.yaml, with its
 goal and held-out files beside it, in JSON. Its five parts:
 - setup: the world at step 0; objects: one {shape} per block, a shape of PushTEnv.add_shape
-  (square, circle, T, ...);
+  (square, circle, T, ...), with an optional kick, {p, distance}: at each contact onset (the
+  agent's first contact after an env step without one), with probability p, the env moves the
+  block distance px in a uniformly random direction over one env step;
 - curriculum: changes to the world, each {at: <fraction of the run's steps>, change: <type>};
   none yet;
 - collector: the heuristic policy (conf/online/policy/<name>.yaml) that collects its held-out
@@ -33,6 +35,8 @@ MIN_EVAL = 150  # eval pairs per stage: the n that separated arms in the October
 MIN_HELDOUT = 100  # held-out segments per stage
 CONTACT_PX = 5.0  # px the agent, or an object, may sink into an object: contact under pushes
 AGENT_RADIUS = 15  # px, as PushTEnv._setup builds the agent
+EPISODE_SEED = 0  # the env seed collect.py plays each episode with, and its replays: kicks replay
+OBJECT_FIELDS = {"shape", "kick"}
 
 
 def load(env_cfg, part):
@@ -93,6 +97,18 @@ def validate(env_cfg, steps, chunks_per_target):
     collector = ENV_DIR.parent / "policy" / f"{env_cfg.collector}.yaml"
     if not collector.exists():
         raise ValueError(f"{name} collector: no {collector}")
+    for i, obj in enumerate(env_cfg.setup.objects):
+        if set(obj) - OBJECT_FIELDS:
+            raise ValueError(f"{name} setup object {i}: unknown fields "
+                             f"{sorted(set(obj) - OBJECT_FIELDS)}; known: {sorted(OBJECT_FIELDS)}")
+        kick = obj.get("kick")
+        if kick is None:
+            continue
+        p, distance = kick.get("p"), kick.get("distance")
+        numbers = all(isinstance(x, (int, float)) for x in (p, distance))
+        if set(kick) != {"p", "distance"} or not numbers or not (0 < p <= 1 and distance > 0):
+            raise ValueError(f"{name} setup object {i}: a kick is {{p in (0, 1], distance > 0 "
+                             f"px}}; got {kick}")
     goals, heldout = load(env_cfg, "goals"), load(env_cfg, "heldout")
     for part, data, splits in (("goals", goals, ("train", "eval")),
                                ("heldout", heldout, ("segments",))):

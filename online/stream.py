@@ -6,7 +6,7 @@ import numpy as np
 import torch
 from einops import rearrange
 
-from online.environment import stage
+from online.environment import EPISODE_SEED, stage
 
 
 def stream_targets(goals, curriculum, steps, chunks_per_target, seed):
@@ -31,15 +31,17 @@ def model_segment(preprocessor, obses, env_actions, frameskip):
     return obs, rearrange(act, "(t f) d -> 1 t (f d)", f=frameskip)
 
 
-def probe_segments(env, preprocessor, frameskip, heldout, seed):
-    """Per stage (stage<k>), its held-out segments replayed from their start states: their
-    model-stride (obs, act) lists."""
+def probe_segments(env, preprocessor, frameskip, heldout):
+    """Per stage (stage<k>), its held-out segments replayed from their start states with the
+    seed collect.py played them with, so their kicks replay as collected: their model-stride
+    (obs, act) lists."""
     probes = {}
     for s, held in enumerate(heldout["stages"]):
         obs_seqs, act_seqs = [], []
         for segment in held["segments"]:
             env_actions = np.asarray(segment["actions"], dtype=np.float32)
-            obses, _ = env.rollout(seed, np.asarray(segment["start"], np.float32), env_actions)
+            start = np.asarray(segment["start"], np.float32)
+            obses, _ = env.rollout(EPISODE_SEED, start, env_actions)
             obs, act = model_segment(preprocessor, obses, env_actions, frameskip)
             obs_seqs.append(obs)
             act_seqs.append(act)
