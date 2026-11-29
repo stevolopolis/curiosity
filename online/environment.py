@@ -7,7 +7,7 @@ goal and held-out files beside it, in JSON. Its five parts:
 - collector: the heuristic policy (conf/online/policy/<name>.yaml) that collects its goal pairs
   and held-out segments (online/collect.py);
 - goals: per stage, (start, goal) state pairs, split train (the stream's targets) and eval
-  (online_eval.py's goals); no episode in both;
+  (online_eval.py's goals); no episode in both; no start that already meets its goal;
 - heldout: per stage, segments, a start state and env actions (the held-out losses).
 A stage is the world between two curriculum changes. A state is the agent's xy, then x, y and
 angle per object, then the agent's velocity, as the env's state; a grown object's pose is its
@@ -213,6 +213,12 @@ def validate(env_cfg, steps, chunks_per_target):
                    for i, segment in enumerate(h["segments"])]
         for where, state in states:
             check_state(world, env_cfg, f"{name} {where}", state)
+        for split in ("eval", "train"):
+            for i, pair in enumerate(g[split]):
+                start, goal = np.asarray(pair["start"]), np.asarray(pair["goal"])
+                if world.eval_state(goal, start)["success"]:  # the success eval's own check
+                    raise ValueError(f"{name} goals stage {s} {split} {i}: the start already "
+                                     f"meets the goal (eval_state), a trivial goal")
 
 
 def check_state(world, env_cfg, where, state):

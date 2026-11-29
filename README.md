@@ -129,7 +129,8 @@ held-out files sit beside it, in JSON. `AGENTS.md` has the file formats.
 A state is the agent's xy, then x, y and angle per object, then the agent's velocity. Per stage,
 `online/environment.py: validate` asks for a train pair per target (one every
 chunks_per_target steps and at the stage's change), 150 eval pairs and 100 held-out segments,
-and every state inside the walls with the agent at most 5 px into an object.
+every state inside the walls with the agent at most 5 px into an object, and no pair whose start
+already meets its goal.
 `online_train.py` and `online_eval.py` run it first.
 
 ```bash

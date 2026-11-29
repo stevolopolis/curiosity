@@ -57,6 +57,11 @@ def _eval_pair_in_train(cfg, goals, heldout):
     goals["stages"][0]["train"].append(goals["stages"][0]["eval"][0])
 
 
+def _trivial_goal(cfg, goals, heldout):
+    pair = goals["stages"][0]["eval"][0]
+    pair["goal"] = list(pair["start"])
+
+
 def _nan_action(cfg, goals, heldout):
     heldout["stages"][0]["segments"][0]["actions"][0][0] = float("nan")
 
@@ -98,6 +103,7 @@ def _agent_in_object(cfg, goals, heldout):
         (_two_stage_goals, "goals: 2 stages; the curriculum gives 1"),
         (_no_eval_split, "goals stage 0: needs train, eval"),
         (_eval_pair_in_train, "goals stage 0: eval 0 shares a state with train"),
+        (_trivial_goal, "goals stage 0 eval 0: the start already meets the goal"),
         (_nan_action, r"heldout stage 0 segment 0: actions are \(25, 2\); need finite"),
         (_too_few_train, "goals stage 0: 99 train, fewer than 100"),
         (_too_few_eval, "goals stage 0: 149 eval, fewer than 150"),

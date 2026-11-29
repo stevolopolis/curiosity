@@ -181,11 +181,12 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
     change), so a run never repeats a target;
   - eval pairs >= 150, the n that separated arms in the October noise study;
   - held-out segments >= 100;
-  - every state in the setup's layout, loading into the stage's world with each object inside the
-    walls
-    (at most the walls' 4 px thickness past an inner face) and the agent at most 5 px into it
-    (contact);
-  - no eval pair sharing a state with a train pair, and finite (T, 2) held-out actions.
+  - every state in the setup's layout, loading into the stage's world with each object inside
+    the walls (at most the walls' 4 px thickness past an inner face) and the agent at most 5 px
+    into it (contact);
+  - no eval pair sharing a state with a train pair, and finite (T, 2) held-out actions;
+  - no pair whose start already meets its goal by the env's success check (`eval_state`): such
+    a goal is trivial and inflates success.
 - Collect the goal pairs and held-out segments with the collector, then name the files under
   `goals` and `heldout`. Per stage, the collector plays 25 env steps from seeded random starts
   (the object at a random pose 20 px inside the walls, the agent at rest at a random spot clear
