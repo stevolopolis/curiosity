@@ -202,7 +202,7 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
   - no pair whose start already meets its goal by the env's success check (`eval_state`): such
     a goal is trivial and inflates success.
 - Collect the goal pairs and held-out segments with the collector, then name the files under
-  `goals` and `heldout`. The yaml's `recipe` sets the play, e.g. `{warmup: 50, pair_steps: 50}`.
+  `goals` and `heldout`. The yaml's `recipe` sets the play, e.g. `{warmup: 50, pair_steps: 25}`.
   Per stage, from seeded random rests (every object at a random pose 20 px inside the walls,
   clear of the others, and the agent at rest at a random spot clear of them all), the collector
   plays `warmup` env steps to the start, then `pair_steps` to a pair's goal, or 25 (the
