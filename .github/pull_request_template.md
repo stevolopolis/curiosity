@@ -25,6 +25,7 @@ behaviour quietly. If stacked: the branch this merges into. -->
 - [ ] one yaml, `conf/online/environment/<name>.yaml`, with all five parts: setup, curriculum,
       collector, goals, heldout
 - [ ] its goal and held-out files beside it, in JSON; no episode gives both train and eval pairs
+- [ ] no goal pair whose start already meets its goal (`validate` checks it)
 - [ ] per stage: train pairs >= ceil(the stage's steps / chunks_per_target), eval pairs >= 150,
       held-out segments >= 100
 - [ ] the held-out file from `python -m online.collect <name> <out>`, or its source in the
