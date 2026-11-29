@@ -70,8 +70,9 @@ and merged like any other change.
   - `buffer.py`: the update buffer, AdaJEPA's merged recent-N chunks (`buffer.replay_buffer`).
   - `updaters.py`: what each updater trains. `adajepa`: AdaJEPA's update (`AdaJEPATrainer`);
     `full_layers`: the same on the whole predictor and encoder; `full` (`FullFinetuner`, the
-    default): every module pretraining trained, with `train.py`'s optimizers, lrs and saved
-    optimizer states, on the world model's own loss. The decoder never trains.
+    default): every module pretraining trained, on the world model's own loss, with
+    `train.py`'s optimizers started fresh at a tenth of its lrs, on the last 66 chunks
+    (`buffer/recent66.yaml`; #25). The decoder never trains.
   - `environment.py`: the environment standard: reads an environment's goal and held-out files,
     and `validate`, which `online_train.py` and `online_eval.py` run first.
   - `collect.py`: writes an environment's goal and held-out files from its collector's play.

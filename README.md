@@ -101,7 +101,8 @@ conf/online/train.yaml               root: steps, update_every, chunks_per_targe
 ├─ environment: environment/<name>.yaml   environment=<name>; the world, and beside it its
 │                                    goals (<name>.goals.json) and held-out segments
 │                                    (<name>.heldout.json)
-├─ buffer:   buffer/adajepa.yaml     buffer=<name>; _target_: online.buffer.UpdateBuffer
+├─ buffer:   buffer/adajepa.yaml     buffer=<name>; _target_: online.buffer.UpdateBuffer;
+│                                    updater=full picks buffer/recent66.yaml
 ├─ updater:  updater/full.yaml       updater=<adajepa|full_layers|full>; online/updaters.py
 └─ +experiment=exploration/<frozen|adapting>   @package _global_ overlay; adapting includes frozen
 <ckpt_base_path>/hydra.yaml          the released model's own config (env, frameskip, encoder);

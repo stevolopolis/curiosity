@@ -1,11 +1,16 @@
 # Full finetuning on pretraining's objective (online/updaters.py's FullFinetuner): the encoder,
-# predictor and action and proprio encoders, with train.py's optimizers and the lrs of the
-# release's hydra.yaml (training:); the decoder stays frozen. online_train.py passes the world
-# model (wm).
+# predictor and action and proprio encoders, with train.py's optimizers started fresh at a tenth
+# of the lrs of the release's hydra.yaml (training:), on the recent66 buffer; the decoder stays
+# frozen. #25 picked this recipe: contact play on the square keeps MPC success above step 0's.
+# online_train.py passes the world model (wm).
+defaults:
+  - override /buffer@_global_.buffer: recent66  # the root's buffer; adajepa keeps recent5
+  - _self_
+
 _target_: online.updaters.FullFinetuner
-predictor_lr: 5e-4            # AdamW
-encoder_lr: 1e-5              # Adam
-action_encoder_lr: 5e-4       # one AdamW on the action and proprio encoders
+predictor_lr: 5e-5            # AdamW; the release trained at 5e-4
+encoder_lr: 1e-6              # Adam; 1e-5
+action_encoder_lr: 5e-5       # one AdamW on the action and proprio encoders; 5e-4
 steps: 1                      # optimizer steps per update; 0: frozen
 persistent_optimizer: true    # the optimizers last the run; false builds fresh ones per update
-ckpt_path: ${ckpt_base_path}/checkpoints/model_${model_epoch}.pth  # optimizer states; null: fresh
+ckpt_path: null               # optimizer states to resume (a checkpoint's path); null: all fresh
