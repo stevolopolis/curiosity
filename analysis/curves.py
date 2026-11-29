@@ -6,7 +6,9 @@ Each figure has a panel per shape group of the first run's config (shape_groups:
 and a line per run, coloured by the run's place in the arguments (the dataviz reference
 palette's slots, as behaviour.py's), with a legend and a label at each line's end.
 - success: the group's share of goals reached, pooled over its shapes, with a 95% Wilson
-  interval;
+  interval, on 0 to 1. The oracle cap (success/oracle.json, from oracle_eval_hanqi.py: the same
+  goals planned with the simulator as the model) is a dashed line: one in neutral ink when every
+  run that has the file has the same results, else one per run in its colour;
 - held-out error: the group's z_loss (the mean of its shapes', as online/evals.py takes it), on
   a log scale, with a band of +-2 standard errors (each shape's over its segments, combined).
 A partial last line of heldout.jsonl, from a run still training, is left out.
@@ -66,6 +68,30 @@ def _success(run, groups):
     return out
 
 
+def _oracle(run):
+    """success/oracle.json's per-shape successes, or None without the file."""
+    path = run / "success" / "oracle.json"
+    return json.loads(path.read_text())["successes"] if path.exists() else None
+
+
+def _caps(runs, titles, groups):
+    """The oracle caps to draw: (label, colour, {group: (reached, goals)}) each. One in neutral
+    ink when every run with an oracle.json has the same results, else one per such run."""
+    oracles = [_oracle(r) for r in runs]
+    for run, successes in zip(runs, oracles):
+        if successes is None:
+            print(f"{run}: no success/oracle.json, no cap for it", file=sys.stderr)
+    found = [(t, i, o) for i, (t, o) in enumerate(zip(titles, oracles)) if o is not None]
+    shared = len({json.dumps(o, sort_keys=True) for _, _, o in found}) == 1
+    caps = []
+    for title, i, successes in found[:1] if shared else found:
+        counts = {g: (sum(sum(successes[s]) for s in shapes),
+                      sum(len(successes[s]) for s in shapes)) for g, shapes in groups.items()}
+        caps.append(("oracle (simulator as model)" if shared else f"oracle ({title})",
+                     SECONDARY if shared else CATEGORICAL[i], counts))
+    return caps
+
+
 def _heldout(run, groups):
     """Per group: (steps, z_loss, low, high), one point per complete heldout.jsonl row; {}
     before the first."""
@@ -95,9 +121,10 @@ def _se(values):
     return values.std(ddof=1) / np.sqrt(len(values))
 
 
-def _figure(out, runs, groups, curves, ylabel, log=False):
-    """A panel per group, a line per run (none for a run without points), its band shaded; the
-    y axis shared across panels; the end labels placed once the layout is final."""
+def _figure(out, runs, groups, curves, ylabel, log=False, caps=(), ylim=None):
+    """A panel per group, a line per run (none for a run without points), its band shaded, and
+    a dashed line per cap, labelled with its count; the y axis shared across panels; the end
+    labels placed once the layout is final."""
     fig, axes = plt.subplots(1, len(groups), figsize=(5.2 * len(groups), 3.8), sharey=True,
                              facecolor=SURFACE, squeeze=False)
     ends = {}  # per panel, each line's end, for its label
@@ -113,6 +140,14 @@ def _figure(out, runs, groups, curves, ylabel, log=False):
             ax.plot(steps, y, color=colour, lw=2, marker="o", ms=5, label=title,
                     markeredgecolor=SURFACE, markeredgewidth=1)  # a surface ring on overlaps
             ends[ax].append((steps[-1], y[-1], title))
+        for label, colour, counts in caps:
+            reached, goals = counts[group]
+            ax.axhline(reached / goals, color=colour, lw=1.5, ls=(0, (4, 3)), label=label)
+            ax.annotate(f"{reached}/{goals}", (0.01, reached / goals), xytext=(0, 4),
+                        xycoords=("axes fraction", "data"), textcoords="offset points",
+                        color=SECONDARY, fontsize=9, va="bottom")
+        if ylim:
+            ax.set_ylim(*ylim)
         ax.set_title(f"{GROUP_TITLES.get(group, group)} ({', '.join(shapes)})", color=INK,
                      fontsize=11, loc="left")
         ax.set_xlabel("step", color=SECONDARY)
@@ -131,7 +166,7 @@ def _figure(out, runs, groups, curves, ylabel, log=False):
     axes[0][0].set_ylabel(ylabel, color=SECONDARY)
     handles, labels = axes[0][0].get_legend_handles_labels()
     fig.legend(handles, labels, loc="upper right", frameon=False, labelcolor=INK, fontsize=9,
-               ncol=len(runs))
+               ncol=len(handles))
     fig.tight_layout(rect=(0, 0, 1, 0.93))
     for ax, panel_ends in ends.items():
         _end_labels(fig, ax, panel_ends)
@@ -160,7 +195,7 @@ def main(argv):
     titles = [a.split("=", 1)[1] if "=" in a else Path(a).name for a in args]
     groups = _shape_groups(runs[0])
     _figure(f"{prefix}-success.png", titles, groups, [_success(r, groups) for r in runs],
-           "share of goals reached")
+           "share of goals reached", caps=_caps(runs, titles, groups), ylim=(0, 1))
     _figure(f"{prefix}-heldout.png", titles, groups, [_heldout(r, groups) for r in runs],
            "held-out one-step error (z_loss)", log=True)
 
