@@ -1,14 +1,16 @@
-"""Success of one checkpoint step of an online run: frozen MPC on the run's eval goals.
+"""Success of one checkpoint step of an online run: frozen MPC on its environment's eval goals.
 
-The goals are those online_train.py kept out of the stream: per shape of the run's shape_groups,
-plan.py's draw of goals.n_goals from goals.seed, read from the run's own config. Each shape's
-CEM draws restart from goals.seed, so every step plans with the same draws. The result goes to
-<run_dir>/success/step<step>.json; a step whose file exists is skipped, so one SLURM array task
-per step can be requeued. A new result is also logged into the training's wandb run, while it
-trains or after: the success rate per shape and per group, at its step, as one more writer in
-wandb's shared mode. Not when WANDB_MODE is disabled or offline, or the run did not log online.
-Then it prints the run's table: per step and group, successes and the paired sign test against
-step 0. With step=null it prints the table alone. With step=watch it scores each checkpoint as it
+The goals are the eval pairs of the run's environment (its config's environment block,
+online/environment.py, which checks it first) for the stage current at the step; the checkpoint
+at a change's step is scored on the new stage, before any training in its world. MPC from each
+pair's start state to its goal state, the goal frame rendered from the goal state. CEM's draws
+restart from `seed`, so every step plans with the same draws. The result goes to
+<run_dir>/success/step<step>.json; a step whose file exists is skipped, so one SLURM array task per
+step can be requeued. A new result is also logged into the training's wandb run, while it trains
+or after: the success rate on the stage's goals (success/stage<k>), at its step, as one more
+writer in wandb's shared mode. Not when WANDB_MODE is disabled or offline, or the run did not log
+online. Then it prints the run's table: per step, successes and the paired sign test against step
+0. With step=null it prints the table alone. With step=watch it scores each checkpoint as it
 appears, polling the run dir, until <run_dir>/done marks the run's end and every checkpoint is
 scored.
 
@@ -29,6 +31,7 @@ import wandb
 from omegaconf import OmegaConf
 
 from env.venv import SubprocVectorEnv
+from online.environment import load, stage, stage_world, validate
 from online.success import compare_to_step0, make_workspace, read_successes, success_eval
 from plan import load_model, segments_dset
 
@@ -53,31 +56,26 @@ def _evaluate(cfg, run_dir, run_cfg, step):
     plan_dict = OmegaConf.to_container(OmegaConf.merge(plan_cfg, {"planner": cfg.planner}))
     for key in ("defaults", "hydra"):
         plan_dict.pop(key)
-    goals = run_cfg.goals
-    shapes = [s for group in run_cfg.shape_groups.values() for s in group]
-    envs = {}
+    env_cfg = run_cfg.environment
+    s = stage(env_cfg.curriculum, step, run_cfg.steps)
+    pairs = load(env_cfg, "goals")["stages"][s]["eval"]
+    envs = SubprocVectorEnv(
+        [
+            lambda: gym.make(model_cfg.env.name, *model_cfg.env.args, **model_cfg.env.kwargs)
+            for _ in pairs
+        ]
+    )
     try:
-        for shape in shapes:
-            envs[shape] = SubprocVectorEnv(
-                [
-                    lambda: gym.make(
-                        model_cfg.env.name, *model_cfg.env.args, **model_cfg.env.kwargs
-                    )
-                    for _ in range(goals.n_goals)
-                ]
-            )
-        workspaces = {
-            s: make_workspace(plan_dict, wm, dset, envs[s], model_cfg, run_cfg.data_root, s, goals)
-            for s in shapes
-        }
+        world = stage_world(env_cfg, s)
+        ws = make_workspace(plan_dict, wm, dset, envs, model_cfg, pairs, world, cfg.seed)
         t0 = time.perf_counter()
-        successes = success_eval(workspaces, goals.seed)
+        successes = success_eval(ws, cfg.seed)
         t_eval = time.perf_counter() - t0
     finally:
-        for env in envs.values():
-            env.close()  # stop the workers, else the exit hangs
+        envs.close()  # stop the workers, else the exit hangs
     row = {
         "step": step,
+        "stage": s,
         "successes": successes,
         "gpu": torch.cuda.get_device_name() if device == "cuda" else "cpu",
         "t_eval_s": t_eval,
@@ -125,8 +123,8 @@ def _summary(latest, done, row):
     }
 
 
-def _log_success(run_dir, run_cfg, step, by_shape, groups):
-    """Log the step's success rates into the training's wandb run, beside its other writers. Any
+def _log_success(run_dir, run_cfg, step, result):
+    """Log the step's success rate into the training's wandb run, beside its other writers. Any
     writer's attach shows the run as running, and one that exits without finishing it leaves it
     so, then crashed. So an eval finishes the run once training is done: by online_train.py's done
     mark, or for a run from before the mark, by its state."""
@@ -145,9 +143,8 @@ def _log_success(run_dir, run_cfg, step, by_shape, groups):
     _attach(run_dir, run_cfg, run_id, step, finished)
     wandb.define_metric("step", summary="none")  # leave the run's summary step to training
     wandb.define_metric("*", step_metric="step")  # plot on the logged step; shared drops step=
-    row = {"step": step, **{f"success/{s}": sum(v) / len(v) for s, v in by_shape.items()}}
-    for r in (r for r in groups if r["step"] == step):
-        row[f"success/{r['group']}"] = r["successes"] / r["n"]  # pool its shapes' goals
+    succ = result["successes"]
+    row = {"step": step, f"success/stage{result['stage']}": sum(succ) / len(succ)}
     wandb.log(row)
     wandb.summary.update(_summary(latest, done, row))
     wandb.finish()
@@ -160,9 +157,7 @@ def _log_success(run_dir, run_cfg, step, by_shape, groups):
 def _score(cfg, run_dir, run_cfg, step):
     """Evaluate the step, unless its file exists, and log a new result into the training's run."""
     if _evaluate(cfg, run_dir, run_cfg, step):
-        successes = read_successes(run_dir)
-        groups = compare_to_step0(successes, run_cfg.shape_groups)
-        _log_success(run_dir, run_cfg, step, successes[step], groups)
+        _log_success(run_dir, run_cfg, step, read_successes(run_dir)[step])
 
 
 def _watch(cfg, run_dir, run_cfg):
@@ -183,18 +178,15 @@ def _watch(cfg, run_dir, run_cfg):
 def main(cfg: OmegaConf):
     run_dir = Path(cfg.run_dir)
     run_cfg = OmegaConf.load(run_dir / ".hydra" / "config.yaml")
+    validate(run_cfg.environment, run_cfg.steps, run_cfg.chunks_per_target)
     if cfg.step == "watch":
         _watch(cfg, run_dir, run_cfg)
     elif cfg.step is not None:
         _score(cfg, run_dir, run_cfg, cfg.step)
-    successes = read_successes(run_dir)
-    groups = compare_to_step0(successes, run_cfg.shape_groups)
-    for step, by_shape in successes.items():
-        line = f"step={step} " + " ".join(f"{s}={sum(v)}" for s, v in by_shape.items())
-        for row in (r for r in groups if r["step"] == step):
-            line += f" {row['group']}={row['successes']}/{row['n']}"
-            if row["p"] is not None:
-                line += f" (lost {row['lost']}, gained {row['gained']}, p={row['p']:.2g})"
+    for row in compare_to_step0(read_successes(run_dir)):
+        line = f"step={row['step']} stage{row['stage']}={row['successes']}/{row['n']}"
+        if row["p"] is not None:
+            line += f" (lost {row['lost']}, gained {row['gained']}, p={row['p']:.2g})"
         log.info(line)
 
 

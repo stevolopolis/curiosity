@@ -1,5 +1,5 @@
-"""Success of an online run's checkpoints: frozen MPC on the run's eval goals, and a paired sign
-test of each step against step 0 on the same goals."""
+"""Success of an online run's checkpoints: frozen MPC on its environment's eval goals, and a
+paired sign test of each step against step 0 on the same goals."""
 
 import copy
 import json
@@ -7,26 +7,46 @@ import os
 import tempfile
 from pathlib import Path
 
+import numpy as np
 import torch
 from scipy.stats import binomtest
 
+from online.environment import to_prepare
 from plan import PlanWorkspace
 
 
-def make_workspace(plan_dict, wm, dset, env, model_cfg, data_root, shape, goals):
-    """plan.py's MPC workspace on the shape's eval goals (goals.seed, goals.n_goals: plan.py's
-    draw, which online_train.py keeps out of the stream), sharing the live wm."""
+class _PairWorkspace(PlanWorkspace):
+    """PlanWorkspace on (start, goal) state pairs in one world (stage_world's: its objects):
+    each pair's start and goal frames show its states (to_prepare)."""
+
+    def __init__(self, pairs, world, **kwargs):
+        self._pairs, self._world = pairs, world
+        super().__init__(**kwargs)
+
+    def prepare_targets(self):
+        self.state_0 = np.asarray([p["start"] for p in self._pairs], dtype=np.float32)
+        self.state_g = np.asarray([p["goal"] for p in self._pairs], dtype=np.float32)
+        self.env.update_env([self._world] * len(self._pairs))
+        obs_0, _ = self.env.prepare(self.eval_seed, self.state_0)
+        sim_hz = self.env.get_env_attr("sim_hz")[0]
+        obs_g, _ = self.env.prepare(self.eval_seed, to_prepare(self.state_g, sim_hz))
+        self.obs_0 = {k: v[:, None] for k, v in obs_0.items()}
+        self.obs_g = {k: v[:, None] for k, v in obs_g.items()}
+        self.gt_actions = None
+
+
+def make_workspace(plan_dict, wm, dset, env, model_cfg, pairs, world, seed):
+    """plan.py's MPC workspace on the (start, goal) state pairs of one world (stage_world's, plain
+    dicts: sent to the workers), sharing the live wm; env holds one env per pair."""
     cfg_dict = copy.deepcopy(plan_dict)  # PlanWorkspace rescales the planner config in place
-    cfg_dict.update(
-        seed=goals.seed,
-        n_evals=goals.n_goals,
-        eval_data_path=os.path.join(data_root, f"val_{shape}", "plan_targets.pkl"),
-    )
+    cfg_dict.update(seed=seed, n_evals=len(pairs), goal_source="pairs")
     cwd = os.getcwd()
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)  # PlanWorkspace dumps plan_targets.pkl into the cwd; keep it out
         try:
-            ws = PlanWorkspace(
+            ws = _PairWorkspace(
+                pairs,
+                world,
                 cfg_dict=cfg_dict,
                 wm=wm,
                 dset=dset,
@@ -41,23 +61,20 @@ def make_workspace(plan_dict, wm, dset, env, model_cfg, data_root, shape, goals)
     return ws
 
 
-def success_eval(workspaces, seed):
-    """MPC with the current weights: success per goal, by shape, in goal order. Each shape's CEM
-    draws restart from `seed` on a forked RNG, so every checkpoint plans with the same draws."""
-    successes = {}
-    for shape, ws in workspaces.items():
-        with torch.random.fork_rng():
-            torch.manual_seed(seed)
-            actions, action_len = ws.planner.plan(obs_0=ws.obs_0, obs_g=ws.obs_g)
-        _, succ, _, _ = ws.evaluator.eval_actions(actions.detach(), action_len)
-        successes[shape] = [bool(s) for s in succ]
-    return successes
+def success_eval(ws, seed):
+    """MPC with the current weights: success per goal, in goal order. CEM's draws restart from
+    `seed` on a forked RNG, so every checkpoint plans with the same draws."""
+    with torch.random.fork_rng():
+        torch.manual_seed(seed)
+        actions, action_len = ws.planner.plan(obs_0=ws.obs_0, obs_g=ws.obs_g)
+    _, succ, _, _ = ws.evaluator.eval_actions(actions.detach(), action_len)
+    return [bool(s) for s in succ]
 
 
 def read_successes(run_dir):
-    """The run's evaluated steps, in order: {step: {shape: successes}} from success/step<k>.json."""
+    """The run's evaluated steps, in order: {step: its success/step<k>.json row}."""
     rows = [json.loads(p.read_text()) for p in (Path(run_dir) / "success").glob("step*.json")]
-    return {r["step"]: r["successes"] for r in sorted(rows, key=lambda r: r["step"])}
+    return {r["step"]: r for r in sorted(rows, key=lambda r: r["step"])}
 
 
 def sign_test(base, other):
@@ -70,18 +87,16 @@ def sign_test(base, other):
     return lost, gained, p
 
 
-def compare_to_step0(successes, shape_groups):
-    """Per step and shape group: successes of n goals (its shapes' goals pooled), and the sign
-    test against step 0 on those goals (None before step 0 is evaluated)."""
-    table = []
-    for step, by_shape in successes.items():
-        for group, shapes in shape_groups.items():
-            pooled = [x for s in shapes for x in by_shape[s]]
-            lost = gained = p = None
-            if 0 in successes:
-                lost, gained, p = sign_test([x for s in shapes for x in successes[0][s]], pooled)
-            table.append(
-                {"step": step, "group": group, "successes": sum(pooled), "n": len(pooled),
-                 "lost": lost, "gained": gained, "p": p}
-            )
+def compare_to_step0(rows):
+    """Per evaluated step: successes of n goals, and the sign test against step 0 on the same
+    goals (None before step 0 is evaluated, or on another stage's goals)."""
+    base, table = rows.get(0), []
+    for step, row in rows.items():
+        lost = gained = p = None
+        if base is not None and base["stage"] == row["stage"]:
+            lost, gained, p = sign_test(base["successes"], row["successes"])
+        table.append(
+            {"step": step, "stage": row["stage"], "successes": sum(row["successes"]),
+             "n": len(row["successes"]), "lost": lost, "gained": gained, "p": p}
+        )
     return table

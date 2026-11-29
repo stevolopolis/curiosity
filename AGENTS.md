@@ -20,32 +20,35 @@ and merged like any other change.
 - `plan.py`: planning evals (Hydra; `conf/adajepa_plan_{cem,gd}_{pushobj,maze,diversemaze}.yaml`).
 - `train.py`: world-model training (`conf/train.yaml`).
 - `online_train.py`: the online phase. AdaJEPA adapts on a stream of targets and is never reset
-  (Hydra; `conf/online/train.yaml`). A scenario, `conf/online/scenario/<name>.yaml`, lists
-  blocks of targets by shape; a policy, `conf/online/policy/<name>.yaml`, picks each env action.
+  (Hydra; `conf/online/train.yaml`). An environment, `conf/online/environment/<name>.yaml`, is
+  the world, its goals and its held-out segments ([Adding an
+  environment](#adding-an-environment)); its train goals are the stream's targets, one every
+  `chunks_per_target` steps. A policy, `conf/online/policy/<name>.yaml`, picks each env action.
   The run lasts `steps` loop steps, a chunk of one model step each. The buffer
   (`conf/online/buffer/`) takes every chunk; every `update_every` steps the updater
   (`conf/online/updater/`; `online/updaters.py`) runs once on its batch. A new buffer keeps
   `chunks()`: policies' `observe` reads it. Per step it logs the update's loss terms on its batch
-  and the env steps with a contact (`explore/contact_steps`), and on held-out segments of every
-  shape every `heldout.every` steps; it saves checkpoints in the released format every
-  `checkpoint_every` steps and at the last, and video clips of the stream. The scenario's `reset` picks the
-  world: `per_task` restarts the env per target and empties the buffer; `never` runs one world
-  of one shape, each target starting where the last ended (`square_continuous.yaml`). There the
-  loop clips each action into the arena and puts back a block pushed out through a wall.
+  and the env steps with a contact (`explore/contact_steps`). At step 0, every `eval.every` steps
+  and at the last (the `eval` block), it logs them on each stage's held-out segments and saves a
+  checkpoint in the released format; `eval.every: null` keeps step 0's held-out terms alone. It also
+  saves video clips of the stream. `reset` picks how the world runs: `never` (the default) runs
+  one world, each target starting where the last ended; there the loop clips each action into
+  the arena and puts back a block pushed out through a wall. `per_task` restarts the env at each
+  target's start state and empties the buffer.
   An experiment's settings are `conf/online/experiment/<experiment>/<name>.yaml`, run as
   `+experiment=<experiment>/<name>`, e.g. `+experiment=exploration/frozen policy=infogain
-  scenario=square_continuous`.
-- `online_eval.py`: frozen-MPC success of one checkpoint step of an online run on the goals the
-  stream left out, to `<run_dir>/success/step<k>.json` and into the training's wandb run, while
-  it trains or after; one job per step, or with `step=watch` one job that scores each checkpoint
-  as it is saved until the run is done (Hydra; `conf/online/eval.yaml`). With `step=null` it
-  prints the run's table: successes per step and shape group, with a paired sign test against
-  step 0.
+  environment=square`.
+- `online_eval.py`: frozen-MPC success of one checkpoint step of an online run on its
+  environment's eval goals for the stage current at the step, to
+  `<run_dir>/success/step<k>.json` and into the training's wandb run, while it trains or after;
+  one job per step, or with `step=watch` one job that scores each checkpoint as it is saved
+  until the run is done (Hydra; `conf/online/eval.yaml`). With `step=null` it prints the run's
+  table: successes per step, with a paired sign test against step 0.
 - `online/`: their plug-ins and helpers.
   - `policies.py`: the data-collection policies: `GoalPolicy` (CEM toward the target's goal
-    frame), `RandomPolicy`, `ContactPolicy` (scripted contact play: go behind the block, push
-    it, repeat). In a never-reset world, `arena_projection` makes CEM plan only the actions the
-    env executes.
+    frame), `RandomPolicy`, `ContactPolicy` (scripted contact play: pick an object, go behind
+    it, push it, repeat). In a never-reset world, `arena_projection` makes CEM plan only the
+    actions the env executes, and `put_back` moves each object pushed out through a wall back.
   - `curiosity.py`: exploration policies, CEM on a learned intrinsic score (`PredErrorPolicy`,
     `DisagreePolicy`; `PredictionDisagreePolicy` and `ProgressPolicy`, whose heads read the
     predictor's predicted next token), after an optional contact-play warm-up (`warmup`).
@@ -66,16 +69,22 @@ and merged like any other change.
     `full_layers`: the same on the whole predictor and encoder; `full` (`FullFinetuner`, the
     default): every module pretraining trained, with `train.py`'s optimizers, lrs and saved
     optimizer states, on the world model's own loss. The decoder never trains.
-  - `stream.py`: the target pools and draws, and segment replay. The eval goals' and the
-    held-out segments' episodes stay out of the stream.
+  - `environment.py`: the environment standard: reads an environment's goal and held-out files,
+    and `validate`, which `online_train.py` and `online_eval.py` run first.
+  - `collect.py`: writes an environment's goal and held-out files from its collector's play.
+  - `stream.py`: the stream's targets, drawn from the environment's train goals, and the
+    held-out segments' replay.
   - `evals.py`: the world model's loss terms on the update buffer and held-out segments, and the
     held-out latents' std and effective rank.
   - `video.py`: the stream's clips, with the task's goal drawn in.
-  - `success.py`: the success eval's workspaces, and the paired sign test against step 0.
+  - `success.py`: the success eval's workspace on (start, goal) state pairs, and the paired sign
+    test against step 0.
 - `analysis/`: scripts that read online runs' outputs (run dirs given as arguments):
   - `behaviour.py`: each run's behaviour from `stream.jsonl` (block motion, ‖a‖, wall pushes,
-    corner parking) as a markdown table, and figures of sliding-window ‖a‖, block motion, the
-    one-step prediction error and the disagreement (`updates.jsonl`) over the stream;
+    corner parking, contact steps per object and between objects, each object's arena
+    coverage) as a markdown table, the agent's contact steps per part of the objects and the
+    object-object contact steps per stage (`--parts`), and figures of sliding-window ‖a‖, block
+    motion, the one-step prediction error and the disagreement (`updates.jsonl`) over the stream;
   - `behaviour_gif.py`: an animated grid of the runs' streams from their video clips.
   - Both read runs still training: `STEPS=<k>` limits every run to its first k steps.
 - `planning/`:
@@ -93,6 +102,8 @@ and merged like any other change.
   `vit.py` (the predictor), `vqvae.py` and `decoder/`, `dino.py` (a DINOv2 encoder).
 - `env/`: `pusht/` (Push-T and the PushObj shapes), `pointmaze/`, `wall/`, `deformable_env/`.
 - `datasets/`: dataset loaders, one per env.
+- `tests/`: CPU tests, `python -m pytest tests` from the repo root: every environment meets the
+  standard.
 - Checkpoints go in `checkpoints/`, data in `data/`, outputs in `eval_outputs/`; all are
   gitignored. `README.md` links the downloads.
 
@@ -121,8 +132,8 @@ and merged like any other change.
 - An online run, from the repo root:
 
   ```bash
-  python online_train.py policy=goal scenario=square \
-      ckpt_base_path=$PWD/checkpoints/pushobj_shape_shift data_root=$PWD/data/pushobj_eval
+  python online_train.py policy=goal environment=square reset=per_task \
+      ckpt_base_path=$PWD/checkpoints/pushobj_shape_shift
   ```
 
   It logs in wandb's shared mode, so later jobs can log into the same run;
@@ -130,6 +141,80 @@ and merged like any other change.
 - `plan.py`'s `load_ckpt` builds a DINOv2 encoder on every load, though no released checkpoint
   uses one. `models/dino.py` pins the hub load to commit `81b2b64`: hub `main` uses
   `float | None` annotations, which fail on Python 3.9. Keep the pin.
+
+## Adding an environment
+
+An environment is one yaml, `conf/online/environment/<name>.yaml`, with its goal and held-out
+files beside it, in JSON. It has five parts:
+
+```yaml
+name: square
+setup:                        # the world at step 0: its objects, each of PushT's shapes
+  objects: [{shape: square}]  # (square, T, circle, ...), at scale 40, e.g. square_circle's
+                              # [{shape: square}, {shape: circle}]
+curriculum: []                # changes to the world at fractions of `steps`
+collector: contact            # the heuristic policy (conf/online/policy/) that collects its
+                              # goal pairs and held-out segments
+goals: square.goals.json      # per stage: (start, goal) state pairs, split train / eval
+heldout: square.heldout.json  # per stage: segments, a start state and env actions
+```
+
+- A stage is the world between two curriculum changes; `[]` gives one stage. A change is
+  `{at: <fraction in (0, 1)>, change: <type>, object: <index in setup.objects>, ...}`. It lands
+  at loop step ceil(at x `steps`), where a target starts too, so a target lies in one stage.
+  `stage_world(env_cfg, k)` is stage k's world, the same in every run. The types:
+  - `grow` (with `seed: <int>`): attach an equilateral triangle outward on a boundary edge of
+    the object, the edge drawn by `random.Random(seed)` among those whose triangle overlaps and
+    touches the object nowhere else. The triangle is one more part of the same body (mass at its
+    density, centre of gravity and moment updated); the body frame, and so every old part,
+    stays put. A never-reset run grows the object in place; if the triangle crosses a wall, the
+    object is shifted back, and if the agent then sinks more than 5 px into it, the agent is
+    moved out (an intervention). e.g. `square_growing`: three growths, at 0.25, 0.5 and 0.75.
+  - `reshape` (with `shape: <a shape of PushTEnv.add_shape>`): rebuild the object as the shape
+    at angle 0, keeping its position, velocity and mass, with the shape's moment; growths go. A
+    never-reset run reshapes it in place; if the new outline crosses a wall, the object is
+    shifted back; if it then sinks more than 5 px into another object, it moves by the smallest
+    translation that also clears the others by 1 px; an agent more than 5 px in is moved out
+    (an intervention). e.g. `square_circle_triangle`: the circle becomes an equilateral
+    triangle of its area (side 121.6 px) at 0.5.
+- At a change, the stream row's `change` records it: its type, object, what it made, the shift,
+  the agent's move and the states before and after.
+- A state is the agent's xy, then x, y and angle per object, then the agent's velocity: 7
+  numbers for one object, 10 for two, as the env's state. A grown object's pose is its body
+  frame's, the setup object's own. The success check (`eval_state`) asks every object within
+  20 px of its goal xy (the agent's xy counted with it) and 20° of its goal angle; a circle's
+  angle is free, a triangle's counts.
+- `goals`: `{"stages": [{"train": [...], "eval": [...]}]}`, each pair `{"start": <state>,
+  "goal": <state>}`. Train pairs are the stream's targets; eval pairs are `online_eval.py`'s
+  goals. No episode gives pairs to both.
+- `heldout`: `{"stages": [{"segments": [...]}]}`, each segment `{"start": <state>, "actions":
+  [[x, y], ...]}` in env units; the held-out losses replay them.
+- Per stage, `validate` asks for:
+  - train pairs >= the stage's targets (one every `chunks_per_target` steps and at its
+    change), so a run never repeats a target;
+  - eval pairs >= 150, the n that separated arms in the October noise study;
+  - held-out segments >= 100;
+  - every state in the setup's layout, loading into the stage's world with each object inside
+    the walls (at most the walls' 4 px thickness past an inner face), no two objects more than
+    5 px into each other, and the agent at most 5 px into any (contact);
+  - no eval pair sharing a state with a train pair, and finite (T, 2) held-out actions;
+  - no pair whose start already meets its goal by the env's success check (`eval_state`): such
+    a goal is trivial and inflates success.
+- Collect the goal pairs and held-out segments with the collector, then name the files under
+  `goals` and `heldout`. The yaml's `recipe` sets the play, e.g. `{warmup: 50, pair_steps: 50}`.
+  Per stage, from seeded random rests (every object at a random pose 20 px inside the walls,
+  clear of the others, and the agent at rest at a random spot clear of them all), the collector
+  plays `warmup` env steps to the start, then `pair_steps` to a pair's goal, or 25 (the
+  release's) for a held-out segment's actions. An episode is drawn again when its start or end
+  fails the state check or its start already meets its end; each split draws from its own seed:
+
+  ```bash
+  python -m online.collect <name> conf/online/environment/<name> \
+      [--train 100 --eval 150 --heldout 100 --seed 0]  # <name>.goals.json, <name>.heldout.json
+  ```
+
+- Run the test: `python -m pytest tests`. It validates every environment with
+  `conf/online/train.yaml`'s `steps` and `chunks_per_target`.
 
 ## Process
 
@@ -178,11 +263,13 @@ and merged like any other change.
     with itself).
 
   What a run shows (finite losses, a policy acting) is read off the real runs, not checked on
-  its own. A path that is off by default is checked by reading its diff. There is no committed
-  test suite.
+  its own. A path that is off by default is checked by reading its diff. The committed tests,
+  `tests/`, check every environment against the standard; a PR runs them in its checks (there is
+  no CI).
 - The body follows `.github/pull_request_template.md`: `## What`, `## Changes`,
   `## Notes for review` (each review finding and what was done about it) and `## Checks`. An
-  experiment's PR adds `## Results`.
+  experiment's PR adds `## Results`; a PR that adds or changes an environment ticks the
+  template's environment checklist.
 - A fix after review is a new commit on top.
 - Stack a PR on an unmerged branch rather than wait for a merge. A stacked PR merges into the
   branch below it, not `main`: retarget it to `main` right after the one below merges.

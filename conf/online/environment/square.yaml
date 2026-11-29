@@ -1,0 +1,11 @@
+# the new shape alone: one square block; the goals and held-out segments are the release's
+# val_square draws the runs before the standard used (eval: 150 from seed 100; held-out: 100
+# from seed 0; train: the segments of the other episodes)
+name: square
+setup:                        # the world at step 0
+  objects: [{shape: square}]
+curriculum: []                # changes to the world at fractions of `steps`; none yet
+collector: contact            # the heuristic policy (conf/online/policy/) that collects its
+                              # held-out segments (online/collect.py)
+goals: square.goals.json      # per stage: (start, goal) state pairs, split train / eval
+heldout: square.heldout.json  # per stage: segments, a start state and env actions

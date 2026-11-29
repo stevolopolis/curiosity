@@ -7,6 +7,5 @@ defaults:
 
 updater:
   steps: 1
-checkpoint_every: 500
-heldout:
+eval:
   every: 500

@@ -1,0 +1,19 @@
+# square_circle's two objects, the trained square (side 80 px) and a circle of its area; at 50% of
+# the steps the circle becomes an equilateral triangle of the same area (side
+# sqrt(4 * 6400 / sqrt(3)) = 121.6 px) at angle 0, keeping its position, velocity and mass: 2
+# stages. The goals and held-out segments are the collector's play from seeded random rests, per
+# stage, by the recipe (python -m online.collect square_circle_triangle
+# conf/online/environment/square_circle_triangle --train 200): 200 train and 150 eval pairs, 100
+# segments per stage; stage 0's are square_circle's (the same world and seeds).
+name: square_circle_triangle
+setup:                        # the world at step 0
+  objects: [{shape: square}, {shape: circle}]
+curriculum:                   # changes to the world at fractions of `steps`
+  - {at: 0.5, change: reshape, object: 1, shape: triangle}
+collector: contact            # the heuristic policy (conf/online/policy/) that collects its goal
+                              # pairs and held-out segments (online/collect.py)
+recipe:                       # online/collect.py's play; the held-out segments are 25 steps
+  warmup: 50                  # env steps played from a random rest to a start
+  pair_steps: 50              # env steps from a pair's start to its goal
+goals: square_circle_triangle.goals.json      # per stage: (start, goal) state pairs, train / eval
+heldout: square_circle_triangle.heldout.json  # per stage: segments, a start state and env actions

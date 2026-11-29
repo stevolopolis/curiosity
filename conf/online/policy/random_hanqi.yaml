@@ -1,3 +1,3 @@
 # Hanqi's starting policy: random.yaml's N(0, 1) model actions, one draw per chunk, with observe
 _target_: online.policies_hanqi.RandomObservePolicy
-name: random_hanqi            # names the run dir: <name>-<scenario>_seed<seed>
+name: random_hanqi            # names the run dir: <name>-<environment>_seed<seed>
