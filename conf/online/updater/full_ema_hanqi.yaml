@@ -1,0 +1,9 @@
+# updater=full with the world model holding an exponential moving average (EMA) of the weights
+# it trains, between updates (online/updaters_hanqi.py's EMAFullFinetuner): the checkpoints,
+# held-out losses and success evals read the EMA; the optimizers step the raw weights
+defaults:
+  - full
+  - _self_
+
+_target_: online.updaters_hanqi.EMAFullFinetuner
+ema_decay: 0.998              # per update: the EMA's half-life is about 350 updates
