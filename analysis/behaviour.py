@@ -312,17 +312,15 @@ def _figure(cols, rows, height):
     return fig, axes
 
 
-def _finish(fig, axes, cols, labels, end, out, log=False, legend=None):
+def _finish(fig, axes, cols, labels, end, out, log=False):
     """Title, label and style _figure's axes, steps 0 to end with the warm-up's end dashed at step
-    100, y linear from 0 or log (ticks at 1, 2, 5 per decade); save the figure to out. legend:
-    extra Axes.legend arguments, e.g. a place outside the axes."""
+    100, y linear from 0 or log (ticks at 1, 2, 5 per decade); one legend below the panels names
+    the runs (none for a single run); save the figure to out."""
     from matplotlib import ticker
 
     for j, col in enumerate(cols):
         axes[0, j].set_title(col["title"], color=INK, fontsize=10, loc="left")
         axes[-1, j].set_xlabel("step", color=MUTED, fontsize=9)
-        axes[0, j].legend(fontsize=8, labelcolor=INK, facecolor=SURFACE, edgecolor=SURFACE,
-                          framealpha=0.9, **(legend or {}))  # over the lines it may cover
     for i, label in enumerate(labels):
         axes[i, 0].set_ylabel(f"{label} ({WINDOW}-step window)", color=MUTED, fontsize=9)
     for ax in axes.flat:
@@ -345,7 +343,13 @@ def _finish(fig, axes, cols, labels, end, out, log=False, legend=None):
             ax.spines[side].set_color(AXIS)
     axes[0, 0].annotate("warm-up ends", (100, 1), xycoords=("data", "axes fraction"),
                         xytext=(3, -10), textcoords="offset points", color=MUTED, fontsize=8)
-    fig.savefig(out, dpi=130)
+    legend = {}  # each run once, across the panels
+    for ax in axes.flat:
+        legend |= dict(zip(*ax.get_legend_handles_labels()[::-1]))
+    if len(legend) > 1:
+        fig.legend(legend.values(), legend.keys(), loc="upper center", bbox_to_anchor=(0.5, 0),
+                   ncol=min(len(legend), 6), frameon=False, fontsize=8, labelcolor=INK)
+    fig.savefig(out, dpi=130, bbox_inches="tight")
 
 
 def plot(out, args):
@@ -399,8 +403,7 @@ def plot_updates(out, args, key, label):
                 y = np.convolve(np.where(have, z, 0), k, "valid") / np.convolve(have, k, "valid")
             axes[0, j].plot(np.convolve(step, k / WINDOW, mode="valid"), y, color=colors[title],
                             lw=1.6, label=title)  # at the window's centre, in steps
-    _finish(fig, axes, cols, (label,), end, out, log=True,
-            legend={"loc": "upper center", "bbox_to_anchor": (0.5, -0.16), "ncol": 3})
+    _finish(fig, axes, cols, (label,), end, out, log=True)
 
 
 UPDATES = {  # flag: the updates.jsonl column it plots and the y label
