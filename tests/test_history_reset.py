@@ -18,8 +18,9 @@ from online.curiosity import (
 from online.empowerment import EmpowermentPolicy
 from online.infogain import InfoGainPolicy
 
-EXPLORERS = [PredErrorPolicy, DisagreePolicy, PredictionDisagreePolicy, ProgressPolicy,
-             EnsembleDisagreePolicy, EmpowermentPolicy, InfoGainPolicy]
+CURIOSITY = [PredErrorPolicy, DisagreePolicy, PredictionDisagreePolicy, ProgressPolicy]
+DROP_MEMO = CURIOSITY + [EnsembleDisagreePolicy]  # empowerment and infogain keep the memo
+EXPLORERS = DROP_MEMO + [EmpowermentPolicy, InfoGainPolicy]
 
 
 class _Contact:
@@ -27,14 +28,17 @@ class _Contact:
         pass
 
 
+def _state():
+    """What set_task reads and resets, at a chunk start mid-stream (no env action queued)."""
+    return {"_queue": [], "_memo": "plan tail", "_hist": "frames", "_frames": ["frame"],
+            "_acts": ["action"], "_contact": [("obs", "action")],
+            "_store": {"visual": torch.zeros(3, 1)}, "_end": torch.tensor([1])}
+
+
 def _explorer(cls):
-    """cls with what set_task reads and resets, at a chunk start mid-stream (no env action
-    queued): no world model."""
-    policy = cls.__new__(cls)
-    policy.arena_clip, policy.contact, policy._queue = True, _Contact(), []  # never-reset
-    policy._memo, policy._hist = "plan tail", "frames"
-    policy._frames, policy._acts, policy._contact = ["frame"], ["action"], [("obs", "action")]
-    policy._store, policy._end = {"visual": torch.zeros(3, 1)}, torch.tensor([1])
+    policy = cls.__new__(cls)  # set_task alone: no world model
+    policy.arena_clip, policy.contact = True, _Contact()  # never-reset
+    vars(policy).update(_state())
     return policy
 
 
@@ -52,12 +56,25 @@ def test_a_target_start_leaves_the_explorer_as_it_was(cls):
     policy = _explorer(cls)
     before = dict(vars(policy))
     policy.set_task({"obs_g": None, "jumped": False})
-    assert vars(policy).keys() == before.keys() and policy._queue == []
-    assert all(vars(policy)[k] is v for k, v in before.items() if k != "_queue")
+    assert vars(policy).keys() == before.keys()
+    assert all(vars(policy)[k] is v for k, v in before.items() if k != "_queue")  # not rebuilt
+    state = _state()  # nor emptied in place
+    assert all(vars(policy)[k] == state[k] for k in ("_queue", "_memo", "_hist", "_frames",
+                                                     "_acts", "_contact"))
+    assert len(policy._store["visual"]) == 3 and torch.equal(policy._end, state["_end"])
 
 
-@pytest.mark.parametrize("cls", EXPLORERS[:5])  # empowerment and infogain keep the memo
+@pytest.mark.parametrize("cls", DROP_MEMO)
 def test_a_jump_drops_the_plan_memo(cls):
     policy = _explorer(cls)
     policy.set_task({"obs_g": None, "jumped": True})
     assert policy._memo is None
+
+
+@pytest.mark.parametrize("cls", CURIOSITY)
+def test_a_jump_drops_the_transition_in_progress(cls):
+    policy = _explorer(cls)
+    policy.set_task({"obs_g": None, "jumped": True})
+    assert policy._frames == policy._acts == policy._contact == []
+    if cls is PredErrorPolicy:  # and the stored frames past the newest window
+        assert len(policy._store["visual"]) == int(policy._end.max()) + 1 == 2
