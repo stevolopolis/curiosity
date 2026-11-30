@@ -13,6 +13,7 @@ import cv2
 import skimage.transform as st
 import pymunk.pygame_util
 import collections
+import math
 from matplotlib import cm
 import torch
 
@@ -379,12 +380,12 @@ class PushTEnv(gym.Env):
         action_scale=100,
         with_velocity=False,
         with_target=True,
-        shape="T",  # "T" <- the original shape, "I", "L", "Z", "square", "small_tee", "+", "circle"
+        shape="T",  # one of add_shape's; "T" is the original
         color="LightSlateGray",
         agent_color="RoyalBlue",
         goal_color=None,  # None => default ("LightGreen" with target, else "White")
     ):
-        self.objects = [{"shape": shape}]  # one {shape[, kick]} per block: an environment's setup
+        self.objects = [{"shape": shape}]  # per block: {shape[, kick], grown (body frame)}
         self.color = color
         self.agent_color = agent_color
         self.goal_color_override = goal_color
@@ -484,6 +485,7 @@ class PushTEnv(gym.Env):
         self.n_contact_points = 0
         self.n_agent_contact_points = [0] * len(self.blocks)
         self.n_block_contact_points = 0
+        self.touched = set()
         self.kicks = np.zeros((len(self.blocks), 2))
         n_steps = self.sim_hz // self.control_hz
         if action is not None:
@@ -578,6 +580,8 @@ class PushTEnv(gym.Env):
 
     def _get_info(self):
         n_steps = self.sim_hz // self.control_hz
+        parts = [(i, k) for i, o in enumerate(self.objects)  # built shape 0, then growths k
+                 for k in range(1 + len(o.get("grown", [])))]
         n_contact_points_per_step = int(np.ceil(self.n_contact_points / n_steps))
         info = {
             "pos_agent": np.array(self.agent.position),
@@ -589,6 +593,7 @@ class PushTEnv(gym.Env):
                 int(np.ceil(n / n_steps)) for n in self.n_agent_contact_points
             ],
             "block_contacts": int(np.ceil(self.n_block_contact_points / n_steps)),  # between blocks
+            "touched": np.array([p in self.touched for p in parts]),  # per part of each block
         }
         return info
 
@@ -672,6 +677,10 @@ class PushTEnv(gym.Env):
         if self.agent in bodies:
             for i in blocks:
                 self.n_agent_contact_points[i] += n
+            for shape in arbiter.shapes:  # the block part the agent touches
+                if shape.body in self.blocks:
+                    i = self.blocks.index(shape.body)
+                    self.touched.add((i, getattr(shape, "part", 0)))  # 0: built; k: growth k
         elif len(blocks) == 2:
             self.n_block_contact_points += n
 
@@ -774,10 +783,12 @@ class PushTEnv(gym.Env):
         # Add agent, blocks, and goal zone.
         self.agent = self.add_circle((256, 400), 15)
         # self.block = self.add_tee((256, 300), 0)
-        self.blocks = [
-            self.add_shape(o["shape"], (256, 300), 0, color=self.color, scale=40)
-            for o in self.objects
-        ]
+        self.blocks = []
+        for o in self.objects:
+            block = self.add_shape(o["shape"], (256, 300), 0, color=self.color, scale=40)
+            for k, vertices in enumerate(o.get("grown", []), 1):
+                self._attach(block, vertices, k)
+            self.blocks.append(block)
         self.block = self.blocks[0]  # the first block, for code of one-block worlds
         if getattr(self, "goal_color_override", None) is not None:
             self.goal_color = pygame.Color(self.goal_color_override)
@@ -793,9 +804,46 @@ class PushTEnv(gym.Env):
         self.n_contact_points = 0
         self.n_agent_contact_points = [0] * len(self.blocks)
         self.n_block_contact_points = 0
+        self.touched = set()
 
         self.max_score = 50 * 100
         self.success_threshold = 0.95  # 95% coverage.
+
+    def grow(self, i, vertices):
+        """Grow block i in place by a convex polygon (body frame, px), kept at later resets."""
+        obj = self.objects[i]
+        obj["grown"] = [*obj.get("grown", []), vertices]
+        self._attach(self.blocks[i], vertices, len(obj["grown"]))
+
+    def reshape(self, i, shape):
+        """Rebuild block i in place as `shape` at angle 0, kept at later resets: the body keeps its
+        position and velocity; its growths go, and its mass and moment are the shape's, as a reset
+        builds it."""
+        old = self.blocks[i]
+        block = self.add_shape(shape, old.position, 0, color=self.color, scale=40)
+        block.velocity, block.angular_velocity = old.velocity, old.angular_velocity
+        self.space.remove(old, *old.shapes)
+        self.blocks[i], self.objects[i] = block, {"shape": shape}
+        self.block = self.blocks[0]
+
+    def _attach(self, block, vertices, k):
+        """Attach a convex polygon (body frame, px) to the block as its part k at the block's
+        density: its mass, centre of gravity and moment become the union's (parallel axes). The
+        body frame stays, so the state's pose and every old part stay where they are in the
+        world."""
+        area = math.fsum(s.area for s in block.shapes)  # the old parts; fsum: in any set order
+        old = next(iter(block.shapes))
+        part = pymunk.Poly(block, vertices)
+        part.color, part.filter, part.part = old.color, old.filter, k
+        m0, c0 = block.mass, block.center_of_gravity
+        m1 = m0 * part.area / area
+        cog = (m0 * c0 + m1 * part.center_of_gravity) / (m0 + m1)
+        moment = block.moment + m0 * (c0 - cog).get_length_sqrd()  # the old parts about cog
+        moment += pymunk.moment_for_poly(m1, vertices, -cog)  # the new part about cog
+        position = block.position
+        block.mass, block.moment, block.center_of_gravity = m0 + m1, moment, cog
+        block.position = position  # keep the body frame: setting the cog alone would move it
+        self.space.add(part)
 
     def _add_segment(self, a, b, radius):
         shape = pymunk.Segment(self.space.static_body, a, b, radius)
@@ -1079,6 +1127,30 @@ class PushTEnv(gym.Env):
         self.space.add(body, shape1)
         return body
 
+    def add_triangle(
+        self,
+        position,
+        angle,
+        scale=30,
+        color="LightSlateGray",
+        mask=pymunk.ShapeFilter.ALL_MASKS(),
+    ):
+        mass = 1
+        side = 4 * scale / 3**0.25  # equilateral, the area of add_square's at the same scale
+        r = side / (2 * np.sqrt(3))  # the inradius; the circumradius is 2r
+        vertices1 = [(0, -2 * r), (side / 2, r), (-side / 2, r)]  # a vertex toward -y
+        inertia1 = pymunk.moment_for_poly(mass, vertices=vertices1)
+        body = pymunk.Body(mass, inertia1)
+        shape1 = pymunk.Poly(body, vertices1)
+        shape1.color = pygame.Color(color)
+        shape1.filter = pymunk.ShapeFilter(mask=mask)
+        body.center_of_gravity = shape1.center_of_gravity
+        body.position = position
+        body.angle = angle
+        body.friction = 1
+        self.space.add(body, shape1)
+        return body
+
     def add_I(
         self,
         position,
@@ -1122,6 +1194,8 @@ class PushTEnv(gym.Env):
             return self.add_small_tee(*args, **kwargs)
         elif shape == "circle":
             return self.add_disc(*args, **kwargs)
+        elif shape == "triangle":
+            return self.add_triangle(*args, **kwargs)
         if shape == "+":
             return self.add_plus(*args, **kwargs)
         else:

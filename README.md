@@ -120,8 +120,11 @@ held-out files sit beside it, in JSON. `AGENTS.md` has the file formats.
   `[{shape: square}, {shape: circle}]`. An object's `kick: {p, distance}` has the env move it
   distance px in a random direction over an env step, with probability p at each env step after
   one in which the agent touched it (`square_circle_kick`'s circle).
-- `curriculum`: changes to the world at fractions of `steps`, each `{at, change}`; a stage is
-  the world between two. None exists yet: use `[]`, one stage.
+- `curriculum`: changes to the world at fractions of `steps`, each `{at, change, object, ...}`;
+  a stage is the world between two; `[]` gives one stage. `grow` (with a `seed`) attaches an
+  equilateral triangle to its object on a seeded edge, as in `square_growing`; `reshape` (with a
+  `shape`) rebuilds its object as that shape, as `square_circle_triangle` turns its circle into a
+  triangle.
 - `collector`: the heuristic policy (`conf/online/policy/`) that collects its goal pairs and
   held-out segments; `recipe` (`warmup`, `pair_steps`) sets its play for `online/collect.py`.
 - `goals`: per stage, (start, goal) state pairs, split train (the stream's targets) and eval
@@ -129,15 +132,15 @@ held-out files sit beside it, in JSON. `AGENTS.md` has the file formats.
 - `heldout`: per stage, segments (a start state and env actions) for the held-out losses.
 
 A state is the agent's xy, then x, y and angle per object, then the agent's velocity. Per stage,
-`online/environment.py: validate` asks for at least ceil(the stage's steps / chunks_per_target)
-train pairs, 150 eval pairs and 100 held-out segments, every state inside the walls with the
-agent and the other objects at most 5 px into an object, and no pair whose start already meets
-its goal.
+`online/environment.py: validate` asks for a train pair per target (one every
+chunks_per_target steps and at the stage's change), 150 eval pairs and 100 held-out segments,
+every state inside the walls with the agent and the other objects at most 5 px into an object,
+and no pair whose start already meets its goal.
 `online_train.py` and `online_eval.py` run it first.
 
 ```bash
-# the goal pairs and held-out segments: the collector's play by the yaml's recipe from seeded
-# random rests
+# the goal pairs and held-out segments: per stage, the collector's play by the yaml's recipe
+# from seeded random rests, into <name>.goals.json and <name>.heldout.json
 python -m online.collect <name> conf/online/environment/<name>
 # every environment against the standard (CPU)
 python -m pytest tests
@@ -151,6 +154,7 @@ Both scripts take run dirs and need no GPU.
 # behaviour.py: numbers from each run's stream.jsonl (+ updates.jsonl for the loss plots)
 python analysis/behaviour.py [--window <tasks>] <run dir> [...]       # a JSON summary per run
 python analysis/behaviour.py --table <run dir>[=<title>] [...]        # a markdown table
+python analysis/behaviour.py --parts <run dir>[=<title>] [...]        # contacts per part, stage
 python analysis/behaviour.py --plot <out.png> --col=<title> <run dir>=<title> [...]
 python analysis/behaviour.py --plot-loss | --plot-disagreement <out.png> --col=<title> ...
 # env: STEPS=<k> reads each run's first k steps; WINDOW=<k> sets the plots' window (50)

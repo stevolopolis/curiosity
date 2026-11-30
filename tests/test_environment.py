@@ -32,7 +32,24 @@ def _fraction_past_one(cfg, goals, heldout):
 
 
 def _unknown_change(cfg, goals, heldout):
+    cfg.curriculum = [{"at": 0.5, "change": "shrink"}]
+
+
+def _grow_without_seed(cfg, goals, heldout):
     cfg.curriculum = [{"at": 0.5, "change": "grow"}]
+
+
+def _reshape_to_no_shape(cfg, goals, heldout):
+    cfg.curriculum = [{"at": 0.5, "change": "reshape", "object": 0, "shape": "hexagon"}]
+
+
+def _change_without_object(cfg, goals, heldout):
+    cfg.curriculum = [{"at": 0.5, "change": "grow", "seed": 0}]
+
+
+def _stage_without_steps(cfg, goals, heldout):
+    cfg.curriculum = [{"at": 0.4999, "change": "grow", "object": 0, "seed": 0},  # both at 1000
+                      {"at": 0.5, "change": "grow", "object": 0, "seed": 1}]
 
 
 def _two_stage_goals(cfg, goals, heldout):
@@ -86,7 +103,11 @@ def _agent_in_object(cfg, goals, heldout):
     [
         (_drop_collector, "missing collector"),
         (_fraction_past_one, r"fractions lie in \(0, 1\)"),
-        (_unknown_change, "unknown change 'grow'"),
+        (_unknown_change, "unknown change 'shrink'"),
+        (_grow_without_seed, "grow draws its edge from an integer seed"),
+        (_reshape_to_no_shape, "reshape takes a shape of PushTEnv.add_shape"),
+        (_change_without_object, "a change names its object, an index into setup.objects"),
+        (_stage_without_steps, r"a stage has no steps in a run of 2000; .* \[0, 1000, 1000\]"),
         (_two_stage_goals, "goals: 2 stages; the curriculum gives 1"),
         (_no_eval_split, "goals stage 0: needs train, eval"),
         (_eval_pair_in_train, "goals stage 0: eval 0 shares a state with train"),

@@ -184,16 +184,17 @@ class VWorldModel(nn.Module):
         proprio_emb = self.encode_proprio(proprio)
         return {"visual": visual_embs, "proprio": proprio_emb}
 
-    def predict(self, z):  # in embedding space
+    def predict(self, z, predictor=None):  # in embedding space
         """
         input : z: (b, num_hist, num_patches, emb_dim)
+                predictor: the module to predict with; None: self.predictor
         output: z: (b, num_hist, num_patches, emb_dim)
         """
         T = z.shape[1]
         # reshape to a batch of windows of inputs
         z = rearrange(z, "b t p d -> b (t p) d")
         # (b, num_hist * num_patches per img, emb_dim)
-        z = self.predictor(z)
+        z = (self.predictor if predictor is None else predictor)(z)
         z = rearrange(z, "b (t p) d -> b t p d", t=T)
         return z
 

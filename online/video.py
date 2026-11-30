@@ -27,22 +27,20 @@ class StreamVideo:
         self.title = f"policy {policy} | environment {environment}"
         self.env_step = 0
         self._frames = []
-        self._shapes = {}  # per shape: the block's polygons in its body frame
         self._task = None
 
-    def set_task(self, index, n_tasks, state_g, shapes):
-        """Draw this task's goal from the next frame on; state_g is the env state at the goal,
-        shapes the world's objects' shapes, in the state's order."""
+    def set_task(self, index, n_tasks, state_g, world):
+        """Draw this task's goal from the next frame on; state_g is the env state at the goal, in
+        the world (stage_world) of the task's stage, its objects in the state's order."""
         polygons = []
-        for i, shape in enumerate(shapes):
-            if shape not in self._shapes:
-                self._shapes[shape] = block_polygons(shape)
+        for i, obj in enumerate(world["objects"]):
             x, y, angle = state_g[2 + 3 * i : 5 + 3 * i]
             c, s = np.cos(angle), np.sin(angle)
             rot = np.array([[c, s], [-s, c]])  # row vectors: v @ rot = R(angle) v
-            polygons += [p @ rot + (x, y) for p in self._shapes[shape]]  # px at WINDOW
+            polygons += [p @ rot + (x, y) for p in block_polygons(obj)]  # px at WINDOW
+        shapes = ", ".join(o["shape"] for o in world["objects"])
         self._task = {
-            "label": f"task {index + 1}/{n_tasks}: {', '.join(shapes)}",
+            "label": f"task {index + 1}/{n_tasks}: {shapes}",
             "polygons": polygons,
             "agent": np.asarray(state_g[:2]),
         }
@@ -72,15 +70,17 @@ class StreamVideo:
         return frames
 
 
-def block_polygons(shape):
-    """The block's polygons in its body frame, px, from the env's own builder on an empty space
-    (a circle's footprint's 64-gon). A state's block sits at position + R(angle) v, as pymunk's
-    local_to_world maps it."""
+def block_polygons(obj):
+    """An object's polygons in its body frame, px, as update_env takes it ({shape, grown}): the
+    env's own builder's on an empty space (a circle's footprint's 64-gon), then the triangles
+    grown onto it. A state's object sits at position + R(angle) v, as pymunk's local_to_world
+    maps it."""
     builder = object.__new__(PushTEnv)  # skip __init__: it draws a seed from the global RNG
     builder.space = pymunk.Space()
-    body = builder.add_shape(shape, (0, 0), 0, scale=40)  # as PushTEnv._setup builds it
+    body = builder.add_shape(obj["shape"], (0, 0), 0, scale=40)  # as PushTEnv._setup builds it
     geom = pymunk_to_shapely(body, body.shapes)
-    return [np.array(g.exterior.coords[:-1]) for g in geom.geoms]
+    polygons = [np.array(g.exterior.coords[:-1]) for g in geom.geoms]
+    return polygons + [np.array(t) for t in obj.get("grown", [])]
 
 
 def _text(img, text, y):

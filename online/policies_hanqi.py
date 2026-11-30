@@ -8,6 +8,8 @@ needs and drops the rest through **kwargs. Then the loop calls:
 - act(env, obs): the next env action, float32, shape (2,).
 - observe(obs_seqs, act_seqs), if the policy has it: after each chunk and before that step's
   update, the buffer's chunks(), newest last. A dict it returns is logged with the step's row.
+- update(trainer, obs_seqs, act_seqs), if the policy has it: after each update that trains the
+  world model, the updater and the batch it trained on. A dict it returns is logged likewise.
 _ChunkPolicy (online/policies.py) picks one model step per chunk: a subclass implements
 _plan(obs) -> (1, 1, action_dim), normalized.
 """

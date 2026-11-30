@@ -1,0 +1,15 @@
+# CEM toward the model actions an ensemble of predictors disagrees on most, per chunk
+# (Plan2Explore): each member has the world model's predictor's architecture and its own random
+# init, and trains in the stream's update, after the world model, on its batch; rollouts start
+# from the last num_hist real frames
+defaults:
+  - contact@contact           # the warm-up policy: contact.yaml's settings, under policy.contact
+  - _self_
+
+_target_: online.curiosity.EnsembleDisagreePolicy
+_recursive_: false            # contact is built inside the policy, with its runtime seed
+name: disagree_ensemble
+plan_cfg: adajepa_plan_cem_pushobj.yaml  # under conf/: its planner.sub_planner is the CEM
+n_members: 5                  # predictors, each randomly initialized from the policy's seed
+min_updates: 32               # until the members have trained this many updates, random actions
+warmup: 100                   # steps of contact play first
