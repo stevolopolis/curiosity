@@ -15,8 +15,9 @@ simulator's plans draw the env's own kicks; unknown, each plan draws its own.
 Per stage it writes <out_dir>/stage<s>.json (stage<s>-kicks_unknown.json under
 future_kicks=unknown): success per goal in goal order, the replan each goal was reached at, the
 largest gap (px) between a simulated and an executed chunk end (0 while the simulator's copies
-are exact; under unknown kicks, nonzero after a kick), and the env steps in which the env kicked
-an object. Then it prints successes per stage.
+are exact, and a warning if not under known kicks; under unknown kicks, nonzero whenever the env
+or the copy kicked in the chunk and the other did not), and the env steps in which the env
+kicked an object. Then it prints successes per stage.
 
 usage: python oracle_eval_hanqi.py env_name=<name> ckpt_base_path=<release model dir>
          [stages=[<s>, ...]] [future_kicks=known|unknown] [workers=<n>] [out_dir=<dir>]
@@ -110,6 +111,10 @@ def main(cfg: OmegaConf):
         tmp = out.with_suffix(".tmp")
         tmp.write_text(json.dumps(row) + "\n")
         os.replace(tmp, out)
+        if cfg.future_kicks == "known" and row["max_pred_gap_px"] > 0:  # the copy drifted
+            log.warning(f"oracle {cfg.env_name} stage {s}: the simulator's copy ended a chunk "
+                        f"{row['max_pred_gap_px']:.3g} px from the env; sim_step no longer "
+                        f"matches PushTEnv.step")
         log.info(f"oracle {cfg.env_name} stage {s} (future kicks {cfg.future_kicks}): "
                  f"{sum(row['successes'])}/{len(goals)}, max prediction gap "
                  f"{row['max_pred_gap_px']:.3g} px, {int(kicks.sum())} kicked env steps, "
