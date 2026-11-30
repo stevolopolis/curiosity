@@ -4,7 +4,8 @@ The environment (conf/online/environment/; online/environment.py, which checks i
 world, its goals and its held-out segments. Each target is a task, a train pair of the stage
 current at its start: reach the pair's goal state from its start state, the goal frame rendered
 from the goal state in the stage's world. A run takes the stage's pairs in an order drawn from
-`seed`. The stream runs `steps` loop steps, a chunk of one model step each, a target every
+`seed`, or, for a policy with a pick method (goal_feasible), the pair it picks from the current
+frame. The stream runs `steps` loop steps, a chunk of one model step each, a target every
 chunks_per_target and at each curriculum change, which lands at its target's start. The policy
 (conf/online/policy/) picks each env step's action. Each chunk goes to the buffer
 (conf/online/buffer/; online/buffer.py: the merged recent-N buffer, as AdaJEPAMPCPlanner keeps
@@ -273,12 +274,10 @@ def main(cfg: OmegaConf):
 
     step, updates, env_step, n_interventions, n_contact_steps, loss = 0, 0, 0, 0, 0, None
     evaluate(step, 0)
+    starts = {}  # per stage, its train pairs' start frames, for a policy that picks
     for target_idx, (stage, pair_idx, pair, n_chunks) in enumerate(targets):
         t_target, first_step = time.perf_counter(), step + 1
-        goal = np.asarray(pair["goal"], dtype=np.float32)
         goal_env.update_env(worlds[stage])
-        obs_g, _ = goal_env.prepare(cfg.seed, to_prepare(goal, goal_env.sim_hz))  # its frame
-        obs_g = {k: v[None, None] for k, v in obs_g.items()}
         changed, record = target_idx > 0 and stage != targets[target_idx - 1][0], None
         if changed:  # a curriculum change lands at this target's start
             log.info(f"stage {stage} from step {step + 1}: {cfg.environment.curriculum[stage - 1]}")
@@ -297,6 +296,16 @@ def main(cfg: OmegaConf):
                 log.info(f"{change.change} of object {change.object} at env step {env_step}: "
                          f"shift {record['shift']}, agent moved to {record['agent']}")
             start = state  # the last target's end
+        if hasattr(policy, "pick"):  # the policy picks the stage's pair from the current frame
+            pairs = goals["stages"][stage]["train"]
+            if stage not in starts:  # each start frame as the env shows it, rendered once
+                starts[stage] = [goal_env.prepare(cfg.seed, np.asarray(p["start"], np.float32))[0]
+                                 for p in pairs]
+            pair_idx = policy.pick(obs, starts[stage])
+            pair = pairs[pair_idx]
+        goal = np.asarray(pair["goal"], dtype=np.float32)
+        obs_g, _ = goal_env.prepare(cfg.seed, to_prepare(goal, goal_env.sim_hz))  # its frame
+        obs_g = {k: v[None, None] for k, v in obs_g.items()}
         jumped = per_task or target_idx == 0 or changed  # the frames jump; the buffer emptied
         policy.set_task({"obs_g": obs_g, "jumped": jumped})
         video.set_task(target_idx, len(targets), goal, worlds[stage])
