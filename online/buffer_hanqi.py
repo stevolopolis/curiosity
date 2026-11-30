@@ -76,4 +76,3 @@ class StreamReplayBuffer(RecentBuffer):
                for k in self._runs[0]["obs"]}
         act = torch.stack([torch.stack(self._runs[r]["act"][t:t + n - 1]) for r, t in starts])
         return [obs], [act]
-
