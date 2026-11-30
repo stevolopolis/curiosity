@@ -37,7 +37,7 @@ class EMAFullFinetuner(FullFinetuner):
         with torch.no_grad():
             for p, raw, avg in zip(params, self._raw, ema):
                 raw.copy_(p)
-                if losses:  # no step was taken: the EMA stays
+                if losses:  # a step was taken: move the EMA toward the raw weights
                     avg.lerp_(raw, 1 - self.ema_decay)  # avg + (1 - d) (raw - avg)
                 p.copy_(avg)
         return losses
