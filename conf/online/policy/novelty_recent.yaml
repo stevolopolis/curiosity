@@ -1,0 +1,8 @@
+# novelty with a sliding memory: the newest 66 chunk-start frames, recent66's span, not every
+# frame since step 1, so the score does not decay as the stream grows
+defaults:
+  - novelty
+  - _self_
+
+name: novelty_recent
+memory: 66                    # chunk-start frames kept, the newest
