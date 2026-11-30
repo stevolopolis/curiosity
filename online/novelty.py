@@ -3,8 +3,8 @@ imagined frames lie from the frames the stream has seen, in the world model's ow
 (APT, Liu & Abbeel 2021; NGU's episodic memory, Badia et al. 2020).
 
 - The memory is the stream's chunk-start frames, as uint8 images and nothing else: every one
-  since the run began, or the newest `memory` of them. set_task keeps them, as a never-reset
-  world is one episode.
+  since the run began, or the newest `memory` (>= k) of them. set_task keeps them, as a
+  never-reset world is one episode.
 - At each chunk start the policy adds the current frame, then encodes the whole memory under the
   current encoder, _ENCODE_FRAMES frames at a time. The model changes between chunks only, so one
   encode per chunk keeps every latent current as the encoder adapts.
@@ -60,6 +60,8 @@ class NoveltyPolicy(_ChunkPolicy):
         arena_clip=False,
         **kwargs,
     ):
+        if memory is not None and not (isinstance(memory, int) and memory >= k):  # k to score
+            raise ValueError(f"novelty: memory is null or an integer >= k ({k}); got {memory!r}")
         super().__init__(preprocessor, frameskip, arena_clip)
         path = Path(__file__).resolve().parents[1] / "conf" / plan_cfg
         plan = OmegaConf.load(path).planner
