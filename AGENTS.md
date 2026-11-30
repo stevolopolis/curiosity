@@ -47,7 +47,9 @@ and merged like any other change.
   mean margin per step, with a paired sign test against step 0.
 - `online/`: their plug-ins and helpers.
   - `policies.py`: the data-collection policies: `GoalPolicy` (CEM toward the target's goal
-    frame), `RandomPolicy`, `ContactPolicy` (scripted contact play: pick an object, go behind
+    frame), `FeasibleGoalPolicy` (`goal_feasible`: its targets are the stage's train pairs whose
+    start frame is nearest the current frame in the model's latent space; the loop calls its
+    `pick`), `RandomPolicy`, `ContactPolicy` (scripted contact play: pick an object, go behind
     it, push it, repeat). In a never-reset world, `arena_projection` makes CEM plan only the
     actions the env executes, and `put_back` moves each object pushed out through a wall back.
   - `curiosity.py`: exploration policies, CEM on a learned intrinsic score (`PredErrorPolicy`,

@@ -1,0 +1,8 @@
+# goal toward targets it picks: at each target start, the stage's train pair whose start frame
+# is nearest the current frame in the model's visual latent space, not the stream's draw
+defaults:
+  - goal
+  - _self_
+
+_target_: online.policies.FeasibleGoalPolicy
+name: goal_feasible

@@ -24,6 +24,7 @@ from shapely.geometry import LineString, Point
 
 from env.pusht.pusht_env import pymunk_to_shapely
 from plan import DummyWandbRun
+from utils import move_to_device
 
 WALLS = (7.0, 504.0)  # inner faces of the arena walls, px
 WALL_WIDTH = 4.0  # the walls' thickness: segments at 5 and 506 px, of radius 2
@@ -99,6 +100,24 @@ class GoalPolicy(_ChunkPolicy):
         self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
         self._chunk += 1
         return actions.detach()[:, :1].cpu()
+
+
+class FeasibleGoalPolicy(GoalPolicy):
+    """GoalPolicy toward targets it picks: at each target start the loop calls pick, which takes
+    the stage's train pair whose start frame is nearest the current frame in the world model's
+    visual latent space, under the current encoder, in place of the stream's draw."""
+
+    @torch.no_grad()
+    def pick(self, obs, starts):
+        """The index of the start frame nearest obs (env frames, as act gets them): the Euclidean
+        distance of their visual latents, each encoded as the CEM encodes obs_0, 128 at a time."""
+        frames, z = [obs, *starts], []
+        for i in range(0, len(frames), 128):
+            batch = {k: np.stack([f[k] for f in frames[i : i + 128]])[:, None] for k in obs}
+            batch = move_to_device(self.preprocessor.transform_obs(batch), self.cem.device)
+            z.append(self.cem.wm.encode_obs(batch)["visual"].flatten(1))
+        z = torch.cat(z)
+        return int(torch.cdist(z[:1], z[1:]).argmin())
 
 
 class RandomPolicy(_ChunkPolicy):
