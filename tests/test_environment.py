@@ -1,6 +1,6 @@
 """validate() on every environment yaml with conf/online/train.yaml's steps and
 chunks_per_target; and per check, a copy of square broken in that one part, which must fail it
-(of square_circle, for the check between objects).
+(of square_circle, for the check between objects; of square_circle_kick, for the kick's).
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -15,6 +15,7 @@ from online.environment import ENV_DIR, load, validate
 RUN = OmegaConf.load(ENV_DIR.parent / "train.yaml")
 SQUARE = ENV_DIR / "square.yaml"
 SQUARE_CIRCLE = ENV_DIR / "square_circle.yaml"
+SQUARE_CIRCLE_KICK = ENV_DIR / "square_circle_kick.yaml"
 
 
 @pytest.mark.parametrize("path", sorted(ENV_DIR.glob("*.yaml")), ids=lambda p: p.stem)
@@ -132,6 +133,41 @@ def _objects_overlap(cfg, goals, heldout):
 
 def test_overlapping_objects_fail(tmp_path):
     _fails(tmp_path, SQUARE_CIRCLE, _objects_overlap, "eval 0 start: objects 0 and 1 overlap")
+
+
+def _kick_p_past_one(cfg, goals, heldout):
+    cfg.setup.objects[1].kick.p = 1.5
+
+
+def _kick_without_distance(cfg, goals, heldout):
+    del cfg.setup.objects[1].kick.distance
+
+
+def _kick_infinite_distance(cfg, goals, heldout):
+    cfg.setup.objects[1].kick.distance = float("inf")
+
+
+def _kick_not_a_mapping(cfg, goals, heldout):
+    cfg.setup.objects[1].kick = 0.5
+
+
+def _object_unknown_field(cfg, goals, heldout):
+    cfg.setup.objects[1].kik = cfg.setup.objects[1].pop("kick")  # a typo: no kick
+
+
+@pytest.mark.parametrize(
+    "break_it, error",
+    [
+        (_kick_p_past_one, r"object 1: a kick is \{p in \(0, 1\], distance > 0 px, finite"),
+        (_kick_without_distance, r"setup object 1: a kick is \{p in \(0, 1\]"),
+        (_kick_infinite_distance, r"setup object 1: a kick is \{p in \(0, 1\]"),
+        (_kick_not_a_mapping, r"setup object 1: a kick is \{p in \(0, 1\]"),
+        (_object_unknown_field, r"setup object 1: unknown fields \['kik'\]"),
+    ],
+    ids=lambda x: x.__name__.lstrip("_") if callable(x) else None,
+)
+def test_broken_kick_fails(tmp_path, break_it, error):
+    _fails(tmp_path, SQUARE_CIRCLE_KICK, break_it, error)
 
 
 def _fails(tmp_path, yaml, break_it, error):

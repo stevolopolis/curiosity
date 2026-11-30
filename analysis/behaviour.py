@@ -6,8 +6,10 @@ of one block or several (an environment's objects). Block motion is the per-env-
 of a block's (x, y) in px; a step "moves" a block when it shifts by more than 0.5 px or turns by
 more than 0.01 rad. A block is at a wall when its position lies within NEAR px of one, in a corner
 when within NEAR px of two. Contact steps are the env steps where the agent touches a block
-(stream.jsonl's agent_contacts) and where two blocks touch (block_contacts). A block's arena
-coverage is the share of the cells of a COVER x COVER grid over the arena that its centre enters.
+(stream.jsonl's agent_contacts) and where two blocks touch (block_contacts). The env kicks a
+block whose object has a kick in about p of the env steps after its contact steps
+(stream.jsonl's kicks). A block's arena coverage is the share of the cells of a COVER x COVER
+grid over the arena that its centre enters.
 
 With --window <tasks>, each run also gets one line per window of that many tasks: the blocks'
 motion and wall time (any block), the agent's wall time and distance to the nearest block, the
@@ -88,6 +90,15 @@ def _contacts(tasks):
     return agent, np.concatenate([np.asarray(t["block_contacts"]) for t in tasks]) > 0
 
 
+def _kicks(tasks):
+    """Per block, the env's kicks over the stream; None for a run from before stream.jsonl
+    recorded them."""
+    if any("kicks" not in t for t in tasks):
+        return None
+    objects = [kick["object"] for t in tasks for kick in t["kicks"]]
+    return np.bincount(objects, minlength=len(_blocks(tasks[0]["states"][0]))).tolist()
+
+
 def _coverage(tasks):
     """Per block, the share of the COVER x COVER grid's cells over the arena (WALLS) its centre
     enters over the stream."""
@@ -146,6 +157,7 @@ def summarize(run):
             "mean_abs_action": round(float(np.mean(acts)), 3), "interventions": interv,
             "agent_contact_steps": None if agent is None else agent.sum(0).tolist(),
             "block_contact_steps": None if agent is None else int(touch.sum()),
+            "kicks": _kicks(tasks),
             "arena_coverage": np.round(_coverage(tasks), 3).tolist()}
 
 
@@ -205,13 +217,15 @@ def table(runs):
     """A markdown table, a row per <run dir>=<title>: over the whole stream, the mean |action|,
     the mean |action| in steps 101-200, the fraction of env steps that move a block, the
     interventions, the step from which the agent stays within CORNER px of an arena corner, the
-    env steps where the agent touches each block and where two blocks touch, and each block's
-    arena coverage (blocks in the state's order, " / " between them)."""
+    env steps where the agent touches each block and where two blocks touch, each block's kicks
+    of its contact steps, and each block's arena coverage (blocks in the state's order, " / "
+    between them)."""
     corners = np.array([[x, y] for x in ARENA for y in ARENA])
     lines = ["| run | mean ‖a‖ | mean ‖a‖, steps 101–200 | env steps where a block moves "
              "| wall pushes | parked at a corner | env steps the agent touches each block "
-             "| env steps two blocks touch | arena coverage, each block |",
-             "|---|---|---|---|---|---|---|---|---|"]
+             "| env steps two blocks touch | kicks of contact steps, each block "
+             "| arena coverage, each block |",
+             "|---|---|---|---|---|---|---|---|---|---|"]
     for run, _, title in (arg.partition("=") for arg in runs):
         a, moved, agent, step, interv = _per_action(run)
         away = np.linalg.norm(agent[:, None] - corners, axis=-1).min(1) >= CORNER
@@ -219,12 +233,15 @@ def table(runs):
         park = "never" if away[-1] else park
         tasks = _tasks(run)
         touches, touch = _contacts(tasks)
+        kicks = _kicks(tasks)
+        kicked = "–" if touches is None or kicks is None else " / ".join(
+            f"{k} of {n}" for k, n in zip(kicks, touches.sum(0)))
         touches = "–" if touches is None else " / ".join(str(n) for n in touches.sum(0))
         touch = "–" if touch is None else str(touch.sum())
         cover = " / ".join(f"{c:.2f}" for c in _coverage(tasks))
         lines.append(f"| {title or Path(run).name} | {a.mean():.3f} "
                      f"| {a[(step >= 101) & (step <= 200)].mean():.3f} | {moved.mean():.3f} "
-                     f"| {interv} | {park} | {touches} | {touch} | {cover} |")
+                     f"| {interv} | {park} | {touches} | {touch} | {kicked} | {cover} |")
     return "\n".join(lines)
 
 

@@ -1,7 +1,9 @@
 """The environment standard: a world is one yaml, conf/online/environment/<name>.yaml, with its
 goal and held-out files beside it, in JSON. Its five parts:
 - setup: the world at step 0; objects: one {shape} per block, a shape of PushTEnv.add_shape
-  (square, circle, T, ...);
+  (square, circle, T, ...), with an optional kick, {p, distance}: at the start of each env step
+  after one in which the agent touched the block, with probability p, the env moves the block
+  distance px in a uniformly random direction over that env step;
 - curriculum: changes to the world, each {at: <fraction of the run's steps>, change: <type>,
   object: <its index in setup.objects>, ...} (stage_world): grow attaches an equilateral triangle
   outward on a boundary edge of the object, the edge drawn by its `seed`; reshape rebuilds the
@@ -21,9 +23,11 @@ import itertools
 import json
 import math
 import random
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
+from omegaconf import OmegaConf
 from shapely.affinity import translate
 from shapely.geometry import MultiPoint, Point, Polygon, box
 from shapely.geometry.polygon import orient
@@ -41,6 +45,8 @@ MIN_EVAL = 150  # eval pairs per stage: the n that separated arms in the October
 MIN_HELDOUT = 100  # held-out segments per stage
 CONTACT_PX = 5.0  # px the agent, or an object, may sink into an object: contact under pushes
 AGENT_RADIUS = 15  # px, as PushTEnv._setup builds the agent
+EPISODE_SEED = 0  # the env seed collect.py plays each episode with, and its replays: kicks replay
+OBJECT_FIELDS = {"shape", "kick"}
 
 
 def load(env_cfg, part):
@@ -92,11 +98,11 @@ def target_starts(curriculum, steps, chunks_per_target):
 
 
 def stage_world(env_cfg, s):
-    """The world of stage s as the env's update_env takes it, {"objects": [{shape, grown}, ...]}:
-    the setup's objects, changed by the curriculum's first s changes. A grow adds a triangle
-    [a, apex, b], in its object's body frame, px, to the object's grown; a reshape makes the
-    object its shape, without growths."""
-    objects = [{"shape": o.shape, "grown": []} for o in env_cfg.setup.objects]
+    """The world of stage s as the env's update_env takes it, {"objects": [{shape[, kick],
+    grown}, ...]}, plain: the setup's objects, changed by the curriculum's first s changes. A grow
+    adds a triangle [a, apex, b], in its object's body frame, px, to the object's grown; a reshape
+    makes the object its shape alone, as PushTEnv.reshape does."""
+    objects = [{**OmegaConf.to_container(o), "grown": []} for o in env_cfg.setup.objects]
     outlines = [_outline(o["shape"]) for o in objects]
     for change in env_cfg.curriculum[:s]:
         i = change.object
@@ -221,6 +227,19 @@ def validate(env_cfg, steps, chunks_per_target):
     collector = ENV_DIR.parent / "policy" / f"{env_cfg.collector}.yaml"
     if not collector.exists():
         raise ValueError(f"{name} collector: no {collector}")
+    for i, obj in enumerate(env_cfg.setup.objects):
+        if set(obj) - OBJECT_FIELDS:
+            raise ValueError(f"{name} setup object {i}: unknown fields "
+                             f"{sorted(set(obj) - OBJECT_FIELDS)}; known: {sorted(OBJECT_FIELDS)}")
+        kick = obj.get("kick")
+        if kick is None:
+            continue
+        ok = isinstance(kick, Mapping) and set(kick) == {"p", "distance"}
+        ok = ok and all(isinstance(kick[k], (int, float)) and not isinstance(kick[k], bool)
+                        and math.isfinite(kick[k]) for k in ("p", "distance"))
+        if not (ok and 0 < kick["p"] <= 1 and kick["distance"] > 0):
+            raise ValueError(f"{name} setup object {i}: a kick is {{p in (0, 1], distance > 0 "
+                             f"px, finite numbers}}; got {kick}")
     goals, heldout = load(env_cfg, "goals"), load(env_cfg, "heldout")
     for part, data, splits in (("goals", goals, ("train", "eval")),
                                ("heldout", heldout, ("segments",))):
