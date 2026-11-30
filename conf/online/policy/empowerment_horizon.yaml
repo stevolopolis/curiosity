@@ -1,0 +1,9 @@
+# empowerment over the plan's horizon: a plan's score is the capacity of the channel from its
+# whole action sequence (H = 5 model steps x 10 dims) to the rollout's last predicted token, in
+# place of the sum of each step's one-step capacity; the same sigma^2, P = 10 H
+defaults:
+  - empowerment
+  - _self_
+
+name: empowerment_horizon
+over_horizon: true

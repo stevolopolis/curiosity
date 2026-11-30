@@ -68,7 +68,9 @@ and merged like any other change.
   - `empowerment.py`: `EmpowermentPolicy`, CEM maximizing the model's empowerment summed over
     the rollout: per step, the Gaussian-channel capacity from the action to the predicted next
     token, by water-filling on its exact Jacobian, under the warm-up's one-step error as noise;
-    after contact play. `observe` returns the empowerment of the newest real transition.
+    after contact play. `empowerment_horizon` (`over_horizon`) scores the channel from the
+    plan's whole action sequence to its last token instead. `observe` returns the one-step
+    empowerment of the newest real transition.
   - `novelty.py`: `NoveltyPolicy`, CEM maximizing episodic novelty: each predicted token's
     visual distance to its k-th nearest latent of the stream's chunk-start frames, re-encoded
     under the current encoder each chunk. `observe` returns the newest real frame's novelty.

@@ -17,8 +17,12 @@ water-filling on G's singular values s_i (_water_fill):
   warm-up's real transitions, fixed at the warm-up's end.
 - P = action_dim: unit power per normalized action dim, the scale of N(0, 1) actions.
 A plan's score is sum_h E_h: E_h from G_h = d z_hat_{h+1} / d a_h at the planned a_h, each step
-from its imagined window. As disagree_pred's, the rollouts start from the last num_hist real
-frames with their executed actions (_PredictionScoreCEM). In a never-reset world the plans are
+from its imagined window. With over_horizon (empowerment_horizon) it is instead the capacity of
+the channel from the plan's whole action sequence to its last predicted token:
+G = d visual_prop(z_hat_H) / d (a_0, ..., a_{H-1}), 394 x 10 H, through the rollout
+(_gain_horizon), with P = 10 H (the same unit power per action dim). As disagree_pred's, the
+rollouts start from the last num_hist real frames with their executed actions
+(_PredictionScoreCEM). In a never-reset world the plans are
 the actions the env executes (arena_projection), but G is not taken through that projection: it
 is the model's sensitivity, not the arena clip's.
 No heads, no training, no replay: on a frozen model (updater.steps=0) the score is fixed; under
@@ -59,6 +63,26 @@ def _gain(wm, window, a):
     return columns.view(d, b, -1).permute(1, 2, 0)
 
 
+def _gain_horizon(wm, z_0, act, m):
+    """G = d visual_prop(z_hat_H) / d (a_0, ..., a_{H-1}): the rollout's last predicted token from
+    the real frames z_0 (b, m + 1, ...) and the actions act (b, m + H, action_dim), the m executed
+    then the plan's H, as wm.rollout predicts it. Forward-mode AD at the plan, the samples batched
+    once per plan dim j (h * action_dim + i) with tangent e_j: (b, 394, H * action_dim)."""
+    b, _, d = act.shape
+    n = (act.shape[1] - m) * d
+    z_0 = {k: v.repeat(n, *[1] * (v.dim() - 1)) for k, v in z_0.items()}  # a copy per plan dim
+    executed = act[:, :m].repeat(n, 1, 1)
+
+    def last(plan):
+        plan = torch.cat([executed, plan.view(len(plan), -1, d)], dim=1)
+        _, z = wm.rollout(obs_0=None, act=plan, z_obs_0=z_0)
+        return wm.visual_prop(z[:, -1]).flatten(1)
+
+    tangents = torch.eye(n).to(act).repeat_interleave(b, dim=0)  # e_j for copy j
+    _, columns = torch.func.jvp(last, (act[:, m:].flatten(1).repeat(n, 1),), (tangents,))
+    return columns.view(n, b, -1).permute(1, 2, 0)
+
+
 def _water_fill(s2, power, noise):
     """The capacity of the Gaussian channel y = G a + eta, eta ~ N(0, noise I), under
     E|a|^2 <= power, from G's squared singular values s2 (..., d), in nats:
@@ -77,31 +101,43 @@ def _water_fill(s2, power, noise):
 
 class _EmpowermentCEM(_PredictionScoreCEM):
     """_PredictionScoreCEM that maximizes the empowerment summed over each rollout's steps, under
-    the channel noise sigma^2 and the power P = action_dim, instead of a score_fn."""
+    the channel noise sigma^2 and the power P = action_dim, or, over_horizon, the empowerment of
+    the plan's H actions to its last token under P = H * action_dim, instead of a score_fn."""
 
-    def __init__(self, **kwargs):
+    def __init__(self, over_horizon=False, **kwargs):
         super().__init__(score_fn=None, **kwargs)
+        self.over_horizon = over_horizon
         self.noise = None  # sigma^2, set by EmpowermentPolicy.observe at the warm-up's end
 
     def _rollout_loss(self, z_obs_0, z_obs_g, action, g, step):
-        """Minus the summed empowerment of every sample of goals g: (len(g), num_samples)."""
+        """Minus the empowerment of every sample of goals g: (len(g), num_samples)."""
         z_0, act = self._start(z_obs_0, action, g)
         m = z_0["visual"].shape[1] - 1  # the real frames before the current one
         with torch.no_grad():
-            _, z = self.wm.rollout(obs_0=None, act=act, z_obs_0=z_0)
-            e = sum(  # frame m + h carries a_h; its window predicts z_hat_{h+1}
-                self._empowerment(z[:, max(t + 1 - self.wm.num_hist, 0) : t + 1], act[:, t])
-                for t in range(m, m + self.horizon)
-            )
+            if self.over_horizon:  # the plan's H actions to its last token
+                G = _gain_horizon(self.wm, z_0, act, m)
+                e = self._capacity(G, self.horizon * self.action_dim)
+            else:
+                _, z = self.wm.rollout(obs_0=None, act=act, z_obs_0=z_0)
+                e = sum(  # frame m + h carries a_h; its window predicts z_hat_{h+1}
+                    self._empowerment(z[:, max(t + 1 - self.wm.num_hist, 0) : t + 1], act[:, t])
+                    for t in range(m, m + self.horizon)
+                )
         return -e.view(len(g), self.num_samples)
 
     def _empowerment(self, window, a):
-        """E at the window's last frame, linearized at its action a (b, action_dim): (b,), nats.
-        G's squared singular values are the eigenvalues of G^T G (action_dim x action_dim): on
-        an L40S, 0.4 ms for 200 samples, where a float64 SVD of G takes 0.28 s."""
-        G = _gain(self.wm, window, a).double()
+        """E at the window's last frame, linearized at its action a (b, action_dim): (b,), nats."""
+        G = _gain(self.wm, window, a)
+        return self._capacity(G, self.action_dim)  # P = action_dim
+
+    def _capacity(self, G, power):
+        """The empowerment of the linearized channel with gain G (b, 394, inputs) under the power
+        `power` and the noise sigma^2: (b,), nats. G's squared singular values are the
+        eigenvalues of G^T G (inputs x inputs): on an L40S, 0.4 ms for 200 samples of 10 inputs,
+        where a float64 SVD of G takes 0.28 s."""
+        G = G.double()
         s2 = torch.linalg.eigvalsh(G.mT @ G).clamp_min(0)  # clip round-off below 0
-        return _water_fill(s2, self.action_dim, self.noise)  # P = action_dim
+        return _water_fill(s2, power, self.noise)
 
 
 class EmpowermentPolicy(_ChunkPolicy):
@@ -121,6 +157,7 @@ class EmpowermentPolicy(_ChunkPolicy):
         plan_cfg,
         warmup,
         contact,
+        over_horizon=False,
         arena_clip=False,
         **kwargs,
     ):
@@ -131,6 +168,7 @@ class EmpowermentPolicy(_ChunkPolicy):
         del sub["target"]
         sub["horizon"] //= frameskip  # env steps -> model steps, as GoalPolicy gets it
         self.cem = _EmpowermentCEM(
+            over_horizon=over_horizon,
             wm=wm,
             action_dim=action_dim,
             preprocessor=preprocessor,
