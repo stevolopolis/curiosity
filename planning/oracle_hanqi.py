@@ -199,17 +199,32 @@ class OracleMPC:
         done. Returns per goal the replan it was reached at (None if never), the largest gap
         (px) between an executed chunk's simulated and real end positions, and the number of
         executed env steps in which the env kicked an object."""
+        out = self._loop(goals, envs, seed, self.max_iter, stop_at_goal=True)
+        return out["reached"], out["pred_gap"], out["kicks"]
+
+    def play(self, goals, envs, seed, n_replans):
+        """Act on every goal for exactly n_replans chunks, replanning every chunk, as run() plans,
+        and go on acting after a goal is reached, so every goal's play has n_replans * n_taken
+        env actions: an expert's segment toward the goal. Returns a dict, per goal: reached (the
+        first replan whose chunk ended within the goal's thresholds, None if none), actions (the
+        executed env actions, (n_replans * n_taken env steps, 2), float32), final_state (the
+        env's state after the last), pred_gap and kicks (as run's)."""
+        return self._loop(goals, envs, seed, n_replans, stop_at_goal=False)
+
+    def _loop(self, goals, envs, seed, n_iter, stop_at_goal):
+        """run's MPC loop for n_iter replans; with stop_at_goal, a reached goal stops acting."""
         n, dim = len(goals), self.frameskip * 2
         gen = torch.Generator().manual_seed(seed)
         reached = [None] * n
         pred_gap = np.zeros(n)
         kicks = np.zeros(n, dtype=int)
         history = [np.zeros((0, 2), dtype=np.float32) for _ in range(n)]
+        final = [None] * n
         memo = None
         ctx = mp.get_context("fork")
         with ctx.Pool(self.workers, initializer=_init_sim, initargs=self.env_cfg) as pool:
-            for it in range(self.max_iter):
-                active = [i for i in range(n) if reached[i] is None]
+            for it in range(n_iter):
+                active = [i for i in range(n) if not (stop_at_goal and reached[i] is not None)]
                 if not active:
                     break
                 mu = torch.zeros(n, self.horizon, dim)
@@ -240,11 +255,13 @@ class OracleMPC:
                         _, _, _, info = envs[i].step(a)
                         kicks[i] += bool(np.any(info["kicks"][:, 1] > 0))  # any object kicked
                     history[i] = np.concatenate([history[i], taken[i]])
-                    state = info["state"]
+                    state = final[i] = info["state"]
                     pos = position_index(len(goals[i]["world"]["objects"]))
                     gap = np.abs(predicted[k, 0, -1, pos] - state[pos]).max()
                     pred_gap[i] = max(pred_gap[i], gap)
-                    if envs[i].eval_state(goals[i]["goal_state"], state)["success"]:
+                    hit = envs[i].eval_state(goals[i]["goal_state"], state)["success"]
+                    if hit and reached[i] is None:
                         reached[i] = it
                 memo = mu[:, self.n_taken :] if self.reuse_actions else None
-        return reached, pred_gap, kicks
+        return {"reached": reached, "pred_gap": pred_gap, "kicks": kicks, "actions": history,
+                "final_state": final}
