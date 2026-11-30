@@ -37,27 +37,24 @@ def latent_stats(z):
     return {"latent_std": float(z.std(0).mean()), "latent_erank": float(erank)}
 
 
-def heldout_losses(trainer, probes, shape_groups):
+def heldout_losses(trainer, probes):
     """Each loss term's mean over the held-out segments, and latent_stats of the visual latents
-    of the segments' frames, per shape and per group of shapes (the mean of its shapes' values);
-    and z_loss per segment, per shape. The latents come from the losses' own encode: the output
-    of SmallResNetGeM's projection head, the one visual token per frame."""
+    of the segments' frames, per stage; and z_loss per segment, per stage. The latents come from
+    the losses' own encode: the output of SmallResNetGeM's projection head, the one visual token
+    per frame."""
     wm = trainer.wm
     n = wm.num_hist + wm.num_pred
     means, z_losses, latents = {}, {}, {}
-    for shape, (obs_seqs, act_seqs) in probes.items():
+    for stage, (obs_seqs, act_seqs) in probes.items():
         windows = []  # per segment, the latents of its windows' frames: (windows * n, dim)
         hook = wm.encoder.projection.register_forward_hook(lambda m, i, out: windows.append(out))
         try:
             rows = [wm_losses(trainer, o, a) for o, a in zip(obs_seqs, act_seqs)]
         finally:  # never leave the hook on: finetune and the policies encode too
             hook.remove()
-        means[shape] = {k: float(np.mean([r[k] for r in rows])) for k in rows[0]}
-        z_losses[shape] = [r["z_loss"] for r in rows]
-        latents[shape] = latent_stats(torch.cat([_frames(z, n) for z in windows]))
-    for group, shapes in shape_groups.items():
-        for d in (means, latents):
-            d[group] = {k: float(np.mean([d[s][k] for s in shapes])) for k in d[shapes[0]]}
+        means[stage] = {k: float(np.mean([r[k] for r in rows])) for k in rows[0]}
+        z_losses[stage] = [r["z_loss"] for r in rows]
+        latents[stage] = latent_stats(torch.cat([_frames(z, n) for z in windows]))
     return means, z_losses, latents
 
 

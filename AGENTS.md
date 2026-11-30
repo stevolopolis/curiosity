@@ -20,28 +20,30 @@ and merged like any other change.
 - `plan.py`: planning evals (Hydra; `conf/adajepa_plan_{cem,gd}_{pushobj,maze,diversemaze}.yaml`).
 - `train.py`: world-model training (`conf/train.yaml`).
 - `online_train.py`: the online phase. AdaJEPA adapts on a stream of targets and is never reset
-  (Hydra; `conf/online/train.yaml`). A scenario, `conf/online/scenario/<name>.yaml`, lists
-  blocks of targets by shape; a policy, `conf/online/policy/<name>.yaml`, picks each env action.
+  (Hydra; `conf/online/train.yaml`). An environment, `conf/online/environment/<name>.yaml`, is
+  the world, its goals and its held-out segments ([Adding an
+  environment](#adding-an-environment)); its train goals are the stream's targets, one every
+  `chunks_per_target` steps. A policy, `conf/online/policy/<name>.yaml`, picks each env action.
   The run lasts `steps` loop steps, a chunk of one model step each. The buffer
   (`conf/online/buffer/`) takes every chunk; every `update_every` steps the updater
   (`conf/online/updater/`; `online/updaters.py`) runs once on its batch. A new buffer keeps
   `chunks()`: policies' `observe` reads it. Per step it logs the update's loss terms on its batch
   and the env steps with a contact (`explore/contact_steps`). At step 0, every `eval.every` steps
-  and at the last (the `eval` block), it logs them on held-out segments of every shape and saves a
+  and at the last (the `eval` block), it logs them on each stage's held-out segments and saves a
   checkpoint in the released format; `eval.every: null` keeps step 0's held-out terms alone. It also
-  saves video clips of the stream. The scenario's `reset` picks the
-  world: `per_task` restarts the env per target and empties the buffer; `never` runs one world
-  of one shape, each target starting where the last ended (`square_continuous.yaml`). There the
-  loop clips each action into the arena and puts back a block pushed out through a wall.
+  saves video clips of the stream. `reset` picks how the world runs: `never` (the default) runs
+  one world, each target starting where the last ended; there the loop clips each action into
+  the arena and puts back a block pushed out through a wall. `per_task` restarts the env at each
+  target's start state and empties the buffer.
   An experiment's settings are `conf/online/experiment/<experiment>/<name>.yaml`, run as
   `+experiment=<experiment>/<name>`, e.g. `+experiment=exploration/frozen policy=infogain
-  scenario=square_continuous`.
-- `online_eval.py`: frozen-MPC success of one checkpoint step of an online run on the goals the
-  stream left out, to `<run_dir>/success/step<k>.json` and into the training's wandb run, while
-  it trains or after; one job per step, or with `step=watch` one job that scores each checkpoint
-  as it is saved until the run is done (Hydra; `conf/online/eval.yaml`). With `step=null` it
-  prints the run's table: successes per step and shape group, with a paired sign test against
-  step 0.
+  environment=square`.
+- `online_eval.py`: frozen-MPC success of one checkpoint step of an online run on its
+  environment's eval goals for the stage current at the step, to
+  `<run_dir>/success/step<k>.json` and into the training's wandb run, while it trains or after;
+  one job per step, or with `step=watch` one job that scores each checkpoint as it is saved
+  until the run is done (Hydra; `conf/online/eval.yaml`). With `step=null` it prints the run's
+  table: successes per step, with a paired sign test against step 0.
 - `online/`: their plug-ins and helpers.
   - `policies.py`: the data-collection policies: `GoalPolicy` (CEM toward the target's goal
     frame), `RandomPolicy`, `ContactPolicy` (scripted contact play: go behind the block, push
@@ -67,12 +69,16 @@ and merged like any other change.
     `full_layers`: the same on the whole predictor and encoder; `full` (`FullFinetuner`, the
     default): every module pretraining trained, with `train.py`'s optimizers, lrs and saved
     optimizer states, on the world model's own loss. The decoder never trains.
-  - `stream.py`: the target pools and draws, and segment replay. The eval goals' and the
-    held-out segments' episodes stay out of the stream.
+  - `environment.py`: the environment standard: reads an environment's goal and held-out files,
+    and `validate`, which `online_train.py` and `online_eval.py` run first.
+  - `collect.py`: writes an environment's held-out file from its collector's play.
+  - `stream.py`: the stream's targets, drawn from the environment's train goals, and the
+    held-out segments' replay.
   - `evals.py`: the world model's loss terms on the update buffer and held-out segments, and the
     held-out latents' std and effective rank.
   - `video.py`: the stream's clips, with the task's goal drawn in.
-  - `success.py`: the success eval's workspaces, and the paired sign test against step 0.
+  - `success.py`: the success eval's workspace on (start, goal) state pairs, and the paired sign
+    test against step 0.
 - `analysis/`: scripts that read online runs' outputs (run dirs given as arguments):
   - `behaviour.py`: each run's behaviour from `stream.jsonl` (block motion, ‖a‖, wall pushes,
     corner parking) as a markdown table, and figures of sliding-window ‖a‖, block motion, the
@@ -98,6 +104,8 @@ and merged like any other change.
   `vit.py` (the predictor), `vqvae.py` and `decoder/`, `dino.py` (a DINOv2 encoder).
 - `env/`: `pusht/` (Push-T and the PushObj shapes), `pointmaze/`, `wall/`, `deformable_env/`.
 - `datasets/`: dataset loaders, one per env.
+- `tests/`: CPU tests, `python -m pytest tests` from the repo root: every environment meets the
+  standard.
 - Checkpoints go in `checkpoints/`, data in `data/`, outputs in `eval_outputs/`; all are
   gitignored. `README.md` links the downloads.
 
@@ -126,8 +134,8 @@ and merged like any other change.
 - An online run, from the repo root:
 
   ```bash
-  python online_train.py policy=goal scenario=square \
-      ckpt_base_path=$PWD/checkpoints/pushobj_shape_shift data_root=$PWD/data/pushobj_eval
+  python online_train.py policy=goal environment=square reset=per_task \
+      ckpt_base_path=$PWD/checkpoints/pushobj_shape_shift
   ```
 
   It logs in wandb's shared mode, so later jobs can log into the same run;
@@ -135,6 +143,51 @@ and merged like any other change.
 - `plan.py`'s `load_ckpt` builds a DINOv2 encoder on every load, though no released checkpoint
   uses one. `models/dino.py` pins the hub load to commit `81b2b64`: hub `main` uses
   `float | None` annotations, which fail on Python 3.9. Keep the pin.
+
+## Adding an environment
+
+An environment is one yaml, `conf/online/environment/<name>.yaml`, with its goal and held-out
+files beside it, in JSON. It has five parts:
+
+```yaml
+name: square
+setup:                        # the world at step 0
+  objects: [{shape: square}]
+curriculum: []                # changes to the world at fractions of `steps`; none yet
+collector: contact            # the heuristic policy (conf/online/policy/) that collects its
+                              # held-out segments
+goals: square.goals.json      # per stage: (start, goal) state pairs, split train / eval
+heldout: square.heldout.json  # per stage: segments, a start state and env actions
+```
+
+- A stage is the world between two curriculum changes; `[]` gives one stage. A change is
+  `{at: <fraction in (0, 1)>, change: <type>}`; no type exists yet, so `validate` rejects any.
+- A state is the agent's xy, then x, y and angle per object, then the agent's velocity: 7
+  numbers for one object, as the env's state.
+- `goals`: `{"stages": [{"train": [...], "eval": [...]}]}`, each pair `{"start": <state>,
+  "goal": <state>}`. Train pairs are the stream's targets; eval pairs are `online_eval.py`'s
+  goals. No episode gives pairs to both.
+- `heldout`: `{"stages": [{"segments": [...]}]}`, each segment `{"start": <state>, "actions":
+  [[x, y], ...]}` in env units; the held-out losses replay them.
+- Per stage, `validate` asks for:
+  - train pairs >= ceil(the stage's steps / `chunks_per_target`), so a run never repeats a
+    target;
+  - eval pairs >= 150, the n that separated arms in the October noise study;
+  - held-out segments >= 100;
+  - every state in the setup's layout, loading into the env with each object inside the walls
+    (at most the walls' 4 px thickness past an inner face) and the agent at most 5 px into it
+    (contact);
+  - no eval pair sharing a state with a train pair, and finite (T, 2) held-out actions;
+  - no pair whose start already meets its goal by the env's success check (`eval_state`): such
+    a goal is trivial and inflates success.
+- Collect the held-out segments with the collector, then name the file under `heldout`:
+
+  ```bash
+  python -m online.collect <name> conf/online/environment/<name>.heldout.json [--n 100 --seed 0]
+  ```
+
+- Run the test: `python -m pytest tests`. It validates every environment with
+  `conf/online/train.yaml`'s `steps` and `chunks_per_target`.
 
 ## Process
 
@@ -183,11 +236,13 @@ and merged like any other change.
     with itself).
 
   What a run shows (finite losses, a policy acting) is read off the real runs, not checked on
-  its own. A path that is off by default is checked by reading its diff. There is no committed
-  test suite.
+  its own. A path that is off by default is checked by reading its diff. The committed tests,
+  `tests/`, check every environment against the standard; a PR runs them in its checks (there is
+  no CI).
 - The body follows `.github/pull_request_template.md`: `## What`, `## Changes`,
   `## Notes for review` (each review finding and what was done about it) and `## Checks`. An
-  experiment's PR adds `## Results`.
+  experiment's PR adds `## Results`; a PR that adds or changes an environment ticks the
+  template's environment checklist.
 - A fix after review is a new commit on top.
 - Stack a PR on an unmerged branch rather than wait for a merge. A stacked PR merges into the
   branch below it, not `main`: retarget it to `main` right after the one below merges.

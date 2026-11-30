@@ -7,23 +7,23 @@ by MPC on held-out goals. The AdaJEPA README follows below.
 ## Get started with a contact policy baseline
 
 Scripted contact play in the square's never-reset world, with AdaJEPA adapting on what it
-collects: 2000 steps, a checkpoint every 200, each scored by MPC on 50 held-out goals per shape.
-From the repo root, on a GPU; `<release>` is the AdaJEPA release (`checkpoints/`, `data/`; see
+collects: 2000 steps, a checkpoint every 200, each scored by MPC on the square's 150 eval goals.
+From the repo root, on a GPU; `<release>` is the AdaJEPA release (`checkpoints/`; see
 [Released Checkpoints and Eval Data](#released-checkpoints-and-eval-data)).
 
 ```bash
-RUN=eval_outputs/online/contact-baseline/contact-square-continuous_seed0
+RUN=eval_outputs/online/contact-baseline/contact-square_seed0
 
 # 1. the online phase (a rerun into an existing $RUN fails: remove it or change seed)
-python online_train.py policy=contact scenario=square_continuous updater=full \
+python online_train.py policy=contact environment=square updater=full \
   +experiment=exploration/adapting steps=2000 eval.every=200 wandb.group=contact-baseline \
-  ckpt_base_path=<release>/checkpoints/pushobj_shape_shift data_root=<release>/data/pushobj_eval
+  ckpt_base_path=<release>/checkpoints/pushobj_shape_shift
 
 # 2. in a second shell, on a GPU: MPC success at steps 0, 200, ..., 2000 as each checkpoint lands
 until [ -f $RUN/.hydra/config.yaml ]; do sleep 10; done
 python online_eval.py run_dir=$RUN step=watch
 
-# 3. the success table: per step and shape group, against step 0 (paired sign test)
+# 3. the success table: per step, against step 0 (paired sign test)
 python online_eval.py run_dir=$RUN step=null
 
 # 4. the whole stream as a GIF (its 10 clips of 1000 env steps), and the behaviour table
@@ -33,17 +33,16 @@ python analysis/behaviour.py --table $RUN=contact
 
 - Success lands in `$RUN/success/step<k>.json` and as `success/*` in the run's wandb page (group
   `contact-baseline`), beside `explore/contact_steps` and `train/*`.
-- Each checkpoint plans 250 goals, so the watcher keeps scoring after training ends.
+- Each checkpoint plans 150 goals, so the watcher keeps scoring after training ends.
 - `WANDB_MODE=disabled` runs without wandb.
 
 ## How a run goes
 
 ```bash
-# the online phase: one run = scenario x policy x seed, into
-# eval_outputs/online/<wandb.group>/<policy>-<scenario>_seed<seed>
+# the online phase: one run = environment x policy x seed, into
+# eval_outputs/online/<wandb.group>/<policy>-<environment>_seed<seed>
 python online_train.py ckpt_base_path=<release>/checkpoints/pushobj_shape_shift \
-  data_root=<release>/data/pushobj_eval scenario=square_continuous \
-  policy=disagree +experiment=exploration/adapting steps=2000
+  environment=square policy=disagree +experiment=exploration/adapting steps=2000
 # beside it: each checkpoint's MPC success, as it is saved
 python online_eval.py run_dir=<run dir> step=watch
 ```
@@ -56,12 +55,13 @@ wm = load_model(ckpt)                             # plan.py
 buffer = instantiate(cfg.buffer)                  # conf/online/buffer/ -> online/buffer.py
 updater = instantiate(cfg.updater, wm=wm)         # conf/online/updater/ -> planning/adajepa.py
 policy = instantiate(cfg.policy, wm=wm)           # conf/online/policy/ -> online/curiosity.py, ...
-targets = stream_targets(cfg.scenario)            # online/stream.py
+validate(cfg.environment)                         # online/environment.py
+targets = stream_targets(environment.goals)       # online/stream.py: its train pairs, shuffled
 obs = env.prepare(seed, targets[0].start)         # never reset: the world starts once
 log(heldout_losses())                             # online/evals.py
 save(checkpoints/model_step0.pth)                 # not with eval.every null
 for step in 1..steps:
-    if a new target starts: policy.set_task(target.goal)      # every chunks_per_target steps
+    if a new target starts: policy.set_task(render(target.goal))  # every chunks_per_target
     for _ in range(frameskip):                    # one chunk = 5 env steps
         obs, info = env.step(clip_to_arena(policy.act(env, obs)))
         record(info["n_contacts"])
@@ -80,7 +80,7 @@ touch(done)
 # online_eval.py step=watch, beside it
 while not (done and every checkpoint scored):
     for each new checkpoints/model_step<k>.pth:
-        success = frozen MPC on the held-out goals    # online/success.py -> plan.py
+        success = frozen MPC on the eval goals    # online/success.py -> plan.py
         write success/step<k>.json; log it into the training's wandb run
 ```
 
@@ -92,12 +92,14 @@ Hydra composes `online_train.py`'s config from `conf/online/train.yaml`, then th
 the command line:
 
 ```
-conf/online/train.yaml               root: steps, update_every, chunks_per_target, eval (every,
-│                                    shape_groups, heldout, goals), video, wandb, seed
+conf/online/train.yaml               root: steps, update_every, chunks_per_target, reset,
+│                                    eval.every, video, wandb, seed
 ├─ policy:   policy/<name>.yaml      policy=<name>; _target_ is the policy class
 │   ├─ contact@contact               the warm-up policy, nested under policy.contact
 │   └─ plan_cfg: conf/adajepa_plan_cem_pushobj.yaml   loaded by the policy: its CEM settings
-├─ scenario: scenario/<name>.yaml    scenario=<name>; the target blocks and the reset mode
+├─ environment: environment/<name>.yaml   environment=<name>; the world, and beside it its
+│                                    goals (<name>.goals.json) and held-out segments
+│                                    (<name>.heldout.json)
 ├─ buffer:   buffer/adajepa.yaml     buffer=<name>; _target_: online.buffer.UpdateBuffer
 ├─ updater:  updater/full.yaml       updater=<adajepa|full_layers|full>; online/updaters.py
 └─ +experiment=exploration/<frozen|adapting>   @package _global_ overlay; adapting includes frozen
@@ -105,9 +107,35 @@ conf/online/train.yaml               root: steps, update_every, chunks_per_targe
                                      read at runtime, copied into the run dir
 ```
 
-`online_eval.py` reads `conf/online/eval.yaml` (its MPC: `plan_cfg` plus planner overrides), the
-run's saved `.hydra/config.yaml` (eval.goals, eval.shape_groups, data_root, wandb) and its
-`hydra.yaml` (the model).
+`online_eval.py` reads `conf/online/eval.yaml` (its MPC: `plan_cfg` plus planner overrides, and
+CEM's seed), the run's saved `.hydra/config.yaml` (environment, steps, wandb), the environment's
+goals file and the run's `hydra.yaml` (the model).
+
+## Adding an environment
+
+An environment is one yaml, `conf/online/environment/<name>.yaml`, with five parts; its goal and
+held-out files sit beside it, in JSON. `AGENTS.md` has the file formats.
+
+- `setup`: the world at step 0, e.g. `objects: [{shape: square}]`.
+- `curriculum`: changes to the world at fractions of `steps`, each `{at, change}`; a stage is
+  the world between two. None exists yet: use `[]`, one stage.
+- `collector`: the heuristic policy (`conf/online/policy/`) that collects its held-out segments.
+- `goals`: per stage, (start, goal) state pairs, split train (the stream's targets) and eval
+  (the success eval's goals), no episode in both.
+- `heldout`: per stage, segments (a start state and env actions) for the held-out losses.
+
+A state is the agent's xy, then x, y and angle per object, then the agent's velocity. Per stage,
+`online/environment.py: validate` asks for at least ceil(the stage's steps / chunks_per_target)
+train pairs, 150 eval pairs and 100 held-out segments, every state inside the walls with the
+agent at most 5 px into an object, and no pair whose start already meets its goal.
+`online_train.py` and `online_eval.py` run it first.
+
+```bash
+# the held-out segments: the collector's play from seeded random start states
+python -m online.collect <name> conf/online/environment/<name>.heldout.json
+# every environment against the standard (CPU)
+python -m pytest tests
+```
 
 ## Analysis
 
@@ -270,8 +298,8 @@ Push-T and is never reset, while a data-collection policy picks its actions. See
 the layout, the commands and the contribution process.
 
 ```bash
-python online_train.py policy=goal scenario=square \
-    ckpt_base_path=$REPO/checkpoints/pushobj_shape_shift data_root=$REPO/data/pushobj_eval
+python online_train.py policy=goal environment=square reset=per_task \
+    ckpt_base_path=$REPO/checkpoints/pushobj_shape_shift
 ```
 
 ## Acknowledgement
