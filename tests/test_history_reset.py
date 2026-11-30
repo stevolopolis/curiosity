@@ -88,12 +88,14 @@ def test_a_jump_drops_the_transition_in_progress(cls):
 @pytest.mark.parametrize("put_back", [False, True])
 def test_a_put_back_drops_the_transition_across_it(cls, put_back):
     policy = _explorer(cls)  # the chunk just executed started at "frame", with "action"
-    policy.wm, policy._contact, recorded = SimpleNamespace(num_hist=3), [], []
+    policy.device, policy._contact, recorded = "cpu", [], []
+    policy.wm = SimpleNamespace(num_hist=3, encode_obs=lambda obs: {"visual": obs["visual"]})
+    policy._score = lambda z, a: torch.zeros(())  # disagree's stats on a joined chunk
     policy._add_frame = lambda obs: policy._frames.append(obs)
     policy._record = lambda: recorded.append(list(policy._frames))
     policy._train = lambda: None
-    if put_back:  # the loop's buffer is empty after the chunk
-        assert policy.observe([], []) == {}
+    joined = ([{"visual": torch.zeros(1, 2, 1, 1)}], [torch.zeros(1, 1, 2)])  # the chunk added
+    assert isinstance(policy.observe(*(([], []) if put_back else joined)), dict)  # the buffer
     policy._start_chunk("next frame")
     assert recorded == ([] if put_back else [["frame", "next frame"]])
     if cls is PredErrorPolicy:  # a put-back drops the stored frames past the newest window
