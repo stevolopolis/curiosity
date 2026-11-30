@@ -376,7 +376,11 @@ def plot_updates(out, args, key, label):
       before the step's update. A step whose buffer holds no full window has none: the first two,
       and those after an intervention empties the buffer.
     - policy/disagreement, a disagree policy's ensemble variance at the step's real transition,
-      before its heads train on it (online/curiosity.py). A step with an intervention has none."""
+      before its heads train on it (online/curiosity.py). A step with an intervention has none.
+    - policy/novelty, novelty's k-th-nearest latent distance of the chunk's end frame to the
+      memory before it joins (online/novelty.py).
+    - policy/empowerment, empowerment's channel-capacity estimate at the step's real transition
+      and executed action (online/empowerment.py). A warm-up or intervention step has none."""
     cols, colors = _columns(args)
     fig, axes = _figure(cols, 1, 4.0)
     end, k = 0, np.ones(WINDOW)
@@ -402,6 +406,8 @@ def plot_updates(out, args, key, label):
 UPDATES = {  # flag: the updates.jsonl column it plots and the y label
     "--plot-loss": ("train/z_loss", "z_loss, one-step latent MSE"),
     "--plot-disagreement": ("policy/disagreement", "disagreement, ensemble variance"),
+    "--plot-novelty": ("policy/novelty", "novelty, k-th-nearest latent distance"),
+    "--plot-empowerment": ("policy/empowerment", "empowerment, channel capacity"),
 }
 
 if __name__ == "__main__":

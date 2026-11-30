@@ -158,7 +158,8 @@ python analysis/behaviour.py [--window <tasks>] <run dir> [...]       # a JSON s
 python analysis/behaviour.py --table <run dir>[=<title>] [...]        # a markdown table
 python analysis/behaviour.py --parts <run dir>[=<title>] [...]        # contacts per part, stage
 python analysis/behaviour.py --plot <out.png> --col=<title> <run dir>=<title> [...]
-python analysis/behaviour.py --plot-loss | --plot-disagreement <out.png> --col=<title> ...
+python analysis/behaviour.py --plot-loss | --plot-disagreement | --plot-novelty \
+  | --plot-empowerment <out.png> --col=<title> ...           # a column of updates.jsonl
 # env: STEPS=<k> reads each run's first k steps; WINDOW=<k> sets the plots' window (50)
 
 # behaviour_gif.py: a GIF grid from each run's saved video clips (video/env_step<k>.mp4)
@@ -185,8 +186,9 @@ for run in runs:
          wall pushes, the step from which the agent stays parked at a corner, contact steps
          per block and between blocks, kicks of contact steps per block, each block's arena
          coverage
---plot, --plot-loss, --plot-disagreement: curves over WINDOW-step windows, from stream.jsonl
-         (|a|, block motion) or updates.jsonl (one-step loss, policy/disagreement)
+--plot, --plot-loss, --plot-disagreement, --plot-novelty, --plot-empowerment: curves over
+         WINDOW-step windows, from stream.jsonl (|a|, block motion) or updates.jsonl (one-step
+         loss, policy/disagreement, policy/novelty, policy/empowerment)
 
 # analysis/behaviour_gif.py
 for run in runs:

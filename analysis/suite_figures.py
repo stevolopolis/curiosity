@@ -32,8 +32,8 @@ from analysis.behaviour import AXIS, CATEGORICAL, GRID, INK, MUTED, SURFACE
 from online.environment import stage
 from online.success import read_successes
 
-ORDER = ["contact", "prederror", "disagree_ensemble", "disagree_pred", "progress", "infogain",
-         "empowerment", "random"]  # a policy's colour: CATEGORICAL at its index, in every figure
+ORDER = ["contact", "prederror", "disagree_ensemble", "novelty", "goal", "empowerment",
+         "progress", "infogain"]  # a policy's colour: CATEGORICAL at its index, in every figure
 METRICS = {"success": "MPC success (successes of {n} eval goals)",
            "heldout": "held-out visual prediction error (z_visual_loss, log)"}
 
