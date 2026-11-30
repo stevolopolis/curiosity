@@ -1,7 +1,8 @@
 """Success of one checkpoint step of an online run: frozen MPC on its environment's eval goals.
 
 The goals are the eval pairs of the run's environment (its config's environment block,
-online/environment.py, which checks it first) for the stage current at the step: MPC from each
+online/environment.py, which checks it first) for the stage current at the step; the checkpoint
+at a change's step is scored on the new stage, before any training in its world. MPC from each
 pair's start state to its goal state, the goal frame rendered from the goal state. CEM's draws
 restart from `seed`, so every step plans with the same draws. The result goes to
 <run_dir>/success/step<step>.json; a step whose file exists is skipped, so one SLURM array task per
@@ -30,7 +31,7 @@ import wandb
 from omegaconf import OmegaConf
 
 from env.venv import SubprocVectorEnv
-from online.environment import load, stage, validate
+from online.environment import load, stage, stage_world, validate
 from online.success import compare_to_step0, make_workspace, read_successes, success_eval
 from plan import load_model, segments_dset
 
@@ -65,8 +66,8 @@ def _evaluate(cfg, run_dir, run_cfg, step):
         ]
     )
     try:
-        shape = env_cfg.setup.objects[0].shape
-        ws = make_workspace(plan_dict, wm, dset, envs, model_cfg, pairs, shape, cfg.seed)
+        world = stage_world(env_cfg, s)
+        ws = make_workspace(plan_dict, wm, dset, envs, model_cfg, pairs, world, cfg.seed)
         t0 = time.perf_counter()
         successes = success_eval(ws, cfg.seed)
         t_eval = time.perf_counter() - t0

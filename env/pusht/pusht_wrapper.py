@@ -25,32 +25,18 @@ class PushTWrapper(PushTEnv):
     def sample_random_init_goal_states(self, seed):
         """
         Return two random states: one as the initial state and one as the goal state.
+        Each block's pose is drawn in turn, after the agent's position; blocks may overlap.
         """
         rs = np.random.RandomState(seed)
-        
+
         def generate_state():
+            state = [rs.randint(50, 450), rs.randint(50, 450)]
+            for _ in self.objects:  # x, y, angle
+                state += [rs.randint(100, 400), rs.randint(100, 400)]
+                state += [rs.randn() * 2 * np.pi - np.pi]
             if self.with_velocity:
-                return np.array(
-                    [
-                        rs.randint(50, 450),
-                        rs.randint(50, 450),
-                        rs.randint(100, 400),
-                        rs.randint(100, 400),
-                        rs.randn() * 2 * np.pi - np.pi,
-                        0,
-                        0,  # agent velocities default 0
-                    ]
-                )
-            else:
-                return np.array(
-                    [
-                        rs.randint(50, 450),
-                        rs.randint(50, 450),
-                        rs.randint(100, 400),
-                        rs.randint(100, 400),
-                        rs.randn() * 2 * np.pi - np.pi,
-                    ]
-                )
+                state += [0, 0]  # agent velocities default 0
+            return np.array(state)
         
         init_state = generate_state()
         goal_state = generate_state()
@@ -59,7 +45,9 @@ class PushTWrapper(PushTEnv):
     
     def update_env(self, env_info):
         if 'shape' in env_info:
-            self.shape = env_info['shape']
+            self.objects = [{"shape": env_info['shape']}]
+        if 'objects' in env_info:  # one {shape, grown} per block, as stage_world gives them
+            self.objects = [dict(o) for o in env_info['objects']]
         if 'color' in env_info:
             self.color = env_info['color']
         if 'agent_color' in env_info:
@@ -69,19 +57,25 @@ class PushTWrapper(PushTEnv):
     
     def eval_state(self, goal_state, cur_state):
         """
-        Return True if the goal is reached
-        [agent_x, agent_y, T_x, T_y, angle, agent_vx, agent_vy]
+        Return True if the goal is reached: per block, as one block's check
+        [agent_x, agent_y, then x, y, angle per block, agent_vx, agent_vy]
         """
-        # if position difference is < 20, and angle difference < np.pi/9, then success
-        pos_diff = np.linalg.norm(goal_state[:4] - cur_state[:4])
-        # Shortest arc between the angles, normalizing the difference to [-pi, pi)
-        # first. Only random goals need this: sample_random_init_goal_states draws
-        # unwrapped angles (randn()*2pi - pi), and the bare min(d, 2pi - d)
-        # previously went negative for d > 2pi, making the orientation check
-        # vacuously true. Dataset goals store wrapped angles, so dset-goal
-        # evaluations were never affected.
-        angle_diff = np.abs((goal_state[4] - cur_state[4] + np.pi) % (2 * np.pi) - np.pi)
-        success = pos_diff < 20 and angle_diff < np.pi / 9
+        success = True
+        for i, obj in enumerate(self.objects):
+            # if the agent's and the block's position difference is < 20, and the block's angle
+            # difference < np.pi/9 (a circle has none), then success
+            idx = [0, 1, 2 + 3 * i, 3 + 3 * i]
+            pos_diff = np.linalg.norm(goal_state[idx] - cur_state[idx])
+            # Shortest arc between the angles, normalizing the difference to [-pi, pi)
+            # first. Only random goals need this: sample_random_init_goal_states draws
+            # unwrapped angles (randn()*2pi - pi), and the bare min(d, 2pi - d)
+            # previously went negative for d > 2pi, making the orientation check
+            # vacuously true. Dataset goals store wrapped angles, so dset-goal
+            # evaluations were never affected.
+            a = 4 + 3 * i
+            angle_diff = np.abs((goal_state[a] - cur_state[a] + np.pi) % (2 * np.pi) - np.pi)
+            angle_ok = obj["shape"] == "circle" or angle_diff < np.pi / 9
+            success = success and pos_diff < 20 and angle_ok
         state_dist = np.linalg.norm(goal_state - cur_state)
         return {
             'success': success,
