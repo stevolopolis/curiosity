@@ -1,0 +1,18 @@
+defaults:
+  - override hydra/job_logging: stdout  # the log is the job's own output
+  - _self_
+
+hydra:
+  run:
+    dir: .                    # write nothing but <out_dir>/stage<s>.json
+  output_subdir: null
+
+env_name: null                # a world of conf/online/environment/ (not "environment": that is a config group here)
+ckpt_base_path: null          # the released model dir: its hydra.yaml names the env
+stages: null                  # the stages to plan, e.g. [0, 2]; null: every stage
+n_goals: null                 # the first n eval pairs per stage; null: all (150)
+future_kicks: known           # known: plans draw the env's own kicks; unknown: each its own
+out_dir: null                 # null: eval_outputs/oracle_hanqi/<env_name>
+workers: 16                   # simulator processes
+check_steps: 2000             # the run length validate() checks the world against (the sweep's)
+check_chunks_per_target: 20
