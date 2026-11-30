@@ -1,0 +1,10 @@
+# @package _global_
+# base with every lr / 3: predictor and action encoders 1.67e-5, encoder 3.33e-7 (train.py's / 30)
+defaults:
+  - /experiment/anti_collapse/base
+  - _self_
+
+updater:
+  predictor_lr: 1.667e-5
+  encoder_lr: 3.333e-7
+  action_encoder_lr: 1.667e-5

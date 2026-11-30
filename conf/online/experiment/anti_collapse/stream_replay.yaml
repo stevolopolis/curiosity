@@ -1,0 +1,7 @@
+# @package _global_
+# base with each update's 64 windows drawn uniformly from the whole stream so far
+# (buffer=stream_replay_hanqi), not the last 66 chunks
+defaults:
+  - /experiment/anti_collapse/base
+  - override /buffer: stream_replay_hanqi
+  - _self_
