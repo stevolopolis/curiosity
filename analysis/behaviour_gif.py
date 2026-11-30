@@ -43,7 +43,7 @@ KICK_FRAMES, BORDER, RED = 5, 3, (0, 0, 255)  # shown frames red per kick (0.5 s
 NAMES = {"infogain": "info gain"}
 SOURCE = {"random": "heuristic", "contact": "heuristic", "goal": "cem", "prederror": "cem",
           "disagree": "cem", "disagree_ensemble": "cem", "disagree_pred": "cem", "progress": "cem",
-          "empowerment": "cem", "infogain": "cem"}
+          "empowerment": "cem", "infogain": "cem", "novelty": "cem"}
 
 
 def _labels(run, arm, steps):
