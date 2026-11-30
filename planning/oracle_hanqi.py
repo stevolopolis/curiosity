@@ -203,16 +203,22 @@ class OracleMPC:
         return out["reached"], out["pred_gap"], out["kicks"]
 
     def play(self, goals, envs, seed, n_replans):
-        """Act on every goal for exactly n_replans chunks, replanning every chunk, as run() plans,
-        and go on acting after a goal is reached, so every goal's play has n_replans * n_taken
-        env actions: an expert's segment toward the goal. Returns a dict, per goal: reached (the
-        first replan whose chunk ended within the goal's thresholds, None if none), actions (the
-        executed env actions, (n_replans * n_taken env steps, 2), float32), final_state (the
-        env's state after the last), pred_gap and kicks (as run's)."""
-        return self._loop(goals, envs, seed, n_replans, stop_at_goal=False)
+        """Act on every goal for exactly n_replans chunks, replanning every chunk, toward a
+        deadline: the goal at the last chunk's end. Replan k (from 0) plans the n_replans - k
+        chunks left, no more than `horizon`, and scores a plan by its last state, the state at
+        the deadline, so every replan aims to end the play at the goal. (run()'s eval planning
+        instead aims `horizon` chunks past each replan, past the play's end.) It goes on acting
+        after a goal is reached, so every goal's play has n_replans * n_taken env actions: an
+        expert's segment that reaches the goal when it can. Returns a dict, per goal: reached
+        (the first replan whose chunk ended within the goal's thresholds, None if none), actions
+        (the executed env actions, (n_replans * n_taken env steps, 2), float32), final_state
+        (the env's state after the last), pred_gap and kicks (as run's)."""
+        return self._loop(goals, envs, seed, n_replans, stop_at_goal=False, deadline=True)
 
-    def _loop(self, goals, envs, seed, n_iter, stop_at_goal):
-        """run's MPC loop for n_iter replans; with stop_at_goal, a reached goal stops acting."""
+    def _loop(self, goals, envs, seed, n_iter, stop_at_goal, deadline=False):
+        """run's MPC loop for n_iter replans; with stop_at_goal, a reached goal stops acting;
+        with deadline, replan k plans min(horizon, (n_iter - k) * n_taken) model steps and
+        scores each plan by its last state."""
         n, dim = len(goals), self.frameskip * 2
         gen = torch.Generator().manual_seed(seed)
         reached = [None] * n
@@ -227,11 +233,15 @@ class OracleMPC:
                 active = [i for i in range(n) if not (stop_at_goal and reached[i] is not None)]
                 if not active:
                     break
-                mu = torch.zeros(n, self.horizon, dim)
+                horizon = self.horizon
+                if deadline:  # the chunks left to the deadline
+                    horizon = min(self.horizon, (n_iter - it) * self.n_taken)
+                mu = torch.zeros(n, horizon, dim)
                 if memo is not None:
-                    mu[:, : memo.shape[1]] = memo
-                sigma = self.var_scale * torch.ones(n, self.horizon, dim)
-                draw = (self.num_samples, self.horizon, dim)
+                    keep = min(horizon, memo.shape[1])
+                    mu[:, :keep] = memo[:, :keep]
+                sigma = self.var_scale * torch.ones(n, horizon, dim)
+                draw = (self.num_samples, horizon, dim)
                 for opt in range(self.opt_steps):
                     noise = torch.stack([torch.randn(draw, generator=gen) for _ in goals])
                     action = noise * sigma[:, None] + mu[:, None]
@@ -243,7 +253,8 @@ class OracleMPC:
                     for k, i in enumerate(active):
                         objects = goals[i]["world"]["objects"]
                         c = cost(states[k], goals[i]["goal_state"], objects)
-                        top = torch.as_tensor(np.argsort(objective(c, it, self.mode, self.base)))
+                        mode = "last" if deadline else self.mode  # the deadline's state
+                        top = torch.as_tensor(np.argsort(objective(c, it, mode, self.base)))
                         top_action = action[i, top[: self.topk]]
                         mu[i], sigma[i] = top_action.mean(dim=0), top_action.std(dim=0)
                 taken = self._env_actions(mu[:, : self.n_taken])
