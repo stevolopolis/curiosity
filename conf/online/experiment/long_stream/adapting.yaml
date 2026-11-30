@@ -1,0 +1,22 @@
+# @package _global_
+# One long stream in the square's never-reset world while AdaJEPA adapts: 64000 steps, 32 times
+# exploration/adapting's 2000, in place of 32 world models of 2000 steps each, which the loop
+# cannot run side by side. 200 targets of 320 steps each: the square's pool holds 799 targets,
+# too few for 3200 of 20, and the exploration arms do not plan toward them. A checkpoint and the
+# held-out losses every 6400 steps: 10 after step 0. The arm is the policy: policy=<name>
+# scenario=square_continuous.
+# exploration/adapting's settings, from the config it extends: a default of exploration/adapting
+# here would resolve its own default, exploration/frozen, under experiment/exploration/.
+defaults:
+  - exploration/frozen
+  - _self_
+
+updater:
+  steps: 1                    # one update per chunk on one Adam for the run, as in adapting.yaml
+steps: 64000
+chunks_per_target: 320
+checkpoint_every: 6400
+heldout:
+  every: 6400
+wandb:
+  group: online-dns-long-stream
