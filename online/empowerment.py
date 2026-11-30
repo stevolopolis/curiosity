@@ -76,7 +76,7 @@ def _gain_horizon(wm, z_0, act, m):
     def last(plan):
         plan = torch.cat([executed, plan.view(len(plan), -1, d)], dim=1)
         _, z = wm.rollout(obs_0=None, act=plan, z_obs_0=z_0)
-        return wm.visual_prop(z[:, -1]).flatten(1)
+        return wm.visual_prop(z[:, -1:]).flatten(1)  # visual_prop takes the time axis
 
     tangents = torch.eye(n).to(act).repeat_interleave(b, dim=0)  # e_j for copy j
     _, columns = torch.func.jvp(last, (act[:, m:].flatten(1).repeat(n, 1),), (tangents,))
