@@ -120,7 +120,12 @@ class ContactPolicy:
 
     Closed loop on the env state at every env step. The push geometry is in pixels, the unit of
     the segments' actions. A push keeps the block's end wall_margin px from the walls where it
-    can, so the block does not wedge in a corner, where the agent cannot get behind it."""
+    can, so the block does not wedge in a corner, where the agent cannot get behind it.
+
+    Targets do not steer it: a new target in a world that did not change keeps the current
+    push. Only a jump (task["jumped"]: the env restarts, or a curriculum change lands in
+    place) drops it, since its start and direction were drawn for the old world. A task
+    without the key, as collect.py's episodes pass, counts as a jump."""
 
     def __init__(
         self, seed, approach_speed, push_speed, push_len, lateral, wall_margin, **kwargs
@@ -134,7 +139,8 @@ class ContactPolicy:
         self._push = None
 
     def set_task(self, task):
-        self._push = None
+        if task.get("jumped", True):  # drop the push only if the world restarted or changed
+            self._push = None
 
     def act(self, env, obs):
         return (self._displacement(env) / env.action_scale).astype(np.float32)  # px -> env
