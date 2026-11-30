@@ -128,7 +128,9 @@ class _CuriosityPolicy(_ChunkPolicy):
     score. Subclasses implement _target(z) (the head's target from the encoded window, whose
     last two frames are z_t and z_{t+1}), _loss(x, y) and _score(z, a). The heads read in_dim
     inputs, (z, a) by default; _batch(idx) gives the inputs and targets of the replay's
-    transitions idx."""
+    transitions idx. A new target in a world that did not change leaves the policy as it
+    was; only a jump (task["jumped"]) drops the plan's memo and the transition in
+    progress."""
 
     _cem_class = _ScoreCEM
 
@@ -193,9 +195,10 @@ class _CuriosityPolicy(_ChunkPolicy):
     def set_task(self, task):
         super().set_task(task)
         self.contact.set_task(task)
-        self._memo = None
-        self._frames, self._acts = [], []  # a task may restart the env: no transition spans it
-        self._contact = []
+        if task["jumped"]:  # the env restarts or the world changes: no transition spans it
+            self._memo = None
+            self._frames, self._acts = [], []
+            self._contact = []
 
     def act(self, env, obs):
         """Contact play for the first warmup steps, then _ChunkPolicy's; every chunk start
@@ -254,8 +257,8 @@ class _CuriosityPolicy(_ChunkPolicy):
 
     @torch.no_grad()
     def _record(self):
-        """Add the last transition to the replay, encoding the frames since set_task (up to
-        num_hist + 1) with their actions, as finetune does."""
+        """Add the last transition to the replay, encoding the frames since the last jump
+        (up to num_hist + 1) with their actions, as finetune does."""
         obs = {k: torch.cat([f[k] for f in self._frames], dim=1) for k in self._frames[0]}
         act = torch.cat(self._acts + [torch.zeros_like(self._acts[0])], dim=1)  # a dummy last
         z = self.wm.encode(obs, act)
@@ -306,11 +309,12 @@ class PredErrorPolicy(_CuriosityPolicy):
         self._tokens = None  # the store encoded under the current model, while training
 
     def set_task(self, task):
-        """As the parent does; the frames past the newest window can join no window now, as
-        windows never span a task: drop them."""
+        """As the parent does; after a jump, the frames past the newest window can join no
+        window, as windows never span a jump: drop them."""
         super().set_task(task)
-        keep = int(self._end.max()) + 1 if len(self._end) else 0
-        self._store = {k: v[:keep] for k, v in self._store.items()}
+        if task["jumped"]:
+            keep = int(self._end.max()) + 1 if len(self._end) else 0
+            self._store = {k: v[:keep] for k, v in self._store.items()}
 
     def _add_frame(self, obs):
         """Add the chunk-start frame to the store, its proprio normalized as transform_obs does,
@@ -325,8 +329,8 @@ class PredErrorPolicy(_CuriosityPolicy):
 
     def _record(self):
         """Add the last transition to the replay: its window ends at the store's newest frame
-        and holds the frames since set_task, up to num_hist + 1. Then drop the frames that no
-        window holds."""
+        and holds the frames since the last jump, up to num_hist + 1. Then drop the frames
+        that no window holds."""
         end = len(self._store["action"]) - 1
         self._store["action"][end - 1] = self._acts[-1].flatten()  # executed from the frame before
         self._end = torch.cat([self._end, self._end.new_tensor([end])])[-self.replay_size :]
@@ -621,9 +625,8 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
     def set_task(self, task):
         super().set_task(task)
         self.contact.set_task(task)
-        self._memo = None
         if task["jumped"]:  # the env restarts or the world changes: the loop empties its buffer
-            self._hist = None
+            self._memo, self._hist = None, None
 
     def act(self, env, obs):
         """Contact play for the first warmup steps, then _ChunkPolicy's."""
