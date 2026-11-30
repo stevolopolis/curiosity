@@ -9,7 +9,9 @@ goals alone, as three figures, a panel per environment:
   object's position, lie within 20 px of the goal's, the success rate, and the success rate
   of the check on the objects' poses alone; dashed, the same at the pair's start (doing
   nothing). eval_state checks the 4-vector of agent and object position, so a goal can fail
-  with each part within 20 px.
+  with each part within 20 px;
+- `<out>-split.png`: each object's placement by its role in the pair: placed, of the goals it
+  must move (it starts 20 px or more from its goal), and kept, of those it must stay.
 The check is eval_state's, recomputed from each goal's final state (the success rows keep it)
 and asserted equal to the saved successes and margins. A run from before the environment
 standard (no final states, no environment config) joins `-runs` alone.
@@ -175,13 +177,37 @@ def _parts(ax, run_dir):
                   fontsize=9)
 
 
+def _split(ax, run_dir):
+    """Each object's placement by its role in the pair: of the goals where it starts 20 px or
+    more from its goal (it must move), the share it ends within 20 px (solid); of the rest (it
+    must stay), the share it ends within 20 px (dotted). Doing nothing scores 0 and 1."""
+    sc = scored(run_dir)
+    x = list(sc)
+    for i in range(max(len(objects) for _, objects, *_ in sc.values())):
+        moved, kept, n = [], [], None
+        for _, objects, goal, start, row in sc.values():
+            xy = slice(2 + 3 * i, 4 + 3 * i)
+            must = np.linalg.norm(goal[:, xy] - start[:, xy], axis=1) >= POS_PX
+            end = np.linalg.norm(goal[:, xy] - np.array(row["final_states"])[:, xy], axis=1)
+            moved.append(np.mean(end[must] < POS_PX))
+            kept.append(np.mean(end[~must] < POS_PX) if (~must).any() else np.nan)
+            n = n or (must.sum(), (~must).sum())
+        shape = "/".join(dict.fromkeys(objects[i]["shape"] for _, objects, *_ in sc.values()))
+        _line(ax, x, moved, CATEGORICAL[i], f"{shape} that must move (n {n[0]}), placed")
+        _line(ax, x, kept, CATEGORICAL[i], f"{shape} that must stay (n {n[1]}), kept", ls=":")
+        print(f"{run_dir}: object {i} must move, placed: " + " ".join(f"{v:.2f}" for v in moved)
+              + "; must stay, kept: " + " ".join(f"{v:.2f}" for v in kept))
+    ax.set_ylim(0, 1)
+    ax.set_ylabel("share of goals with the object within 20 px", color=INK, fontsize=9)
+
+
 def main():
     out, panels = sys.argv[1], {}
     for arg in sys.argv[2:]:
         key, _, run_dir = arg.partition("=")
         panel, _, label = key.partition(":")
         panels.setdefault(panel, []).append((label, run_dir))
-    for name, draw in (("runs", _runs), ("fold", _fold), ("parts", _parts)):
+    for name, draw in (("runs", _runs), ("fold", _fold), ("parts", _parts), ("split", _split)):
         fig, axes = plt.subplots(1, len(panels), figsize=(4.6 * len(panels), 3.8),
                                  squeeze=False, layout="constrained")
         fig.set_facecolor(SURFACE)

@@ -17,11 +17,12 @@ CEM draws), instrumented, to see where its misses come from. Per checkpoint step
   object turned by PROBE_DEG degrees: the last-frame cost of each copy to its goal (probe_cost)
   and the check's margin between their states (probe_margin), and what moved (probe_kind,
   probe_size).
-With `plot`, the figures, a panel per run: <out>-gap.png (k-step error per action source at
-steps 0, 200, 2000; the first plan's predicted vs realized cost), <out>-err.png (the model's
-5-step error on each source and the one-step error on the MPC's own steps, against the step),
-<out>-agent.png (the agent's and objects' distance to the goal over the MPC run) and
-<out>-probe.png (the cost against the size of each move, at steps 0 and 2000).
+With `plot`, four figures, a panel per run: <out>-err.png (the model's mean K-step error on
+each action source, and its one-step error on the MPC's own steps, dashed, against the step;
+visual above, proprio below), <out>-cost.png (the first plan's predicted and realized cost),
+<out>-agent.png (the median distance of the agent to its goal over the MPC's replans, a curve
+per checkpoint) and <out>-probe.png (the mean probe cost against the size of each move, at the
+first and the last step, with the AUROC of the cost for a copy the check passes).
 
 usage (worktree root, ts env, GPU):
   python analysis/planner_gap.py measure <out_dir> <run_dir> [<step> ...]  (default: every
@@ -29,19 +30,25 @@ usage (worktree root, ts env, GPU):
   python analysis/planner_gap.py plot <out prefix> <label>=<out_dir> ...
 """
 
-import json
 import sys
 from pathlib import Path
 
 import gym
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from omegaconf import OmegaConf
+from scipy.stats import mannwhitneyu
+
+from analysis.behaviour import CATEGORICAL, GRID, INK, MUTED, SURFACE
 
 from env.venv import SubprocVectorEnv
 from online.environment import load, stage, stage_world
 from online.stream import probe_segments
-from online.success import make_workspace, read_successes, success_eval
+from online.success import make_workspace, read_successes
 from plan import load_model, segments_dset
 from planning.objectives import create_objective_fn
 from utils import move_to_device
@@ -278,10 +285,114 @@ def _instrumented(ws, last):
     }
 
 
+def _rows(out_dir):
+    rows = [dict(np.load(p)) for p in Path(out_dir).glob("step*.npz")]
+    return {int(r["step"]): r for r in sorted(rows, key=lambda r: int(r["step"]))}
+
+
+def _auroc(cost, positive):
+    """P(a passing copy costs less than a failing one): the cost's AUROC for the check."""
+    return mannwhitneyu(cost[~positive], cost[positive]).statistic / positive.sum() / (
+        ~positive).sum()
+
+
+def _err(axes, rows):
+    steps = list(rows)
+    for ax, part in zip(axes, ("visual", "proprio")):
+        for j, source in enumerate(("plan", "random", "heldout")):
+            y = [rows[s][f"{source}_err_{part}"][:, K - 1].mean() for s in steps]
+            ax.plot(steps, y, color=CATEGORICAL[j], lw=2, marker="o", ms=4,
+                    label={"plan": "planner's first plan", "random": "CEM's initial draw",
+                           "heldout": "contact's held-out segments"}[source] + f", {K}-step")
+        y = [rows[s][f"err1_{part}"][rows[s]["active"]].mean() for s in steps]
+        ax.plot(steps, y, color=INK, lw=1.5, ls="--", label="MPC's own steps, one-step")
+        ax.set_yscale("log")
+        ax.set_ylabel(f"{part} latent error (MSE)", color=INK, fontsize=9)
+
+
+def _cost(ax, rows):
+    steps = list(rows)
+    for j, (key, label) in enumerate((("plan_pred_cost", "predicted"),
+                                      ("plan_real_cost", "realized"))):
+        ax.plot(steps, [rows[s][key].mean() for s in steps], color=CATEGORICAL[j], lw=2,
+                marker="o", ms=4, label=f"first plan's last-frame cost, {label}")
+    ax.set_ylabel("cost to the goal (mean over goals)", color=INK, fontsize=9)
+
+
+def _agent(ax, rows):
+    for j, (step, r) in enumerate(rows.items()):
+        start = r["start"][None]  # the distance before the first step, then after each
+        states = np.concatenate([start, r["states"]])
+        dist = np.linalg.norm(states[..., :2] - r["goal"][None, :, :2], axis=-1)
+        ax.plot(np.median(dist, 1), color=plt.cm.viridis(j / max(1, len(rows) - 1)), lw=1.5,
+                label=f"step {step}: {r['success'].sum()} successes")
+    ax.axhline(20, color=MUTED, lw=1, ls="--")
+    ax.set_xlabel("replan (model step)", color=MUTED, fontsize=9)
+    ax.set_ylabel("median agent distance to its goal, px", color=INK, fontsize=9)
+
+
+def _probe(ax, rows):
+    for ls, step in zip(("-", "--"), (min(rows), max(rows))):
+        r = rows[step]
+        moved = r["probe_kind"] != "goal"
+        auc = _auroc(r["probe_cost"][moved], r["probe_margin"][moved] < 0)
+        for j, kind in enumerate(sorted(set(r["probe_kind"][moved]))):
+            m = r["probe_kind"] == kind
+            sizes = sorted(set(r["probe_size"][m]))
+            y = [r["probe_cost"][m & (r["probe_size"] == v)].mean() for v in sizes]
+            name = "agent" if kind == "agent" else f"object {kind[-1]} {kind[:-1]}"
+            ax.plot(sizes, y, color=CATEGORICAL[j], lw=1.5, ls=ls, marker="o", ms=3,
+                    label=f"{name}, step {step}" + (f" (AUROC {auc:.3f})" if j == 0 else ""))
+    ax.set_xlabel("move, px or degrees", color=MUTED, fontsize=9)
+    ax.set_ylabel("last-frame cost to the unmoved goal", color=INK, fontsize=9)
+
+
+def plot(out, dirs):
+    runs = {label: _rows(d) for label, d in dirs}
+    figs = {"err": 2, "cost": 1, "agent": 1, "probe": 1}
+    for name, n in figs.items():
+        fig, axes = plt.subplots(n, len(runs), figsize=(4.6 * len(runs), 3.6 * n),
+                                 squeeze=False, layout="constrained")
+        fig.set_facecolor(SURFACE)
+        for col, (label, rows) in enumerate(runs.items()):
+            for ax in axes[:, col]:
+                ax.set_facecolor(SURFACE)
+                ax.tick_params(colors=MUTED, labelsize=8)
+                ax.grid(color=GRID, linewidth=0.6)
+                ax.set_xlabel("step", color=MUTED, fontsize=9)
+                for side in ("top", "right"):
+                    ax.spines[side].set_visible(False)
+            axes[0, col].set_title(label, color=INK, fontsize=10, loc="left")
+            if name == "err":
+                _err(axes[:, col], rows)
+            else:
+                {"cost": _cost, "agent": _agent, "probe": _probe}[name](axes[0, col], rows)
+            axes[0, col].legend(frameon=False, fontsize=7, labelcolor=INK)
+        fig.savefig(f"{out}-{name}.png", dpi=130)
+        plt.close(fig)
+        print(f"wrote {out}-{name}.png")
+    for label, rows in runs.items():  # the numbers behind the figures
+        for step, r in rows.items():
+            moved = r["probe_kind"] != "goal"
+            print(f"{label} step {step}: success {r['success'].sum()} (matches saved:"
+                  f" {int(r['matches_saved'])}) | {K}-step visual plan/random/heldout "
+                  + "/".join(f"{r[f'{s}_err_visual'][:, K - 1].mean():.4f}"
+                             for s in ("plan", "random", "heldout"))
+                  + " proprio " + "/".join(f"{r[f'{s}_err_proprio'][:, K - 1].mean():.4f}"
+                                           for s in ("plan", "random", "heldout"))
+                  + f" | one-step MPC visual {r['err1_visual'][r['active']].mean():.4f}"
+                  f" proprio {r['err1_proprio'][r['active']].mean():.4f}"
+                  f" | first plan cost pred {r['plan_pred_cost'].mean():.4f}"
+                  f" real {r['plan_real_cost'].mean():.4f}"
+                  f" | probe AUROC {_auroc(r['probe_cost'][moved], r['probe_margin'][moved] < 0):.3f}")
+
+
 def main():
     mode = sys.argv[1]
     if mode == "measure":
         measure(sys.argv[2], sys.argv[3], [int(s) for s in sys.argv[4:]])
+    elif mode == "plot":
+        plot(sys.argv[2], [arg.partition("=")[::2] for arg in sys.argv[3:]])
     else:
         raise SystemExit(f"mode is measure or plot; got {mode}")
 
