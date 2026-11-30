@@ -78,6 +78,10 @@ and merged like any other change.
     one-step prediction error and the disagreement (`updates.jsonl`) over the stream;
   - `behaviour_gif.py`: an animated grid of the runs' streams from their video clips.
   - Both read runs still training: `STEPS=<k>` limits every run to its first k steps.
+  - `curves.py`: the runs' success (`success/`) and held-out error (`heldout.jsonl`) at their
+    checkpoints, a figure each, a panel per shape group;
+  - `states_gif.py`: an animated grid of the runs' streams, redrawn from `stream.jsonl`'s
+    states with the goal hidden, one frame per `STRIDE` steps.
 - `planning/`:
   - `adajepa.py`: `AdaJEPATrainer`, the test-time update. Each `finetune` call builds a fresh
     optimizer, unless `persistent_optimizer` keeps one across calls until `reset()`.
