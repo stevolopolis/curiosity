@@ -1,15 +1,15 @@
 """Success of one checkpoint step of an online run: frozen MPC on the run's eval goals.
 
-The goals are those online_train.py kept out of the stream: per shape of the run's shape_groups,
-plan.py's draw of goals.n_goals from goals.seed, read from the run's own config. Each shape's
-CEM draws restart from goals.seed, so every step plans with the same draws. The result goes to
-<run_dir>/success/step<step>.json; a step whose file exists is skipped, so one SLURM array task
-per step can be requeued. A new result is also logged into the training's wandb run, while it
-trains or after: the success rate per shape and per group, at its step, as one more writer in
-wandb's shared mode. Not when WANDB_MODE is disabled or offline, or the run did not log online.
-Then it prints the run's table: per step and group, successes and the paired sign test against
-step 0. With step=null it prints the table alone. With step=watch it scores each checkpoint as it
-appears, polling the run dir, until <run_dir>/done marks the run's end and every checkpoint is
+The goals are those online_train.py kept out of the stream: per shape of the run's
+eval.shape_groups, plan.py's draw of eval.goals.n_goals from eval.goals.seed, read from the run's
+own config. Each shape's CEM draws restart from eval.goals.seed, so every step plans with the same
+draws. The result goes to <run_dir>/success/step<step>.json; a step whose file exists is skipped, so
+one SLURM array task per step can be requeued. A new result is also logged into the training's wandb
+run, while it trains or after: the success rate per shape and per group, at its step, as one more
+writer in wandb's shared mode. Not when WANDB_MODE is disabled or offline, or the run did not log
+online. Then it prints the run's table: per step and group, successes and the paired sign test
+against step 0. With step=null it prints the table alone. With step=watch it scores each checkpoint
+as it appears, polling the run dir, until <run_dir>/done marks the run's end and every checkpoint is
 scored.
 
 usage (worktree root, ts env, GPU):
@@ -53,8 +53,8 @@ def _evaluate(cfg, run_dir, run_cfg, step):
     plan_dict = OmegaConf.to_container(OmegaConf.merge(plan_cfg, {"planner": cfg.planner}))
     for key in ("defaults", "hydra"):
         plan_dict.pop(key)
-    goals = run_cfg.goals
-    shapes = [s for group in run_cfg.shape_groups.values() for s in group]
+    goals = run_cfg.eval.goals
+    shapes = [s for group in run_cfg.eval.shape_groups.values() for s in group]
     envs = {}
     try:
         for shape in shapes:
@@ -161,7 +161,7 @@ def _score(cfg, run_dir, run_cfg, step):
     """Evaluate the step, unless its file exists, and log a new result into the training's run."""
     if _evaluate(cfg, run_dir, run_cfg, step):
         successes = read_successes(run_dir)
-        groups = compare_to_step0(successes, run_cfg.shape_groups)
+        groups = compare_to_step0(successes, run_cfg.eval.shape_groups)
         _log_success(run_dir, run_cfg, step, successes[step], groups)
 
 
@@ -188,7 +188,7 @@ def main(cfg: OmegaConf):
     elif cfg.step is not None:
         _score(cfg, run_dir, run_cfg, cfg.step)
     successes = read_successes(run_dir)
-    groups = compare_to_step0(successes, run_cfg.shape_groups)
+    groups = compare_to_step0(successes, run_cfg.eval.shape_groups)
     for step, by_shape in successes.items():
         line = f"step={step} " + " ".join(f"{s}={sum(v)}" for s, v in by_shape.items())
         for row in (r for r in groups if r["step"] == step):

@@ -26,9 +26,10 @@ and merged like any other change.
   (`conf/online/buffer/`) takes every chunk; every `update_every` steps the updater
   (`conf/online/updater/`; `online/updaters.py`) runs once on its batch. A new buffer keeps
   `chunks()`: policies' `observe` reads it. Per step it logs the update's loss terms on its batch
-  and the env steps with a contact (`explore/contact_steps`), and on held-out segments of every
-  shape every `heldout.every` steps; it saves checkpoints in the released format every
-  `checkpoint_every` steps and at the last, and video clips of the stream. The scenario's `reset` picks the
+  and the env steps with a contact (`explore/contact_steps`). At step 0, every `eval.every` steps
+  and at the last (the `eval` block), it logs them on held-out segments of every shape and saves a
+  checkpoint in the released format; `eval.every: null` keeps step 0's held-out terms alone. It also
+  saves video clips of the stream. The scenario's `reset` picks the
   world: `per_task` restarts the env per target and empties the buffer; `never` runs one world
   of one shape, each target starting where the last ended (`square_continuous.yaml`). There the
   loop clips each action into the arena and puts back a block pushed out through a wall.

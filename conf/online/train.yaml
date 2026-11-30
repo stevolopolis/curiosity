@@ -17,21 +17,19 @@ seed: 0                       # target draw, the policy's draws
 steps: 2000                   # loop steps, one chunk each, over the scenario's first targets
 chunks_per_target: 20         # loop steps per target; a chunk is one model step (frameskip steps)
 update_every: 1               # loop steps per update; the buffer takes every chunk
-checkpoint_every: 200         # steps; also the last step; null: none
 
-goals:                        # the eval stage's goals (plan.py's draw), per shape; their
-  seed: 100                   # episodes stay out of the stream
-  n_goals: 50
-
-shape_groups:                 # held-out shapes, by whether the released model trained on them
-  trained: [T, L, Z, "+"]
-  new: [square]
-
-heldout:                      # loss terms on held-out segments of every shape in shape_groups
-  n_segments: 100             # per shape; their episodes stay out of the stream
-  seed: 0                     # segment draw
-  every: 100                  # steps
-  steps: [20]                 # extra steps
+eval:                         # the held-out losses, the checkpoints and the success eval's goals
+  every: 200                  # steps: held-out losses and a checkpoint at step 0, every k, the
+                              # last; null: held-out losses at step 0 alone, no checkpoints
+  shape_groups:               # held-out shapes, by whether the released model trained on them
+    trained: [T, L, Z, "+"]
+    new: [square]
+  heldout:                    # loss terms on held-out segments of every shape in shape_groups
+    n_segments: 100           # per shape; their episodes stay out of the stream
+    seed: 0                   # segment draw
+  goals:                      # the success eval's goals (plan.py's draw), per shape; their
+    n_goals: 50               # episodes stay out of the stream
+    seed: 100
 
 video:                        # the stream's frames, x2, with the task's goal drawn in (orange)
   every: 1000                 # env steps per segment: video/env_step<k>.mp4, wandb video/stream

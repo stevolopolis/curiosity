@@ -16,7 +16,7 @@ RUN=eval_outputs/online/contact-baseline/contact-square-continuous_seed0
 
 # 1. the online phase (a rerun into an existing $RUN fails: remove it or change seed)
 python online_train.py policy=contact scenario=square_continuous updater=full \
-  +experiment=exploration/adapting steps=2000 checkpoint_every=200 wandb.group=contact-baseline \
+  +experiment=exploration/adapting steps=2000 eval.every=200 wandb.group=contact-baseline \
   ckpt_base_path=<release>/checkpoints/pushobj_shape_shift data_root=<release>/data/pushobj_eval
 
 # 2. in a second shell, on a GPU: MPC success at steps 0, 200, ..., 2000 as each checkpoint lands
@@ -58,7 +58,8 @@ updater = instantiate(cfg.updater, wm=wm)         # conf/online/updater/ -> plan
 policy = instantiate(cfg.policy, wm=wm)           # conf/online/policy/ -> online/curiosity.py, ...
 targets = stream_targets(cfg.scenario)            # online/stream.py
 obs = env.prepare(seed, targets[0].start)         # never reset: the world starts once
-save(checkpoints/model_step0.pth)
+log(heldout_losses())                             # online/evals.py
+save(checkpoints/model_step0.pth)                 # not with eval.every null
 for step in 1..steps:
     if a new target starts: policy.set_task(target.goal)      # every chunks_per_target steps
     for _ in range(frameskip):                    # one chunk = 5 env steps
@@ -70,9 +71,8 @@ for step in 1..steps:
     if step % update_every == 0:
         updater.finetune(*buffer.batch())         # AdaJEPA: adapt the world model
     log(train/*, explore/contact_steps)           # updates.jsonl + wandb
-    if step % heldout.every == 0:
-        log(heldout_losses())                     # online/evals.py
-    if step % checkpoint_every == 0 or step == steps:
+    if step % eval.every == 0 or step == steps:   # never with eval.every null
+        log(heldout_losses())
         save(checkpoints/model_step<step>.pth)
     if the target ends: append its stream.jsonl row   # actions, states, n_contacts, interventions
 touch(done)
@@ -92,8 +92,8 @@ Hydra composes `online_train.py`'s config from `conf/online/train.yaml`, then th
 the command line:
 
 ```
-conf/online/train.yaml               root: steps, update_every, checkpoint_every, chunks_per_target,
-│                                    goals, shape_groups, heldout, video, wandb, seed
+conf/online/train.yaml               root: steps, update_every, chunks_per_target, eval (every,
+│                                    shape_groups, heldout, goals), video, wandb, seed
 ├─ policy:   policy/<name>.yaml      policy=<name>; _target_ is the policy class
 │   ├─ contact@contact               the warm-up policy, nested under policy.contact
 │   └─ plan_cfg: conf/adajepa_plan_cem_pushobj.yaml   loaded by the policy: its CEM settings
@@ -106,8 +106,8 @@ conf/online/train.yaml               root: steps, update_every, checkpoint_every
 ```
 
 `online_eval.py` reads `conf/online/eval.yaml` (its MPC: `plan_cfg` plus planner overrides), the
-run's saved `.hydra/config.yaml` (goals, shape_groups, data_root, wandb) and its `hydra.yaml`
-(the model).
+run's saved `.hydra/config.yaml` (eval.goals, eval.shape_groups, data_root, wandb) and its
+`hydra.yaml` (the model).
 
 ## Analysis
 
