@@ -5,8 +5,9 @@ CEM draws), instrumented, to see where its misses come from. Per checkpoint step
   one-step error on that step (err1_visual, err1_proprio: the plan's first predicted latent
   against the encoded real frame), the plan's predicted cost (pred_cost, the planner's own
   objective) and the real frame's cost (real_cost, the last-frame objective on its encoding),
-  and which goals were still planned (active); then success and margin, which must equal
-  success/step<k>.json's on the same GPU type;
+  and which goals were still planned (active); then success, final states and margin, which
+  must equal success/step<k>.json's on the same GPU type (matches_saved 1; 0 if not, which
+  `plot` refuses; -1 on another GPU type);
 - open loop, from each goal's start: the model's k-step latent error (k = 1..5) on three action
   sources, each run in the env and encoded: the planner's first plan (plan_*: the actions CEM
   picked against the model), CEM's initial draw N(0, 1) (random_*: the same distribution before
@@ -156,7 +157,7 @@ def _probes(env_cfg, s, pairs, model_cfg):
     return obs, np.array(anchor), np.array(kind), np.array(size), np.array(margin)
 
 
-def measure(out_dir, run_dir, steps):
+def _measure(out_dir, run_dir, steps):
     out_dir, run_dir = Path(out_dir), Path(run_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     run_cfg = OmegaConf.load(run_dir / ".hydra" / "config.yaml")
@@ -203,9 +204,12 @@ def measure(out_dir, run_dir, steps):
         row.update(probe_anchor=anchor, probe_kind=kind, probe_size=size, probe_margin=margin)
         row.update(step=step, stage=s, gpu=torch.cuda.get_device_name() if device == "cuda"
                    else "cpu")
-        same = saved.get(step, {}).get("gpu") == row["gpu"]
-        match = (row["success"] == np.array(saved[step]["successes"])).all() if same else None
-        row["matches_saved"] = -1 if match is None else int(match)  # -1: another GPU type
+        ref = saved.get(step, {})
+        same = ref.get("gpu") == row["gpu"]
+        match = same and ((row["success"] == np.array(ref["successes"])).all()
+                          and np.allclose(row["final"], ref["final_states"], atol=1e-4)
+                          and np.allclose(row["margin"], ref["margin"], atol=1e-5))
+        row["matches_saved"] = int(match) if same else -1  # -1: another GPU type
         np.savez_compressed(out_dir / f"step{step}.npz", **row)
         print(f"step {step} stage {s}: success {row['success'].sum()}/{len(pairs)}"
               f" (saved {sum(saved[step]['successes']) if step in saved else '-'}, same GPU"
@@ -347,8 +351,11 @@ def _probe(ax, rows):
     ax.set_ylabel("last-frame cost to the unmoved goal", color=INK, fontsize=9)
 
 
-def plot(out, dirs):
+def _plot(out, dirs):
     runs = {label: _rows(d) for label, d in dirs}
+    for label, rows in runs.items():  # a replay that left the saved eval is not that eval
+        bad = [s for s, r in rows.items() if r["matches_saved"] == 0]
+        assert not bad, f"{label}: steps {bad} differ from the saved eval on the same GPU"
     figs = {"err": 2, "cost": 1, "agent": 1, "probe": 1}
     for name, n in figs.items():
         fig, axes = plt.subplots(n, len(runs), figsize=(4.6 * len(runs), 3.6 * n),
@@ -384,15 +391,16 @@ def plot(out, dirs):
                   f" proprio {r['err1_proprio'][r['active']].mean():.4f}"
                   f" | first plan cost pred {r['plan_pred_cost'].mean():.4f}"
                   f" real {r['plan_real_cost'].mean():.4f}"
-                  f" | probe AUROC {_auroc(r['probe_cost'][moved], r['probe_margin'][moved] < 0):.3f}")
+                  f" | probe AUROC"
+                  f" {_auroc(r['probe_cost'][moved], r['probe_margin'][moved] < 0):.3f}")
 
 
 def main():
     mode = sys.argv[1]
     if mode == "measure":
-        measure(sys.argv[2], sys.argv[3], [int(s) for s in sys.argv[4:]])
+        _measure(sys.argv[2], sys.argv[3], [int(s) for s in sys.argv[4:]])
     elif mode == "plot":
-        plot(sys.argv[2], [arg.partition("=")[::2] for arg in sys.argv[3:]])
+        _plot(sys.argv[2], [arg.partition("=")[::2] for arg in sys.argv[3:]])
     else:
         raise SystemExit(f"mode is measure or plot; got {mode}")
 
