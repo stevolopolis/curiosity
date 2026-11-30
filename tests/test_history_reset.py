@@ -2,7 +2,11 @@
 jump (task["jumped"]: the env restarts, or a curriculum change lands in place), and keeps them
 across a target start in a never-reset world that did not change. There, a target start leaves
 every explorer as it was, so no target steers what it collects; a jump also drops the plan's
-memo, except in empowerment and infogain, which keep it."""
+memo, except in empowerment and infogain, which keep it. A put-back (the loop moves an escaped
+object back mid-chunk and empties its buffer) drops the transition in progress of the explorers
+that keep their own frames, so none spans it."""
+
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -78,3 +82,19 @@ def test_a_jump_drops_the_transition_in_progress(cls):
     assert policy._frames == policy._acts == policy._contact == []
     if cls is PredErrorPolicy:  # and the stored frames past the newest window
         assert len(policy._store["visual"]) == int(policy._end.max()) + 1 == 2
+
+
+@pytest.mark.parametrize("cls", [PredErrorPolicy, DisagreePolicy])  # their own frames
+@pytest.mark.parametrize("put_back", [False, True])
+def test_a_put_back_drops_the_transition_across_it(cls, put_back):
+    policy = _explorer(cls)  # the chunk just executed started at "frame", with "action"
+    policy.wm, policy._contact, recorded = SimpleNamespace(num_hist=3), [], []
+    policy._add_frame = lambda obs: policy._frames.append(obs)
+    policy._record = lambda: recorded.append(list(policy._frames))
+    policy._train = lambda: None
+    if put_back:  # the loop's buffer is empty after the chunk
+        assert policy.observe([], []) == {}
+    policy._start_chunk("next frame")
+    assert recorded == ([] if put_back else [["frame", "next frame"]])
+    if cls is PredErrorPolicy:  # a put-back drops the stored frames past the newest window
+        assert len(policy._store["visual"]) == (2 if put_back else 3)
