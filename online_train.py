@@ -17,7 +17,9 @@ null, the held-out terms at step 0 alone and no checkpoints. Every video.every e
 the frames so far, with the task's goal drawn in, go to video/env_step<k>.mp4 and to wandb
 (video/stream). The wandb run is in shared mode, so online_eval.py jobs log each checkpoint's
 success into it while it trains; WANDB_MODE=disabled or offline keeps that mode instead.
-<run_dir>/done marks the end, just before the wandb run finishes.
+<run_dir>/done marks the end, just before the wandb run finishes. A policy with an update method
+trains its own models after each update that trains the world model, on the same batch
+(online/curiosity.py's disagree_ensemble); the row logs what it returns.
 
 `reset` picks how the world runs:
 - per_task: each target restarts the env at its start state; the buffer empties.
@@ -225,6 +227,8 @@ def main(cfg: OmegaConf):
                 "train/weight_drift": trainer.drift(),
             }
         )
+        if step_losses and hasattr(policy, "update"):  # its models train in the same update
+            row.update(policy.update(trainer, obs_seqs, act_seqs))
         return row
 
     def save_video(clip, step):
