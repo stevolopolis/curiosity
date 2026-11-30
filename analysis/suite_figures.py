@@ -10,8 +10,9 @@ Each checkpoint counts on the stage current at its step, so a curve breaks at ea
 released model, its config, its success rows each on its stage (e.g. a :base copy, launch
 eval.sbatch's <policy>:base) and, if there, its step-0 held-out row. An environment may have
 released dirs alone, before any policy runs. `pending:<env>=<note>` draws an empty panel saying
-the note. A policy keeps its colour in every figure (ORDER); panels and curves follow the
-arguments' order; one legend below the panels names them all.
+the note. A policy keeps its colour in every figure (ORDER); a refinement, <parent>_<variant>
+(e.g. novelty_recent), takes its parent's, dashed with hollow markers. Panels and curves follow
+the arguments' order; one legend below the panels names them all.
 
 usage (repo root, ts env): python analysis/suite_figures.py <out prefix>
   [<policy>:<env>=<run dir> ...] [released:<env>=<dir> ...] [pending:<env>=<note> ...]
@@ -98,9 +99,11 @@ def _panel(ax, metric, runs, levels, cfg):
     changes = [(c.at * steps, c.change) for c in cfg.environment.curriculum]
     bounds = [0] + [at for at, _ in changes] + [steps]
     for policy, points in runs:
+        color, child = CATEGORICAL[ORDER.index(_parent(policy))], policy not in ORDER
         for s, (x, y) in sorted(points[metric].items()):  # a line per stage
-            ax.plot(x, y, color=CATEGORICAL[ORDER.index(policy)], lw=2, marker="o", ms=5,
-                    mec=SURFACE, mew=1.5, label=policy if s == 0 else None)
+            ax.plot(x, y, color=color, lw=2, ls="--" if child else "-", marker="o", ms=5,
+                    mfc=SURFACE if child else color, mec=color if child else SURFACE, mew=1.5,
+                    label=policy if s == 0 else None)
     for s, y in sorted(levels[metric].items()):
         ax.hlines(y, bounds[s], bounds[s + 1], color=MUTED, lw=2, ls=(0, (2, 2)),
                   label="released model" if s == 0 else None, zorder=1)
@@ -122,6 +125,11 @@ def _panel(ax, metric, runs, levels, cfg):
         ax.yaxis.set_minor_formatter(ticker.NullFormatter())
 
 
+def _parent(policy):
+    """The policy's ORDER entry: itself, or a refinement's (<parent>_<variant>) parent."""
+    return policy if policy in ORDER else policy.rsplit("_", 1)[0]
+
+
 def main():
     out, envs, n = sys.argv[1], {}, None
     for arg in sys.argv[2:]:
@@ -132,7 +140,7 @@ def main():
         if kind == "pending":
             env["note"] = value
             continue
-        assert kind == "released" or kind in ORDER, f"{kind}: add it to ORDER for a colour"
+        assert kind == "released" or _parent(kind) in ORDER, f"{kind}: add it to ORDER"
         if kind == "released":
             levels = released(value)
         else:

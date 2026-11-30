@@ -38,6 +38,7 @@ def test_curves_count_each_step_on_its_stage(tmp_path, monkeypatch):
     assert released == {"success": {0: 1}, "heldout": {0: 0.10, 1: 0.50}}
     monkeypatch.setattr(sys, "argv", ["suite_figures.py", str(tmp_path / "suite"),
                                       f"contact:square_growing={run}",
+                                      f"novelty_recent:square_growing={run}",  # novelty's colour
                                       f"released:square_growing={run}"])
     suite_figures.main()
     assert {p.name for p in tmp_path.glob("suite-*.png")} == {"suite-success.png",
