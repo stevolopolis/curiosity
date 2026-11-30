@@ -32,8 +32,9 @@ Per stage, in the stage's world (stage_world):
 Writes conf/online/environment/<name>.oracle.heldout.json ({"stages": [{"segments": [{"start",
 "actions"}]}]}, as collect.py writes), once it reads back as played; and in
 eval_outputs/oracle_heldout_hanqi/<name>/ (run outputs, not committed) its per-segment record
-meta.json (pair, CEM seed, goal, reached, final margin) and summary.json, per stage: the share
-of drawn pairs that are hard, the oracle's reach rate, and per object how far it moves over a
+meta.json (pair, CEM seed, goal, reached, final margin) and summary.json, per stage: how many
+pairs were drawn and how many of them were hard, the oracle's reach rate, and per object how far
+it moves over a
 segment (median px) and the share of segments in which the agent touches it, in the oracle's
 segments, in the contact play of the same pairs, and in the environment's own held-out
 segments. A run logs the oracle set in place of
@@ -90,7 +91,7 @@ def _hard(start, goal, objects):
 
 def _hard_pairs(env, bodies, env_cfg, where, n, seed, objects):
     """n hard pairs (_hard), drawn n at a time by _episodes from [*seed, batch], in draw order;
-    and how many were drawn."""
+    how many were drawn, and how many of those were hard."""
     pairs, drawn = [], 0
     for batch in range(MAX_BATCHES):
         episodes = _episodes(env, bodies, env_cfg, where, n, env_cfg.recipe.pair_steps,
@@ -98,7 +99,7 @@ def _hard_pairs(env, bodies, env_cfg, where, n, seed, objects):
         drawn += len(episodes)
         pairs += [p for p in episodes if _hard(p["start"], p["end"], objects)]
         if len(pairs) >= n:
-            return pairs[:n], drawn
+            return pairs[:n], drawn, len(pairs)
     raise ValueError(f"{where}: {len(pairs)} hard pairs of {drawn} drawn, fewer than {n}")
 
 
@@ -184,8 +185,8 @@ def collect(name, ckpt_base_path, n_pairs, cem_seeds, seed, workers):
         bodies = [unary_union([Polygon(p) for p in block_polygons(o)]) for o in world["objects"]]
         pair_env = make()
         pair_env.update_env(world)
-        pairs, drawn = _hard_pairs(pair_env, bodies, env_cfg, f"{name} stage {s} oracle",
-                                   n_pairs, [seed, s, SPLIT_INDEX], world["objects"])
+        pairs, drawn, hard = _hard_pairs(pair_env, bodies, env_cfg, f"{name} stage {s} oracle",
+                                         n_pairs, [seed, s, SPLIT_INDEX], world["objects"])
         theirs = _states_of(files, s)
         shared = sum(tuple(np.float32(p[k]).tolist()) in theirs
                      for p in pairs for k in ("start", "end"))
@@ -228,7 +229,8 @@ def collect(name, ckpt_base_path, n_pairs, cem_seeds, seed, workers):
         reached = np.array([r["reached_replan"] is not None for r in rows])
         summary["stages"].append({
             "stage": s, "objects": [o["shape"] for o in world["objects"]],
-            "pairs": len(pairs), "pairs_drawn": drawn, "segments": len(segments),
+            "pairs": len(pairs), "pairs_drawn": drawn, "pairs_drawn_hard": hard,
+            "segments": len(segments),
             "reached": int(reached.sum()),
             "reached_per_cem_seed": {str(c): int(reached[[r["cem_seed"] == c for r in rows]].sum())
                                      for c in cem_seeds},
@@ -245,22 +247,34 @@ def collect(name, ckpt_base_path, n_pairs, cem_seeds, seed, workers):
         print(json.dumps(summary["stages"][-1]), flush=True)
         stages.append({"segments": segments})
         meta.append({"rows": rows})
-    path = ENV_DIR / f"{name}.oracle.heldout.json"
-    tmp = path.with_suffix(".tmp")
-    write(tmp, {"stages": stages})
-    back = json.loads(tmp.read_text())["stages"]  # the file reads back as the play, to the bit
-    for mine, read in zip(stages, back):
-        for a, b in zip(mine["segments"], read["segments"]):
-            for key in ("start", "actions"):
-                if not np.array_equal(np.float32(a[key]), np.float32(b[key])):
-                    raise ValueError(f"{tmp}: a segment's {key} does not read back")
-    os.replace(tmp, path)
-    out_dir = ROOT / "eval_outputs" / "oracle_heldout_hanqi" / name
+    out_dir = ROOT / "eval_outputs" / "oracle_heldout_hanqi" / name  # the run's record first
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "meta.json").write_text(
         json.dumps({"stages": meta, **{k: v for k, v in summary.items() if k != "stages"}}) + "\n")
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+    path = ENV_DIR / f"{name}.oracle.heldout.json"
+    tmp = path.with_suffix(".tmp")
+    write(tmp, {"stages": stages})
+    try:
+        _check_reads_back(tmp, stages)
+    except ValueError:
+        tmp.unlink()  # leave no half-checked file beside the environment's
+        raise
+    os.replace(tmp, path)
     return summary
+
+
+def _check_reads_back(path, stages):
+    """The written file holds the play's stages and segments, each start and action to the
+    bit."""
+    back = json.loads(path.read_text())["stages"]
+    if [len(s["segments"]) for s in back] != [len(s["segments"]) for s in stages]:
+        raise ValueError(f"{path}: its stages' segment counts are not the play's")
+    for mine, read in zip(stages, back):
+        for a, b in zip(mine["segments"], read["segments"]):
+            for key in ("start", "actions"):
+                if not np.array_equal(np.float32(a[key]), np.float32(b[key])):
+                    raise ValueError(f"{path}: a segment's {key} does not read back")
 
 
 def main():

@@ -25,8 +25,9 @@ Kicks (an object's {p, distance}), by future_kicks:
 The cost of a state s against the goal state g is eval_state's terms in units of their
 thresholds, squared and summed over the objects: per object i, (|s[p_i] - g[p_i]| / 20)^2 with
 p_i the agent's xy and object i's xy, plus (angle difference / (pi / 9))^2 unless object i is a
-circle. The objective is staged as the eval's (objectives.py, mode staged): the plan's last state
-for the first `horizon` replans, then the mean over its horizon + 1 states weighted by base^i.
+circle. run()'s objective is staged as the eval's (objectives.py, mode staged): the plan's last
+state for the first `horizon` replans, then the mean over its horizon + 1 states weighted by
+base^i. play() scores each plan by its last state, the state at its deadline.
 """
 
 import json
@@ -203,16 +204,22 @@ class OracleMPC:
         return out["reached"], out["pred_gap"], out["kicks"]
 
     def play(self, goals, envs, seed, n_replans):
-        """Act on every goal for exactly n_replans chunks, replanning every chunk, toward a
-        deadline: the goal at the last chunk's end. Replan k (from 0) plans the n_replans - k
-        chunks left, no more than `horizon`, and scores a plan by its last state, the state at
-        the deadline, so every replan aims to end the play at the goal. (run()'s eval planning
-        instead aims `horizon` chunks past each replan, past the play's end.) It goes on acting
-        after a goal is reached, so every goal's play has n_replans * n_taken env actions: an
-        expert's segment that reaches the goal when it can. Returns a dict, per goal: reached
-        (the first replan whose chunk ended within the goal's thresholds, None if none), actions
-        (the executed env actions, (n_replans * n_taken env steps, 2), float32), final_state
-        (the env's state after the last), pred_gap and kicks (as run's)."""
+        """Act on every goal for exactly n_replans replans of n_taken model steps each, toward a
+        deadline: the goal at the last replan's end. Replan k (from 0) plans the
+        (n_replans - k) * n_taken model steps left and scores a plan by its last state, the
+        state at the deadline, so every replan aims to end the play at the goal. (run()'s eval
+        planning instead aims `horizon` model steps past each replan, past the play's end.) The
+        horizon must reach the deadline from the first replan, else early replans would score a
+        state short of it: play() raises then. It goes on acting after a goal is reached, so
+        every goal's play has n_replans * n_taken model steps of env actions: an expert's
+        segment that reaches the goal when it can. Returns a dict, per goal: reached (the first
+        replan whose chunk ended within the goal's thresholds, None if none), actions (the
+        executed env actions, (n_replans * n_taken * frameskip, 2), float32), final_state (the
+        env's state after the last), pred_gap and kicks (as run's)."""
+        if self.n_taken < 1 or self.horizon < n_replans * self.n_taken:
+            raise ValueError(f"play needs 1 <= n_taken and n_replans * n_taken <= horizon "
+                             f"(model steps); got n_taken {self.n_taken}, n_replans "
+                             f"{n_replans}, horizon {self.horizon}")
         return self._loop(goals, envs, seed, n_replans, stop_at_goal=False, deadline=True)
 
     def _loop(self, goals, envs, seed, n_iter, stop_at_goal, deadline=False):
