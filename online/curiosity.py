@@ -4,7 +4,9 @@ At each chunk start the policy records its last transition (z_t, a_t, z_{t+1}): 
 latents of two chunk starts, encoded by the current world model, and the model action between
 them. Heads on (z, a) train on a FIFO replay of these transitions, and CEM maximizes their score
 summed over each imagined rollout from the current frame:
-- prederror: one head predicts the log of the world model's one-step prediction error;
+- prederror: one head predicts the log of the world model's one-step prediction error. Its replay
+  keeps each transition's frames and actions instead, and each chunk re-encodes them, so z_t and
+  the error are the current model's as it adapts;
 - disagree: an ensemble predicts z_{t+1} - z_t, each member on its own bootstrap of every batch;
   the score is the ensemble's variance (Plan2Explore).
 - disagree_pred: as disagree, but the heads read z_hat_{t+1}, the predictor's prediction from the
@@ -46,6 +48,8 @@ from online.stream import model_segment
 from plan import DummyWandbRun
 from planning.cem import CEMPlanner
 from utils import aggregate_dct, move_to_device
+
+_ENCODE_FRAMES = 128  # frames per encoder call in PredErrorPolicy: ~15 MB of activations each
 
 
 class _ScoreCEM(CEMPlanner):
@@ -107,7 +111,8 @@ class _CuriosityPolicy(_ChunkPolicy):
     """Records transitions, trains the heads after each chunk and plans with CEM on their
     score. Subclasses implement _target(z) (the head's target from the encoded window, whose
     last two frames are z_t and z_{t+1}), _loss(x, y) and _score(z, a). The heads read in_dim
-    inputs, (z, a) by default, which _inputs(idx) gives for the replay's transitions idx."""
+    inputs, (z, a) by default; _batch(idx) gives the inputs and targets of the replay's
+    transitions idx."""
 
     _cem_class = _ScoreCEM
 
@@ -213,11 +218,15 @@ class _CuriosityPolicy(_ChunkPolicy):
             self._contact = []
         del self._frames[: -self.wm.num_hist]
         del self._acts[: -self.wm.num_hist]
-        frame = self.preprocessor.transform_obs({k: v[None, None] for k, v in obs.items()})
-        self._frames.append(move_to_device(frame, self.device))
+        self._add_frame(obs)
         if self._acts:  # the last chunk's transition is complete
             self._record()
             self._train()
+
+    def _add_frame(self, obs):
+        """Keep the chunk-start frame for the windows of the next transitions."""
+        frame = self.preprocessor.transform_obs({k: v[None, None] for k, v in obs.items()})
+        self._frames.append(move_to_device(frame, self.device))
 
     def _plan(self, obs):
         self._start_chunk(obs)
@@ -227,7 +236,7 @@ class _CuriosityPolicy(_ChunkPolicy):
 
     def _choose(self, obs):
         """The random policy's draw until the replay holds min_replay transitions, then CEM's."""
-        if len(self._y) < self.min_replay:
+        if self._replay_len() < self.min_replay:
             action = torch.randn(1, 1, self.action_dim, generator=self._act_rng)
             if self._project is not None:
                 action = self._project(action)
@@ -252,34 +261,117 @@ class _CuriosityPolicy(_ChunkPolicy):
         self._a = torch.cat([self._a, self._acts[-1].flatten(1)])[-self.replay_size :]
         self._y = torch.cat([self._y, self._target(z)])[-self.replay_size :]
 
-    def _inputs(self, idx):
-        return torch.cat([self._z[idx], self._a[idx]], dim=1)
+    def _replay_len(self):
+        return len(self._y)
+
+    def _batch(self, idx):
+        return torch.cat([self._z[idx], self._a[idx]], dim=1), self._y[idx]
 
     def _train(self):
         """train_steps Adam steps, each on a batch of the replay (all of it while smaller)."""
         for _ in range(self.train_steps):
-            idx = torch.randperm(len(self._y), generator=self._rng)[: self.batch_size]
-            idx = idx.to(self.device)
-            loss = self._loss(self._inputs(idx), self._y[idx])
+            idx = torch.randperm(self._replay_len(), generator=self._rng)[: self.batch_size]
+            loss = self._loss(*self._batch(idx.to(self.device)))
             self.optimizer.zero_grad()
             loss.backward()
             self.optimizer.step()
 
+    def _predict(self, z, n, predictor=None):
+        """z_hat: visual_prop of the prediction at the last real frame of each window z,
+        right-padded to num_hist frames, of n frames, as wm.predict makes it with predictor (the
+        world model's by default); exact under the frame-causal mask: (b, dim)."""
+        predictor = self.wm.predictor if predictor is None else predictor
+        z_pred = predictor(z.flatten(1, 2)).unflatten(1, z.shape[1:3])  # wm.predict's reshapes
+        z_pred = self.wm.visual_prop(z_pred)
+        return z_pred[torch.arange(len(z), device=self.device), n - 1].flatten(1)
+
 
 class PredErrorPolicy(_CuriosityPolicy):
     """One head e(z, a) regresses the log of the world model's one-step prediction error on
-    the transition, under the weights when it is recorded; CEM maximizes e summed over the
-    rollout."""
+    the transition; CEM maximizes e summed over the rollout. Both z_t and the error are the
+    current model's: the replay keeps each transition's window as indices into a store of the
+    chunk-start frames (images as uint8, each stored once for every window that holds it) and
+    the actions executed from them. Each chunk's training encodes the store under the current
+    model, which changes between chunks only, and each batch predicts from its windows'
+    tokens."""
 
     def __init__(self, **kwargs):
         super().__init__(n_heads=1, out_dim=1, **kwargs)
+        self._store = {}  # the chunk-start frames: visual (uint8), proprio, action executed
+        self._end = torch.zeros(0, dtype=torch.long, device=self.device)  # windows' last frames
+        self._len = torch.zeros_like(self._end)  # the windows' frames before their last
+        self._tokens = None  # the store encoded under the current model, while training
 
-    def _target(self, z):
-        """Predict z_{t+1} from the last num_hist frames, as AdaJEPA's prediction loss does:
-        the window's last position, on the visual and proprio tokens."""
-        z_pred = self.wm.predict(z[:, :-1])
-        err = F.mse_loss(self.wm.visual_prop(z_pred[:, -1:]), self.wm.visual_prop(z[:, -1:]))
-        return err.clamp_min(1e-12).log().view(1, 1)  # a zero error would poison the head
+    def set_task(self, task):
+        """As the parent does; the frames past the newest window can join no window now, as
+        windows never span a task: drop them."""
+        super().set_task(task)
+        keep = int(self._end.max()) + 1 if len(self._end) else 0
+        self._store = {k: v[:keep] for k, v in self._store.items()}
+
+    def _add_frame(self, obs):
+        """Add the chunk-start frame to the store, its proprio normalized as transform_obs does,
+        with a zero action until _record writes the one executed from it."""
+        frame = {
+            "visual": torch.as_tensor(obs["visual"]),
+            "proprio": self.preprocessor.normalize_proprios(torch.tensor(obs["proprio"])),
+            "action": torch.zeros(self.action_dim),
+        }
+        frame = {k: v[None].to(self.device) for k, v in frame.items()}
+        self._store = {k: torch.cat([self._store.get(k, v[:0]), v]) for k, v in frame.items()}
+
+    def _record(self):
+        """Add the last transition to the replay: its window ends at the store's newest frame
+        and holds the frames since set_task, up to num_hist + 1. Then drop the frames that no
+        window holds."""
+        end = len(self._store["action"]) - 1
+        self._store["action"][end - 1] = self._acts[-1].flatten()  # executed from the frame before
+        self._end = torch.cat([self._end, self._end.new_tensor([end])])[-self.replay_size :]
+        self._len = torch.cat([self._len, self._len.new_tensor([len(self._acts)])])
+        self._len = self._len[-self.replay_size :]
+        first = int((self._end - self._len).min())  # the oldest window's first frame
+        self._store = {k: v[first:] for k, v in self._store.items()}
+        self._end -= first
+
+    def _replay_len(self):
+        return len(self._end)
+
+    def _train(self):
+        """Encode the store once for the chunk's batches, then train as the parent does."""
+        self._tokens = self._encode_store()
+        super()._train()
+        self._tokens = None  # stale after the next update
+
+    @torch.no_grad()
+    def _encode_store(self):
+        """Each stored frame's token under the current model, its action's included, encoded
+        _ENCODE_FRAMES frames at a time: (frames, 1, dim). The last call is padded with the
+        newest frame: with one shape for every call, the allocator reuses its blocks."""
+        n = len(self._store["action"])
+        frames = torch.arange(-(-n // _ENCODE_FRAMES) * _ENCODE_FRAMES, device=self.device)
+        tokens = []
+        for f in frames.clamp_max(n - 1).split(_ENCODE_FRAMES):
+            frame = {k: v[f, None] for k, v in self._store.items()}
+            visual = self.preprocessor.preprocess_obs_visual(frame["visual"])
+            obs = {"visual": self.preprocessor.transform(visual), "proprio": frame["proprio"]}
+            tokens.append(self.wm.encode(obs, frame["action"])[:, 0])
+        return torch.cat(tokens)[:n]
+
+    @torch.no_grad()
+    def _batch(self, idx):
+        """The transitions idx under the current world model: the head's inputs (z_t, a_t) and
+        targets, the log one-step prediction error of z_{t+1} from the window's frames before it,
+        as AdaJEPA's prediction loss computes it: on the visual and proprio tokens."""
+        n = self.wm.num_hist
+        end, c = self._end[idx], self._len[idx]
+        frames = (end - c)[:, None] + torch.arange(n + 1, device=self.device)  # right-padded
+        z = self._tokens[frames.clamp_max(len(self._tokens) - 1)]  # padding past the newest
+        rows = torch.arange(len(idx), device=self.device)
+        z_next = self.wm.visual_prop(z)[rows, c].flatten(1)
+        err = F.mse_loss(self._predict(z[:, :n], c), z_next, reduction="none").mean(dim=1)
+        z_t = self.wm.visual_only(z)[rows, c - 1].flatten(1)
+        x = torch.cat([z_t, self._store["action"][end - 1]], dim=1)
+        return x, err.clamp_min(1e-12).log()[:, None]  # a zero error would poison the head
 
     def _loss(self, x, y):
         return F.mse_loss(self.heads[0](x), y)
@@ -388,17 +480,8 @@ class _PredictionPolicy(_CuriosityPolicy):
         self._y = torch.cat([self._y, y])[-self.replay_size :]
 
     @torch.no_grad()
-    def _inputs(self, idx):
-        return self._predict(self._ctx[idx], self._len[idx])
-
-    def _predict(self, z, n, predictor=None):
-        """z_hat: visual_prop of the prediction at the last real frame of each window z,
-        right-padded to num_hist frames, of n frames, as wm.predict makes it with predictor (the
-        world model's by default); exact under the frame-causal mask: (b, dim)."""
-        predictor = self.wm.predictor if predictor is None else predictor
-        z_pred = predictor(z.flatten(1, 2)).unflatten(1, z.shape[1:3])  # wm.predict's reshapes
-        z_pred = self.wm.visual_prop(z_pred)
-        return z_pred[torch.arange(len(z), device=self.device), n - 1].flatten(1)
+    def _batch(self, idx):
+        return self._predict(self._ctx[idx], self._len[idx]), self._y[idx]
 
 
 class PredictionDisagreePolicy(_PredictionPolicy):
@@ -469,7 +552,7 @@ class ProgressPolicy(_PredictionPolicy):
 
     def _log_error(self, ctx, length, y, predictor=None):
         """log L: the log MSE of z_hat, under predictor (the world model's by default), against
-        z_{t+1}, as PredErrorPolicy._target computes it."""
+        z_{t+1}, as PredErrorPolicy._batch computes it."""
         err = F.mse_loss(self._predict(ctx, length, predictor), y)
         return err.clamp_min(1e-12).log()  # a zero error would poison the head
 
