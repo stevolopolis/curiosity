@@ -2,8 +2,9 @@
 imagined frames lie from the frames the stream has seen, in the world model's own latent space
 (APT, Liu & Abbeel 2021; NGU's episodic memory, Badia et al. 2020).
 
-- The memory is the stream's chunk-start frames, as uint8 images and nothing else, every one
-  since the run began: set_task keeps them, as a never-reset world is one episode.
+- The memory is the stream's chunk-start frames, as uint8 images and nothing else: every one
+  since the run began, or the newest `memory` (>= k) of them. set_task keeps them, as a
+  never-reset world is one episode.
 - At each chunk start the policy adds the current frame, then encodes the whole memory under the
   current encoder, _ENCODE_FRAMES frames at a time. The model changes between chunks only, so one
   encode per chunk keeps every latent current as the encoder adapts.
@@ -55,9 +56,12 @@ class NoveltyPolicy(_ChunkPolicy):
         k,
         warmup,
         contact,
+        memory=None,
         arena_clip=False,
         **kwargs,
     ):
+        if memory is not None and not (isinstance(memory, int) and memory >= k):  # k to score
+            raise ValueError(f"novelty: memory is null or an integer >= k ({k}); got {memory!r}")
         super().__init__(preprocessor, frameskip, arena_clip)
         path = Path(__file__).resolve().parents[1] / "conf" / plan_cfg
         plan = OmegaConf.load(path).planner
@@ -79,6 +83,7 @@ class NoveltyPolicy(_ChunkPolicy):
         self.wm = wm
         self.k = k
         self.warmup = warmup
+        self.memory = memory
         self.action_dim = action_dim
         self.device = next(wm.parameters()).device
         self._act_rng = torch.Generator().manual_seed(seed)  # the draws, as RandomPolicy's
@@ -112,9 +117,11 @@ class NoveltyPolicy(_ChunkPolicy):
         return {"policy/novelty": float(self._novelty(z))}
 
     def _start_chunk(self, obs):
-        """Add the chunk-start frame to the memory, then encode the memory."""
+        """Add the chunk-start frame to the memory, keep the newest `memory` (all for None), then
+        encode the memory."""
         frame = torch.as_tensor(obs["visual"], device=self.device)[None]
         self._frames = frame if self._frames is None else torch.cat([self._frames, frame])
+        self._frames = self._frames[-self.memory :] if self.memory else self._frames
         self._latents = self._encode_memory()
 
     @torch.no_grad()

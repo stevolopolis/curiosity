@@ -70,6 +70,7 @@ and merged like any other change.
   - `novelty.py`: `NoveltyPolicy`, CEM maximizing episodic novelty: each predicted token's
     visual distance to its k-th nearest latent of the stream's chunk-start frames, re-encoded
     under the current encoder each chunk. `observe` returns the newest real frame's novelty.
+    `novelty` keeps every frame; `novelty_recent` the newest 66 (`memory`).
   - `buffer.py`: the update buffer, AdaJEPA's merged recent-N chunks (`buffer.replay_buffer`).
   - `updaters.py`: what each updater trains. `adajepa`: AdaJEPA's update (`AdaJEPATrainer`);
     `full_layers`: the same on the whole predictor and encoder; `full` (`FullFinetuner`, the
