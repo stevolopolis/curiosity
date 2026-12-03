@@ -1,7 +1,7 @@
 """PushObj with a noisy TV on the block (Burda et al. 2018, "Large-Scale Study of
-Curiosity-Driven Learning"): while nothing has touched the block for more than `idle_s`
-seconds, the block shows a new uniform-random colour every env step. A touch, by the agent or a
-wall, freezes the colour it has and restarts the count.
+Curiosity-Driven Learning"): while the agent has not touched the block for more than `idle_s`
+seconds, the block shows a new uniform-random colour every env step. The agent's touch freezes
+the colour it has and restarts the count; a wall's does not, so a block parked on a wall plays.
 
 So a frame changes more when the agent leaves the block alone than when it pushes it: a push
 moves the block a few pixels, a recolour changes every pixel of it. An explorer rewarded for
@@ -26,7 +26,7 @@ class NoisyTVPushTWrapper(PushTWrapper):
         return super().reset()
 
     def step(self, action):
-        self._touched = False  # set by _handle_collision over the step's physics
+        self._touched = False  # set by _handle_collision when the agent touches the block
         obs, reward, done, info = super().step(action)
         self._idle_steps = 0 if self._touched else self._idle_steps + 1
         if self._idle_steps > self._idle_max:  # idle for more than idle_s: recolour, redraw
@@ -40,5 +40,6 @@ class NoisyTVPushTWrapper(PushTWrapper):
 
     def _handle_collision(self, arbiter, space, data):
         super()._handle_collision(arbiter, space, data)
-        if any(s.body is self.block for s in arbiter.shapes):  # the agent or a wall on the block
+        bodies = {s.body for s in arbiter.shapes}
+        if self.block in bodies and self.agent in bodies:  # the agent on the block
             self._touched = True
