@@ -1,0 +1,11 @@
+# @package _global_
+# lr_div10 with the encoder at base's lr: predictor and action encoders 5e-6, encoder 1e-6; tests
+# whether lr_div10's near-frozen encoder (1e-7) is what holds it back in the two-object worlds
+defaults:
+  - /experiment/anti_collapse/base
+  - _self_
+
+updater:
+  predictor_lr: 5e-6
+  encoder_lr: 1e-6
+  action_encoder_lr: 5e-6
