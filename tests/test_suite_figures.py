@@ -7,6 +7,7 @@ world leaves object 2's panel blank; a refinement (novelty_recent) draws in its 
 dotted with hollow markers; rows 3-6 draw lines alone, and the legend keeps rows 1-2's markers."""
 
 import json
+import shutil
 import sys
 
 import numpy as np
@@ -88,30 +89,40 @@ def test_curves_count_each_step_on_its_stage(tmp_path, monkeypatch):
                       "contact1": {0: (windows[0], [0.35, 0.10]), 1: (windows[1], [0.20, 0.0])},
                       "contact2": {0: (windows[0], [0.0, 0.0]), 1: (windows[1], [0.50, 1.0])}}
     assert released == {"success": {0: 1}, "heldout": {0: 0.10, 1: 0.50}}
+    unscored = _run(tmp_path / "prederror-square_growing_seed0")  # still training: no success
+    shutil.rmtree(unscored / "success")
     figs = []
     monkeypatch.setattr(suite_figures.plt, "close", figs.append)
     monkeypatch.setattr(sys, "argv", ["suite_figures.py", str(tmp_path / "suite"),
                                       f"contact:square_growing={run}",
                                       f"novelty_recent:square_growing={run}",
+                                      f"prederror_cap50:square_growing={unscored}",
                                       f"released:square_growing={run}"])
     suite_figures.main()
     assert (tmp_path / "suite.png").exists()
     success, heldout, mean, std, contact1, contact2 = figs[-1].axes  # main closes it last
-    assert [t.get_text() for t in mean.texts] == ["grow", "10.0", "10.0"]  # each curve's end
-    assert [t.get_text() for t in std.texts] == ["grow", "5.0", "5.0"]
-    assert [t.get_text() for t in contact1.texts] == ["grow", "0.00", "0.00"]
-    assert [t.get_text() for t in contact2.texts] == ["grow", "1.00", "1.00"]
-    refined = next(line for line in success.get_lines() if line.get_label() == "novelty_recent")
-    assert (refined.get_color(), refined.get_linestyle(), refined.get_marker(),
-            refined.get_markerfacecolor()) == (
-        suite_figures.CATEGORICAL[suite_figures.ORDER.index("novelty")], ":", "o",
-        suite_figures.SURFACE)  # novelty's colour, dotted, hollow
-    for ax in (mean, std, contact1, contact2):  # lines alone, the refinement dotted
-        assert {line.get_marker() for line in ax.get_lines()} == {"None"}
-        assert [line.get_linestyle() for line in ax.get_lines()
-                if line.get_label() in ("contact", "novelty_recent")] == ["-", ":"]
-    legend = figs[-1].legends[0].get_lines()[:2]  # contact's and novelty_recent's: rows 1-2's
-    assert [(h.get_marker(), h.get_linestyle()) for h in legend] == [("o", "-"), ("o", ":")]
+    assert [t.get_text() for t in mean.texts] == ["grow"] + ["10.0"] * 3  # each curve's end
+    assert [t.get_text() for t in std.texts] == ["grow"] + ["5.0"] * 3
+    assert [t.get_text() for t in contact1.texts] == ["grow"] + ["0.00"] * 3
+    assert [t.get_text() for t in contact2.texts] == ["grow"] + ["1.00"] * 3
+    contact, novelty, prederror = (suite_figures.CATEGORICAL[suite_figures.ORDER.index(policy)]
+                                   for policy in ("contact", "novelty", "prederror"))
+    marked = {"contact": (contact, "-", "o", contact),  # filled
+              "novelty_recent": (novelty, ":", "o", suite_figures.SURFACE),  # dotted, hollow
+              "prederror_cap50": (prederror, ":", "o", suite_figures.SURFACE)}
+    assert _styles(success) == {k: marked[k] for k in ("contact", "novelty_recent")}
+    assert _styles(heldout) == marked
+    for ax in (mean, std, contact1, contact2):  # lines alone
+        assert _styles(ax) == {k: (c, ls, "None", mfc) for k, (c, ls, _, mfc) in marked.items()}
+    assert _styles(figs[-1].legends[0]) == marked  # rows 1-2's: prederror_cap50's from row 2
+
+
+def _styles(artist):
+    """Each policy curve's (colour, line style, marker, marker face) in a panel or a legend."""
+    return {line.get_label(): (line.get_color(), line.get_linestyle(), line.get_marker(),
+                               line.get_markerfacecolor())
+            for line in artist.get_lines() if line.get_label() in ("contact", "novelty_recent",
+                                                                   "prederror_cap50")}
 
 
 def test_released_and_oracle_draw_each_stage(tmp_path, monkeypatch):
