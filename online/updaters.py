@@ -4,8 +4,9 @@
   sliding-window one-step latent MSE on the obs tokens, targets detached;
 - full_layers (AdaJEPATrainer too): the same loss on the whole predictor and the whole encoder;
 - full (FullFinetuner, the default): every module pretraining trained, with train.py's optimizers,
-  on pretraining's loss; its config starts them fresh at a tenth of train.py's lrs, on the recent66
-  buffer (ckpt_path resumes a checkpoint's optimizer states instead).
+  on pretraining's loss; its config starts them fresh at a hundredth of train.py's lrs, on windows
+  drawn from the whole stream (stream_replay_hanqi; ckpt_path resumes a checkpoint's optimizer
+  states instead).
 None of them trains the decoder."""
 
 import copy

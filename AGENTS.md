@@ -71,8 +71,8 @@ and merged like any other change.
   - `updaters.py`: what each updater trains. `adajepa`: AdaJEPA's update (`AdaJEPATrainer`);
     `full_layers`: the same on the whole predictor and encoder; `full` (`FullFinetuner`, the
     default): every module pretraining trained, on the world model's own loss, with
-    `train.py`'s optimizers started fresh at a tenth of its lrs, on the last 66 chunks
-    (`buffer/recent66.yaml`; #25). The decoder never trains.
+    `train.py`'s optimizers started fresh at a hundredth of its lrs, on 64 windows drawn from the
+    whole stream per update (`buffer/stream_replay_hanqi.yaml`; #45). The decoder never trains.
   - `environment.py`: the environment standard: reads an environment's goal and held-out files,
     and `validate`, which `online_train.py` and `online_eval.py` run first.
   - `collect.py`: writes an environment's goal and held-out files from its collector's play.
