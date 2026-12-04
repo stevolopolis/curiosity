@@ -67,6 +67,9 @@ and merged like any other change.
     the rollout: per step, the Gaussian-channel capacity from the action to the predicted next
     token, by water-filling on its exact Jacobian, under the warm-up's one-step error as noise;
     after contact play. `observe` returns the empowerment of the newest real transition.
+  - `novelty.py`: `NoveltyPolicy`, CEM maximizing episodic novelty: each predicted token's
+    visual distance to its k-th nearest latent of the stream's chunk-start frames, re-encoded
+    under the current encoder each chunk. `observe` returns the newest real frame's novelty.
   - `buffer.py`: the update buffer, AdaJEPA's merged recent-N chunks (`buffer.replay_buffer`).
   - `updaters.py`: what each updater trains. `adajepa`: AdaJEPA's update (`AdaJEPATrainer`);
     `full_layers`: the same on the whole predictor and encoder; `full` (`FullFinetuner`, the
@@ -333,8 +336,8 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
   streams, contact (the baseline) in the leftmost column (`analysis/behaviour_gif.py <gif>
   stream ...`); under it a table of their behaviour (`behaviour.py --table ...`); a figure of
   each arm's sliding-window mean ‖a‖ and block motion over the stream (`behaviour.py --plot
-  ...`); and, for the arms with disagreement heads, their disagreement over the stream
-  (`behaviour.py --plot-disagreement ...`).
+  ...`); and each arm's own signal over the stream: disagreement (`behaviour.py
+  --plot-disagreement ...`), novelty (`--plot-novelty`), empowerment (`--plot-empowerment`).
 - Every number in a readout is checked at its source: the intended run, checkpoint and metric,
   recomputed. A scheduler's COMPLETED is not proof: check the exit code and the job's log.
 - Once an experiment PR merges, its body keeps `## What` and `## Results`; GitHub's edit

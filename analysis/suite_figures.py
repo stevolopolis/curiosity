@@ -11,7 +11,7 @@ released model, its config, its success rows each on its stage (e.g. a :base cop
 eval.sbatch's <policy>:base) and, if there, its step-0 held-out row. An environment may have
 released dirs alone, before any policy runs. `pending:<env>=<note>` draws an empty panel saying
 the note. A policy keeps its colour in every figure (ORDER); panels and curves follow the
-arguments' order.
+arguments' order; one legend below the panels names them all.
 
 usage (repo root, ts env): python analysis/suite_figures.py <out prefix>
   [<policy>:<env>=<run dir> ...] [released:<env>=<dir> ...] [pending:<env>=<note> ...]
@@ -32,8 +32,8 @@ from analysis.behaviour import AXIS, CATEGORICAL, GRID, INK, MUTED, SURFACE
 from online.environment import stage
 from online.success import read_successes
 
-ORDER = ["contact", "prederror", "disagree_ensemble", "disagree_pred", "progress", "infogain",
-         "empowerment", "random"]  # a policy's colour: CATEGORICAL at its index, in every figure
+ORDER = ["contact", "prederror", "disagree_ensemble", "novelty", "goal", "empowerment",
+         "progress", "infogain"]  # a policy's colour: CATEGORICAL at its index, in every figure
 METRICS = {"success": "MPC success (successes of {n} eval goals)",
            "heldout": "held-out visual prediction error (z_visual_loss, log)"}
 
@@ -156,8 +156,12 @@ def main():
             _panel(ax, metric, env["runs"], env["levels"], env["cfg"])
         first = next(ax for ax, env in zip(axes[0], envs.values()) if env["note"] is None)
         first.set_ylabel(title.format(n=n), color=INK, fontsize=9)
-        first.legend(frameon=False, fontsize=8, labelcolor=INK, loc="lower left")
-        fig.savefig(f"{out}-{metric}.png", dpi=130)
+        legend = {}  # one shared legend below the panels, each label once
+        for ax in axes[0]:
+            legend |= dict(zip(*ax.get_legend_handles_labels()[::-1]))
+        fig.legend(legend.values(), legend.keys(), loc="upper center", bbox_to_anchor=(0.5, 0),
+                   ncol=len(legend), frameon=False, fontsize=8, labelcolor=INK)
+        fig.savefig(f"{out}-{metric}.png", dpi=130, bbox_inches="tight")
         plt.close(fig)
         print(f"wrote {out}-{metric}.png")
 

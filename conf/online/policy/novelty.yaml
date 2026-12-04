@@ -1,0 +1,12 @@
+# CEM toward the model actions whose imagined frames lie farthest from the stream's chunk-start
+# frames, in the world model's latent space: the distance to the k-th nearest, per chunk
+defaults:
+  - contact@contact           # the warm-up policy: contact.yaml's settings, under policy.contact
+  - _self_
+
+_target_: online.novelty.NoveltyPolicy
+_recursive_: false            # contact is built inside the policy, with its runtime seed
+name: novelty
+plan_cfg: adajepa_plan_cem_pushobj.yaml  # under conf/: its planner.sub_planner is the CEM
+k: 10                         # the neighbour whose distance is the novelty; random until k frames
+warmup: 0                     # steps of contact play first (0: the random start alone)
