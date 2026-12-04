@@ -130,7 +130,8 @@ class _CuriosityPolicy(_ChunkPolicy):
     inputs, (z, a) by default; _batch(idx) gives the inputs and targets of the replay's
     transitions idx. A new target in a world that did not change leaves the policy as it
     was; only a jump (task["jumped"]) drops the plan's memo and the transition in
-    progress."""
+    progress. A put-back, which leaves the loop's buffer empty at observe, drops the
+    transition in progress."""
 
     _cem_class = _ScoreCEM
 
@@ -197,8 +198,21 @@ class _CuriosityPolicy(_ChunkPolicy):
         self.contact.set_task(task)
         if task["jumped"]:  # the env restarts or the world changes: no transition spans it
             self._memo = None
-            self._frames, self._acts = [], []
-            self._contact = []
+            self._drop_transition()
+
+    def observe(self, obs_buffer, act_buffer):
+        """After each chunk: an empty buffer means that the loop put an object back in the
+        chunk just executed, so its frames jump; drop the transition in progress, which
+        would span the jump."""
+        if not obs_buffer:
+            self._drop_transition()
+        return {}
+
+    def _drop_transition(self):
+        """Forget the frames and actions of the transition in progress, and the warm-up's
+        contact chunk."""
+        self._frames, self._acts = [], []
+        self._contact = []
 
     def act(self, env, obs):
         """Contact play for the first warmup steps, then _ChunkPolicy's; every chunk start
@@ -257,8 +271,8 @@ class _CuriosityPolicy(_ChunkPolicy):
 
     @torch.no_grad()
     def _record(self):
-        """Add the last transition to the replay, encoding the frames since the last jump
-        (up to num_hist + 1) with their actions, as finetune does."""
+        """Add the last transition to the replay, encoding the frames since the last jump or
+        put-back (up to num_hist + 1) with their actions, as finetune does."""
         obs = {k: torch.cat([f[k] for f in self._frames], dim=1) for k in self._frames[0]}
         act = torch.cat(self._acts + [torch.zeros_like(self._acts[0])], dim=1)  # a dummy last
         z = self.wm.encode(obs, act)
@@ -308,13 +322,12 @@ class PredErrorPolicy(_CuriosityPolicy):
         self._len = torch.zeros_like(self._end)  # the windows' frames before their last
         self._tokens = None  # the store encoded under the current model, while training
 
-    def set_task(self, task):
-        """As the parent does; after a jump, the frames past the newest window can join no
-        window, as windows never span a jump: drop them."""
-        super().set_task(task)
-        if task["jumped"]:
-            keep = int(self._end.max()) + 1 if len(self._end) else 0
-            self._store = {k: v[:keep] for k, v in self._store.items()}
+    def _drop_transition(self):
+        """As the parent does; the frames past the newest window can join no window now, as
+        windows never span a jump or a put-back: drop them."""
+        super()._drop_transition()
+        keep = int(self._end.max()) + 1 if len(self._end) else 0
+        self._store = {k: v[:keep] for k, v in self._store.items()}
 
     def _add_frame(self, obs):
         """Add the chunk-start frame to the store, its proprio normalized as transform_obs does,
@@ -329,8 +342,8 @@ class PredErrorPolicy(_CuriosityPolicy):
 
     def _record(self):
         """Add the last transition to the replay: its window ends at the store's newest frame
-        and holds the frames since the last jump, up to num_hist + 1. Then drop the frames
-        that no window holds."""
+        and holds the frames since the last jump or put-back, up to num_hist + 1. Then drop
+        the frames that no window holds."""
         end = len(self._store["action"]) - 1
         self._store["action"][end - 1] = self._acts[-1].flatten()  # executed from the frame before
         self._end = torch.cat([self._end, self._end.new_tensor([end])])[-self.replay_size :]
@@ -414,9 +427,9 @@ class DisagreePolicy(_CuriosityPolicy):
     def observe(self, obs_buffer, act_buffer):
         """The ensemble's disagreement at the newest real transition, before the heads train on
         it: its score of the newest segment's start frame and action, the pair _record adds at
-        the next chunk start. Nothing with an empty buffer."""
+        the next chunk start. With an empty buffer (a put-back), the parent's."""
         if not obs_buffer:
-            return {}
+            return super().observe(obs_buffer, act_buffer)
         obs = move_to_device({k: v[:, :1] for k, v in obs_buffer[-1].items()}, self.device)
         z = self.wm.encode_obs(obs)["visual"].flatten(2)
         return {"policy/disagreement": float(self._score(z, act_buffer[-1].to(self.device)))}
