@@ -4,7 +4,8 @@ per stage from step 0; the agent's movement (its mean and std) and contact ratio
 over each window of 100 loop steps, on the stage its last step plays in; a released model's dir
 and an oracle dir give a level per stage, drawn alone beside a pending column, and a one-object
 world leaves object 2's panel blank; a refinement (novelty_recent) draws in its parent's colour,
-dotted; every curve and the legend draw lines alone, save a stage's lone point, marked."""
+dashed; every curve and the legend draw 1-pt lines alone, save a stage's lone point, marked; the
+released and oracle levels draw at 0.75 and 0.6 pt."""
 
 import json
 import shutil
@@ -114,29 +115,29 @@ def test_curves_count_each_step_on_its_stage(tmp_path, monkeypatch):
         _segment("prederror_cap50", 1)]
     for ax in (mean, std, contact1, contact2):  # two windows per stage
         assert _segments(ax) == [_segment(p, 2) for p in scored for _ in (0, 1)]
-    legend = {line.get_label(): (line.get_color(), line.get_linestyle(), line.get_marker())
-              for line in figs[-1].legends[0].get_lines()}
-    assert {p: legend[p] for p in POLICIES} == {p: _segment(p, 2)[:3] for p in POLICIES}
+    legend = {line.get_label(): (line.get_color(), line.get_linestyle(), line.get_linewidth(),
+                                 line.get_marker()) for line in figs[-1].legends[0].get_lines()}
+    assert {p: legend[p] for p in POLICIES} == {p: _segment(p, 2)[:4] for p in POLICIES}
 
 
 POLICIES = ("contact", "novelty_recent", "prederror_cap50")
 
 
 def _segment(policy, n):
-    """A policy's curve on a stage of n points: (colour, line style, marker, marker face, n), a
-    line in its parent's colour, solid or a refinement's dotted, alone save a lone point's marker,
-    filled or a refinement's hollow."""
+    """A policy's curve on a stage of n points: (colour, line style, width, marker, marker face,
+    n), a 1-pt line in its parent's colour, solid or a refinement's dashed, alone save a lone
+    point's marker, filled or a refinement's hollow."""
     parent = policy.split("_")[0]
     colour = suite_figures.CATEGORICAL[suite_figures.ORDER.index(parent)]
     face = colour if policy == parent else suite_figures.SURFACE
-    return colour, "-" if policy == parent else ":", "o" if n == 1 else "None", face, n
+    return colour, "-" if policy == parent else "--", 1, "o" if n == 1 else "None", face, n
 
 
 def _segments(ax):
     """The policies' curves in a panel, a line per stage in drawing order, as _segment gives
     them."""
     colours = {_segment(p, 2)[0] for p in POLICIES}
-    return [(line.get_color(), line.get_linestyle(), line.get_marker(),
+    return [(line.get_color(), line.get_linestyle(), line.get_linewidth(), line.get_marker(),
              line.get_markerfacecolor(), len(line.get_xdata()))
             for line in ax.get_lines() if line.get_color() in colours]
 
@@ -159,4 +160,7 @@ def test_released_and_oracle_draw_each_stage(tmp_path, monkeypatch):
     success, heldout, mean, std, contact1, contact2 = figs[-1].axes[0::2]  # square_growing's
     assert [t.get_text() for t in success.get_legend().get_texts()] == ["released 1 · 3",
                                                                        "oracle 3 · 4"]
+    widths = [line.get_linewidth() for line in success.get_legend().get_lines()]
+    assert widths == [0.75, 0.6]  # released, oracle: half a curve's width or less
+    assert [c.get_linewidth()[0] for c in success.collections] == [0.75] * 2 + [0.6] * 2
     assert contact1.axison and not contact2.axison  # one object: no object 2

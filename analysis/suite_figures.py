@@ -36,7 +36,7 @@ the model. A legend above each panel of rows 1 and 2 gives these levels, a value
 environment may have released and oracle dirs alone, before any policy runs.
 `pending:<env>=<note>` draws an empty column saying the note. A policy keeps its colour in every
 figure (ORDER), a solid line; a refinement, <parent>_<variant> (e.g. novelty_recent), takes
-its parent's, dotted. Curves draw lines alone, without markers, save a stage's lone point (e.g. a
+its parent's, dashed. Curves draw lines alone, without markers, save a stage's lone point (e.g. a
 run with its step-0 held-out row alone), which a small marker keeps visible, hollow for a
 refinement. Columns and curves follow the arguments' order; one legend below the panels names
 them all, as lines.
@@ -72,9 +72,9 @@ METRICS = {"success": "MPC success\n(successes of {n} eval goals)",
            "contact2": "contact ratio, object 2\n(env steps touching it, per window)"}
 FORMATS = {"success": "{:.0f}", "heldout": "{:.3g}", "movement_mean": "{:.1f}",
            "movement_std": "{:.1f}", "contact1": "{:.2f}", "contact2": "{:.2f}"}
-LEVELS = {"released": ("released model (step 0)", dict(color=MUTED, lw=1.5, ls=(0, (1, 2)))),
+LEVELS = {"released": ("released model (step 0)", dict(color=MUTED, lw=0.75, ls=(0, (1, 2)))),
           "oracle": ("oracle: the eval's MPC with the simulator as the model",
-                     dict(color=INK, lw=1.2, ls=(0, (5, 3))))}  # a level's legend label, style
+                     dict(color=INK, lw=0.6, ls=(0, (5, 3))))}  # a level's legend label, style
 WINDOW = 100  # loop steps per point of the movement and contact rows
 
 
@@ -178,7 +178,7 @@ def _panel(ax, metric, runs, levels, cfg):
         color, child = CATEGORICAL[ORDER.index(_parent(policy))], policy not in ORDER
         segments = sorted(points[metric].items())
         for i, (s, (x, y)) in enumerate(segments):  # a line per stage
-            ax.plot(x, y, color=color, lw=2, ls=":" if child else "-", ms=4, mew=1.2,
+            ax.plot(x, y, color=color, lw=1, ls="--" if child else "-", ms=4, mew=1.2,
                     marker="o" if len(x) == 1 else "None",  # lines alone, a lone point marked
                     mfc=SURFACE if child else color, mec=color if child else SURFACE,
                     label=policy if i == 0 else None)
