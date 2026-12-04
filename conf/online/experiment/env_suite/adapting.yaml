@@ -1,0 +1,21 @@
+# @package _global_
+# The environment-suite sweep's adaptor, the user's pick of 2026-11-29 (#25's
+# fresh_lr_tenth_recent66): updater=full, whose defaults since #37 are that pick (its three
+# optimizers fresh, every lr x 0.1, the recent66 buffer), one update per step.
+# exploration/adapting's settings, from the config it extends: a default of exploration/adapting
+# here would resolve its own default under experiment/exploration/exploration/. 2000 steps, a
+# checkpoint and the held-out losses every 200 steps, each checkpoint scored by online_eval.py.
+# The policy and environment come from the command line: policy=<name> environment=<name>.
+defaults:
+  - exploration/frozen
+  - override /updater: full
+  - _self_
+
+updater:
+  steps: 1                    # exploration/frozen's 0 would freeze the model
+steps: 2000
+eval:
+  every: 200
+wandb:
+  project: curiosity
+  group: online-explorers-env-suite

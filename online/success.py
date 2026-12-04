@@ -62,13 +62,21 @@ def make_workspace(plan_dict, wm, dset, env, model_cfg, pairs, world, seed):
 
 
 def success_eval(ws, seed):
-    """MPC with the current weights: success per goal, in goal order. CEM's draws restart from
-    `seed` on a forked RNG, so every checkpoint plans with the same draws."""
+    """MPC with the current weights, per goal in goal order: success, the final env state the
+    check scored (at the goal's success, else after the last action) and the check's log margin
+    (eval_state; < 0 iff success). CEM's draws restart from `seed` on a forked RNG, so every
+    checkpoint plans with the same draws."""
     with torch.random.fork_rng():
         torch.manual_seed(seed)
         actions, action_len = ws.planner.plan(obs_0=ws.obs_0, obs_g=ws.obs_g)
-    _, succ, _, _ = ws.evaluator.eval_actions(actions.detach(), action_len)
-    return [bool(s) for s in succ]
+    ev = ws.evaluator
+    _, succ, _, e_states = ev.eval_actions(actions.detach(), action_len)
+    final = ev._get_traj_last(e_states, action_len * ev.frameskip + 1)[:, 0]  # as eval_actions
+    return {
+        "successes": [bool(s) for s in succ],
+        "final_states": final.tolist(),
+        "margin": ws.env.eval_state(ws.state_g, final)["margin"].tolist(),
+    }
 
 
 def read_successes(run_dir):
@@ -88,15 +96,18 @@ def sign_test(base, other):
 
 
 def compare_to_step0(rows):
-    """Per evaluated step: successes of n goals, and the sign test against step 0 on the same
-    goals (None before step 0 is evaluated, or on another stage's goals)."""
+    """Per evaluated step: successes of n goals, their mean log margin (None in a row from before
+    margins), and the sign test against step 0 on the same goals (None before step 0 is
+    evaluated, or on another stage's goals)."""
     base, table = rows.get(0), []
     for step, row in rows.items():
         lost = gained = p = None
         if base is not None and base["stage"] == row["stage"]:
             lost, gained, p = sign_test(base["successes"], row["successes"])
+        margin = float(np.mean(row["margin"])) if "margin" in row else None
         table.append(
             {"step": step, "stage": row["stage"], "successes": sum(row["successes"]),
-             "n": len(row["successes"]), "lost": lost, "gained": gained, "p": p}
+             "n": len(row["successes"]), "margin": margin, "lost": lost, "gained": gained,
+             "p": p}
         )
     return table

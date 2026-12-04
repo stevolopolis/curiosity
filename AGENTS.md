@@ -42,8 +42,9 @@ and merged like any other change.
   environment's eval goals for the stage current at the step, to
   `<run_dir>/success/step<k>.json` and into the training's wandb run, while it trains or after;
   one job per step, or with `step=watch` one job that scores each checkpoint as it is saved
-  until the run is done (Hydra; `conf/online/eval.yaml`). With `step=null` it prints the run's
-  table: successes per step, with a paired sign test against step 0.
+  until the run is done (Hydra; `conf/online/eval.yaml`). Each row keeps every goal's success,
+  final env state and log margin. With `step=null` it prints the run's table: successes and the
+  mean margin per step, with a paired sign test against step 0.
 - `online/`: their plug-ins and helpers.
   - `policies.py`: the data-collection policies: `GoalPolicy` (CEM toward the target's goal
     frame), `RandomPolicy`, `ContactPolicy` (scripted contact play: pick an object, go behind
@@ -69,8 +70,9 @@ and merged like any other change.
   - `buffer.py`: the update buffer, AdaJEPA's merged recent-N chunks (`buffer.replay_buffer`).
   - `updaters.py`: what each updater trains. `adajepa`: AdaJEPA's update (`AdaJEPATrainer`);
     `full_layers`: the same on the whole predictor and encoder; `full` (`FullFinetuner`, the
-    default): every module pretraining trained, with `train.py`'s optimizers, lrs and saved
-    optimizer states, on the world model's own loss. The decoder never trains.
+    default): every module pretraining trained, on the world model's own loss, with
+    `train.py`'s optimizers started fresh at a tenth of its lrs, on the last 66 chunks
+    (`buffer/recent66.yaml`; #25). The decoder never trains.
   - `environment.py`: the environment standard: reads an environment's goal and held-out files,
     and `validate`, which `online_train.py` and `online_eval.py` run first.
   - `collect.py`: writes an environment's goal and held-out files from its collector's play.
@@ -79,8 +81,8 @@ and merged like any other change.
   - `evals.py`: the world model's loss terms on the update buffer and held-out segments, and the
     held-out latents' std and effective rank.
   - `video.py`: the stream's clips, with the task's goal drawn in.
-  - `success.py`: the success eval's workspace on (start, goal) state pairs, and the paired sign
-    test against step 0.
+  - `success.py`: the success eval's workspace on (start, goal) state pairs; per goal, success,
+    the final state and the log margin; and the paired sign test against step 0.
 - `analysis/`: scripts that read online runs' outputs (run dirs given as arguments):
   - `behaviour.py`: each run's behaviour from `stream.jsonl` (block motion, ‖a‖, wall pushes,
     corner parking, contact steps per object and between objects, kicks of contact steps per
@@ -89,6 +91,9 @@ and merged like any other change.
     sliding-window ‖a‖, block motion, the one-step prediction error and the disagreement
     (`updates.jsonl`) over the stream;
   - `behaviour_gif.py`: an animated grid of the runs' streams from their video clips.
+  - `suite_figures.py`: the environment suite's figures, a panel per environment and a curve per
+    policy (`<policy>:<env>=<run dir> ...`): MPC success and the held-out visual prediction
+    error per checkpoint, each on its step's stage, beside the released model's level per stage.
   - Both read runs still training: `STEPS=<k>` limits every run to its first k steps.
   - `curves.py`: the runs' success (`success/`) and held-out error (`heldout.jsonl`) at their
     checkpoints, a figure each, a panel per shape group;
@@ -203,7 +208,9 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
   numbers for one object, 10 for two, as the env's state. A grown object's pose is its body
   frame's, the setup object's own. The success check (`eval_state`) asks every object within
   20 px of its goal xy (the agent's xy counted with it) and 20° of its goal angle; a circle's
-  angle is free, a triangle's counts.
+  angle is free, a triangle's counts. Beside success it returns the log margin,
+  log max(joint / 20 px, angle / 20°), maxed over the objects (a circle's angle left out):
+  < 0 iff success, a continuous score of how far the goal is missed.
 - `goals`: `{"stages": [{"train": [...], "eval": [...]}]}`, each pair `{"start": <state>,
   "goal": <state>}`. Train pairs are the stream's targets; eval pairs are `online_eval.py`'s
   goals. No episode gives pairs to both.

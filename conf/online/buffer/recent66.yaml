@@ -1,0 +1,4 @@
+# adajepa.yaml's buffer at N = 66: 64 four-frame windows per update, pretraining's batch size;
+# updater=full's buffer
+defaults: [adajepa, _self_]
+replay_buffer: recent66

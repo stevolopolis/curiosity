@@ -297,7 +297,8 @@ def main(cfg: OmegaConf):
                 log.info(f"{change.change} of object {change.object} at env step {env_step}: "
                          f"shift {record['shift']}, agent moved to {record['agent']}")
             start = state  # the last target's end
-        policy.set_task({"obs_g": obs_g})
+        jumped = per_task or target_idx == 0 or changed  # the frames jump; the buffer emptied
+        policy.set_task({"obs_g": obs_g, "jumped": jumped})
         video.set_task(target_idx, len(targets), goal, worlds[stage])
         states, executed, chunk_losses, interventions = [state], [], [], []  # the stream record
         contacts, agent_contacts, block_contacts, touched, kicks = [], [], [], [], []
