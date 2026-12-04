@@ -95,13 +95,13 @@ and merged like any other change.
     (`updates.jsonl`) over the stream;
   - `behaviour_gif.py`: an animated grid of the runs' streams from their video clips.
   - `suite_figures.py`: the environment suite's figure, a column per environment and a curve per
-    policy (`<policy>:<env>=<run dir> ...`), in six rows per checkpoint, each on its step's
-    stage: MPC success, beside the released model's level and the oracle's success per stage
-    (`oracle:<env>=<dir>`, #46's `oracle_eval_hanqi.py`: the eval's MPC with the simulator as
-    the model); the held-out visual prediction error; the mean and the std of the agent's
-    movement per env step since the last checkpoint (from `stream.jsonl`'s states); and its
-    contact ratio with object 1 and with object 2: the fraction of the env steps since the last
-    checkpoint in which it touches the object.
+    policy (`<policy>:<env>=<run dir> ...`), in six rows, each point on its step's stage. Per
+    checkpoint: MPC success, beside the released model's level and the oracle's success per
+    stage (`oracle:<env>=<dir>`, #46's `oracle_eval_hanqi.py`: the eval's MPC with the simulator
+    as the model); the held-out visual prediction error. Per window of 100 loop steps: the mean
+    and the std of the agent's movement per env step (from `stream.jsonl`'s states); and its
+    contact ratio with object 1 and with object 2: the fraction of the window's env steps in
+    which it touches the object.
   - Both read runs still training: `STEPS=<k>` limits every run to its first k steps.
   - `curves.py`: the runs' success (`success/`) and held-out error (`heldout.jsonl`) at their
     checkpoints, a figure each, a panel per shape group;

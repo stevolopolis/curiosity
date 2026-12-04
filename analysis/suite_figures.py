@@ -4,8 +4,8 @@ against the step, in six rows:
 2. held-out visual prediction error (`z_visual_loss`, log) on the current stage's held-out
    segments, from the held-out file the runs' config names (`environment.heldout`, above the
    panel);
-3. and 4. the agent's movement per env step, in pixels: per window, the mean and the std (ddof=0) of
-   ‖Δ(x, y)‖, the Euclidean distance the agent moves in an env step. (x, y) is its position in
+3. and 4. the agent's movement per env step, in pixels: per window, the mean and the std (ddof=0)
+   of ‖Δ(x, y)‖, the Euclidean distance the agent moves in an env step. (x, y) is its position in
    stream.jsonl's states (state[:2]; a target's record holds its start state, then one per env
    step), never the commanded actions, which the env's PD control covers only in part;
 5. and 6. the agent's contact ratio with object 1 and with object 2 (the objects as the
@@ -14,15 +14,17 @@ against the step, in six rows:
    agent_contacts[k] > 0: the env counted a contact point between the agent and object k in one
    of the step's physics substeps. An environment of one object leaves row 6 blank.
 
-Each checkpoint after step 0 has a window: the env steps since the previous checkpoint. The
-stream is one continuous run of env steps, FRAMESKIP per loop step, so a window is the env steps
-of its loop steps; a target's record that crosses a checkpoint splits there. A run's
-stream.jsonl is read beside its heldout.jsonl (a re-score copy links its run's).
+Rows 1-2 have a point per checkpoint. Rows 3-6 have a point per window of WINDOW (100) loop
+steps that the stream has played, at the window's last step (100, 200, ...). The stream is one
+continuous run of env steps, FRAMESKIP per loop step, so a window is the env steps of its loop
+steps (500); a target's record that crosses a window's end splits there. A run's stream.jsonl is
+read beside its heldout.jsonl (a re-score copy links its run's).
 
 Each checkpoint counts on the stage current at its step, so a curve breaks at each world change
-(dashed, vertical). A window counts on the stage its last loop step plays in: a checkpoint at a
-change scores the new stage, but its window played the old one. Each curve's last value is
-labelled at its end.
+(dashed, vertical). A window counts on the stage its last loop step plays in: the window that
+ends at a change played the old stage, while the checkpoint at the change scores the new one.
+The suite's changes (e.g. 2500, 5000, 7500 of 10,000 steps) fall on window ends, so no window
+plays two stages. Each curve's last value is labelled at its end.
 
 A dotted line per stage marks the released model on that stage, from every run's step 0 (the
 held-out rows score every stage) and from `released:<env>=<dir>`: a run dir of the released
@@ -71,6 +73,7 @@ FORMATS = {"success": "{:.0f}", "heldout": "{:.3g}", "movement_mean": "{:.1f}",
 LEVELS = {"released": ("released model (step 0)", dict(color=MUTED, lw=1.5, ls=(0, (1, 2)))),
           "oracle": ("oracle: the eval's MPC with the simulator as the model",
                      dict(color=INK, lw=1.2, ls=(0, (5, 3))))}  # a level's legend label, style
+WINDOW = 100  # loop steps per point of the movement and contact rows
 
 
 def curves(run_dir):
@@ -91,7 +94,7 @@ def curves(run_dir):
         steps, values = points["heldout"].setdefault(s, ([], []))
         steps.append(row["step"])
         values.append(row["loss"][f"stage{s}"]["z_visual_loss"])
-    for step, touch, move in _windows(run_dir, [row["step"] for row in held]):
+    for step, touch, move in _windows(run_dir):
         s = stage(cfg.environment.curriculum, step - 1, cfg.steps)  # loop step k plays at k - 1
         window = {"movement_mean": move.mean(), "movement_std": move.std()}  # std: ddof=0
         window |= dict(zip(("contact1", "contact2"), touch.mean(0).tolist()))
@@ -103,9 +106,9 @@ def curves(run_dir):
     return points, _levels({0: succ[0]} if 0 in succ else {}, held[0])
 
 
-def _windows(run_dir, checkpoints):
-    """Per checkpoint after the first that the stream has reached, (step, touch, move) over the
-    env steps since the previous checkpoint: whether the agent touches each object, (env steps,
+def _windows(run_dir):
+    """Per window of WINDOW loop steps that the stream has played, (step, touch, move) over its
+    env steps, step its last loop step: whether the agent touches each object, (env steps,
     objects), and the distance it moves, px, (env steps,)."""
     stream = (run_dir / "heldout.jsonl").resolve().parent / "stream.jsonl"
     rows = [json.loads(line) for line in open(stream) if line.endswith("\n")]  # not one in writing
@@ -116,8 +119,9 @@ def _windows(run_dir, checkpoints):
     move = np.concatenate([np.linalg.norm(np.diff(p, axis=0), axis=1) for p in xy])
     last = rows[-1]["steps"][1]
     assert rows[0]["steps"][0] == 1 and len(touch) == len(move) == last * FRAMESKIP, stream
+    ends = range(0, last + 1, WINDOW)  # the windows' bounds, loop steps
     return [(k, touch[prev * FRAMESKIP:k * FRAMESKIP], move[prev * FRAMESKIP:k * FRAMESKIP])
-            for prev, k in zip(checkpoints, checkpoints[1:]) if k <= last]
+            for prev, k in zip(ends, ends[1:])]
 
 
 def released(path):

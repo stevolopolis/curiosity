@@ -1,58 +1,64 @@
 """analysis/suite_figures.py counts each checkpoint on the stage current at its step: success
 from the eval row, the held-out loss of that stage's segments, and the released model's level
 per stage from step 0; the agent's movement (its mean and std) and contact ratio per object
-over each checkpoint's window of env steps, on the stage its last step plays in; a released
-model's dir and an oracle dir give a level per stage, drawn alone beside a pending column, and a
-one-object world leaves object 2's panel blank; a refinement (novelty_recent) draws in its
-parent's colour, dotted with hollow markers."""
+over each window of 100 loop steps, on the stage its last step plays in; a released model's dir
+and an oracle dir give a level per stage, drawn alone beside a pending column, and a one-object
+world leaves object 2's panel blank; a refinement (novelty_recent) draws in its parent's colour,
+dotted with hollow markers."""
 
 import json
 import sys
 
+import numpy as np
 import yaml
 
 from analysis import suite_figures
 
-STEPS, HELD = (0, 20, 40), {0: (0.10, 0.50), 20: (0.20, 0.60), 40: (0.30, 0.70)}  # stage0, 1
-RECORDS = ((1, 15), (16, 30), (31, 40))  # each target's loop steps: the second crosses step 20
+STEPS, HELD = (0, 200, 400), {0: (0.10, 0.50), 200: (0.20, 0.60), 400: (0.30, 0.70)}  # stage0, 1
+RECORDS = ((1, 80), (81, 130), (131, 210), (211, 400))  # each target's loop steps: the last three
+# cross the windows' ends 100, 200 (a checkpoint, where the world changes) and 300
 
 
 def _touch(j):
-    """The agent's contact counts with the square and the circle at env step j: the square in
-    25 env steps of the first window and 20 across step 20's boundary, the circle from 150 on."""
-    return [2 * (j < 25 or 90 <= j < 110), int(j >= 150)]
+    """The agent's contact counts with the square and the circle at env step j, of the windows'
+    500 each: the square in 175, 50 (the 100 env steps from 450 cross a window's end), 100 and 0;
+    the circle in 0, 0, 250 and 500."""
+    return [2 * (j < 125 or 450 <= j < 550 or 1000 <= j < 1100), int(1000 <= j < 1250 or j >= 1500)]
 
 
 def _move(j):
-    """The agent's move at env step j, (dx, dy) px: 5 in 20 env steps of the first window, 10 of
-    them in the record that crosses step 20; then 15 up to env step 150 and 5 after."""
-    return (3, 4) if j < 10 or 90 <= j < 100 or j >= 150 else (9, 12) if j >= 100 else (0, 0)
+    """The agent's move at env step j, (dx, dy) px, of the windows' 500 env steps each: 5 in 100
+    of the first (50 just before its end) and 0 in the rest; 15 in 250, then 5; 5 in all; 15 in
+    250, then 5."""
+    if 500 <= j < 750 or 1500 <= j < 1750:
+        return (9, 12)
+    return (3, 4) if j < 50 or 450 <= j < 500 or 750 <= j < 1500 or j >= 1750 else (0, 0)
 
 
 def _run(path, shapes=("square", "circle")):
-    """A 40-step run whose world changes at step 20: its config, success, held-out and stream
+    """A 400-step run whose world changes at step 200: its config, success, held-out and stream
     rows."""
     (path / ".hydra").mkdir(parents=True)
     change = {"at": 0.5, "change": "grow", "object": 0, "seed": 0}
     environment = {"name": "square_growing", "setup": {"objects": [{"shape": s} for s in shapes]},
                    "curriculum": [change], "heldout": "square_growing.heldout.json"}
-    cfg = {"steps": 40, "environment": environment}
+    cfg = {"steps": 400, "environment": environment}
     (path / ".hydra" / "config.yaml").write_text(yaml.safe_dump(cfg))
     (path / "success").mkdir()
     for k, step in enumerate(STEPS):  # step k: k + 1 of 4 successes, on stage 0 at step 0 alone
-        row = {"step": step, "stage": int(step >= 20),
+        row = {"step": step, "stage": int(step >= 200),
                "successes": [True] * (k + 1) + [False] * (3 - k)}
         (path / "success" / f"step{step}.json").write_text(json.dumps(row))
     with open(path / "heldout.jsonl", "w") as f:
         for step, losses in HELD.items():
             loss = {f"stage{s}": {"z_visual_loss": v} for s, v in enumerate(losses)}
             f.write(json.dumps({"step": step, "loss": loss}) + "\n")
+    xy = np.cumsum([(0, 0)] + [_move(j) for j in range(5 * cfg["steps"])], axis=0).tolist()
     with open(path / "stream.jsonl", "w") as f:
         for first, last in RECORDS:
             js = range(5 * (first - 1), 5 * last)
             touch = [_touch(j)[:len(shapes)] for j in js]
-            states = [[sum(_move(i)[d] for i in range(j)) for d in (0, 1)]
-                      for j in range(js[0], js[-1] + 2)]  # the start state, then one per env step
+            states = xy[js[0]:js[-1] + 2]  # the start state, then one per env step
             actions = [[3 * v / 100 for v in _move(j)] for j in js]  # x 100: thrice the move
             f.write(json.dumps({"steps": [first, last], "agent_contacts": touch,
                                 "states": states, "actions": actions}) + "\n")
@@ -74,12 +80,13 @@ def _oracle(path):
 def test_curves_count_each_step_on_its_stage(tmp_path, monkeypatch):
     run = _run(tmp_path / "contact-square_growing_seed0")
     points, released = suite_figures.curves(run)
-    assert points == {"success": {0: ([0], [1]), 1: ([20, 40], [2, 3])},
-                      "heldout": {0: ([0], [0.10]), 1: ([20, 40], [0.60, 0.70])},
-                      "movement_mean": {0: ([20], [1.0]), 1: ([40], [10.0])},
-                      "movement_std": {0: ([20], [2.0]), 1: ([40], [5.0])},
-                      "contact1": {0: ([20], [0.35]), 1: ([40], [0.10])},  # 35, 10 of 100
-                      "contact2": {0: ([20], [0.0]), 1: ([40], [0.50])}}
+    windows = ([100, 200], [300, 400])  # a point per 100 loop steps; 200 plays stage 0
+    assert points == {"success": {0: ([0], [1]), 1: ([200, 400], [2, 3])},
+                      "heldout": {0: ([0], [0.10]), 1: ([200, 400], [0.60, 0.70])},
+                      "movement_mean": {0: (windows[0], [1.0, 10.0]), 1: (windows[1], [5.0, 10.0])},
+                      "movement_std": {0: (windows[0], [2.0, 5.0]), 1: (windows[1], [0.0, 5.0])},
+                      "contact1": {0: (windows[0], [0.35, 0.10]), 1: (windows[1], [0.20, 0.0])},
+                      "contact2": {0: (windows[0], [0.0, 0.0]), 1: (windows[1], [0.50, 1.0])}}
     assert released == {"success": {0: 1}, "heldout": {0: 0.10, 1: 0.50}}
     figs = []
     monkeypatch.setattr(suite_figures.plt, "close", figs.append)
@@ -92,8 +99,8 @@ def test_curves_count_each_step_on_its_stage(tmp_path, monkeypatch):
     success, heldout, mean, std, contact1, contact2 = figs[-1].axes  # main closes it last
     assert [t.get_text() for t in mean.texts] == ["grow", "10.0", "10.0"]  # each curve's end
     assert [t.get_text() for t in std.texts] == ["grow", "5.0", "5.0"]
-    assert [t.get_text() for t in contact1.texts] == ["grow", "0.10", "0.10"]
-    assert [t.get_text() for t in contact2.texts] == ["grow", "0.50", "0.50"]
+    assert [t.get_text() for t in contact1.texts] == ["grow", "0.00", "0.00"]
+    assert [t.get_text() for t in contact2.texts] == ["grow", "1.00", "1.00"]
     refined = next(line for line in success.get_lines() if line.get_label() == "novelty_recent")
     assert (refined.get_color(), refined.get_linestyle(), refined.get_markerfacecolor()) == (
         suite_figures.CATEGORICAL[suite_figures.ORDER.index("novelty")], ":",
