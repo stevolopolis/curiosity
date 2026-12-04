@@ -4,7 +4,7 @@ per stage from step 0; the agent's movement (its mean and std) and contact ratio
 over each window of 100 loop steps, on the stage its last step plays in; a released model's dir
 and an oracle dir give a level per stage, drawn alone beside a pending column, and a one-object
 world leaves object 2's panel blank; a refinement (novelty_recent) draws in its parent's colour,
-dotted with hollow markers."""
+dotted with hollow markers; rows 3-6 draw lines alone, and the legend keeps rows 1-2's markers."""
 
 import json
 import sys
@@ -102,9 +102,16 @@ def test_curves_count_each_step_on_its_stage(tmp_path, monkeypatch):
     assert [t.get_text() for t in contact1.texts] == ["grow", "0.00", "0.00"]
     assert [t.get_text() for t in contact2.texts] == ["grow", "1.00", "1.00"]
     refined = next(line for line in success.get_lines() if line.get_label() == "novelty_recent")
-    assert (refined.get_color(), refined.get_linestyle(), refined.get_markerfacecolor()) == (
-        suite_figures.CATEGORICAL[suite_figures.ORDER.index("novelty")], ":",
+    assert (refined.get_color(), refined.get_linestyle(), refined.get_marker(),
+            refined.get_markerfacecolor()) == (
+        suite_figures.CATEGORICAL[suite_figures.ORDER.index("novelty")], ":", "o",
         suite_figures.SURFACE)  # novelty's colour, dotted, hollow
+    for ax in (mean, std, contact1, contact2):  # lines alone, the refinement dotted
+        assert {line.get_marker() for line in ax.get_lines()} == {"None"}
+        assert [line.get_linestyle() for line in ax.get_lines()
+                if line.get_label() in ("contact", "novelty_recent")] == ["-", ":"]
+    legend = figs[-1].legends[0].get_lines()[:2]  # contact's and novelty_recent's: rows 1-2's
+    assert [(h.get_marker(), h.get_linestyle()) for h in legend] == [("o", "-"), ("o", ":")]
 
 
 def test_released_and_oracle_draw_each_stage(tmp_path, monkeypatch):
