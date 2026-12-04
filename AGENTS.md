@@ -336,8 +336,8 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
   streams, contact (the baseline) in the leftmost column (`analysis/behaviour_gif.py <gif>
   stream ...`); under it a table of their behaviour (`behaviour.py --table ...`); a figure of
   each arm's sliding-window mean ‖a‖ and block motion over the stream (`behaviour.py --plot
-  ...`); and, for the arms with disagreement heads, their disagreement over the stream
-  (`behaviour.py --plot-disagreement ...`).
+  ...`); and each arm's own signal over the stream: disagreement (`behaviour.py
+  --plot-disagreement ...`), novelty (`--plot-novelty`), empowerment (`--plot-empowerment`).
 - Every number in a readout is checked at its source: the intended run, checkpoint and metric,
   recomputed. A scheduler's COMPLETED is not proof: check the exit code and the job's log.
 - Once an experiment PR merges, its body keeps `## What` and `## Results`; GitHub's edit
