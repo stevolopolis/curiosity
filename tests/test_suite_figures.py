@@ -1,6 +1,6 @@
 """analysis/suite_figures.py counts each checkpoint on the stage current at its step: success
 from the eval row, the held-out loss of that stage's segments, and the released model's level
-per stage from step 0; the agent's movement (mean and std, a band) and contact ratio per object
+per stage from step 0; the agent's movement (its mean and std) and contact ratio per object
 over each checkpoint's window of env steps, on the stage its last step plays in; a released
 model's dir and an oracle dir give a level per stage, drawn alone beside a pending column, and a
 one-object world leaves object 2's panel blank; a refinement (novelty_recent) draws in its
@@ -76,7 +76,8 @@ def test_curves_count_each_step_on_its_stage(tmp_path, monkeypatch):
     points, released = suite_figures.curves(run)
     assert points == {"success": {0: ([0], [1]), 1: ([20, 40], [2, 3])},
                       "heldout": {0: ([0], [0.10]), 1: ([20, 40], [0.60, 0.70])},
-                      "movement": {0: ([20], [1.0], [2.0]), 1: ([40], [10.0], [5.0])},
+                      "movement_mean": {0: ([20], [1.0]), 1: ([40], [10.0])},
+                      "movement_std": {0: ([20], [2.0]), 1: ([40], [5.0])},
                       "contact1": {0: ([20], [0.35]), 1: ([40], [0.10])},  # 35, 10 of 100
                       "contact2": {0: ([20], [0.0]), 1: ([40], [0.50])}}
     assert released == {"success": {0: 1}, "heldout": {0: 0.10, 1: 0.50}}
@@ -88,10 +89,9 @@ def test_curves_count_each_step_on_its_stage(tmp_path, monkeypatch):
                                       f"released:square_growing={run}"])
     suite_figures.main()
     assert (tmp_path / "suite.png").exists()
-    success, heldout, movement, contact1, contact2 = figs[-1].axes  # main closes its figure last
-    bands = [band.get_paths()[0].vertices[:, 1] for band in movement.collections]
-    assert [(y.min(), y.max()) for y in bands] == [(0, 3), (5, 15)] * 2  # mean ± std, ≥ 0
-    assert [t.get_text() for t in movement.texts] == ["grow", "10.0", "10.0"]  # each curve's end
+    success, heldout, mean, std, contact1, contact2 = figs[-1].axes  # main closes it last
+    assert [t.get_text() for t in mean.texts] == ["grow", "10.0", "10.0"]  # each curve's end
+    assert [t.get_text() for t in std.texts] == ["grow", "5.0", "5.0"]
     assert [t.get_text() for t in contact1.texts] == ["grow", "0.10", "0.10"]
     assert [t.get_text() for t in contact2.texts] == ["grow", "0.50", "0.50"]
     refined = next(line for line in success.get_lines() if line.get_label() == "novelty_recent")
@@ -115,7 +115,7 @@ def test_released_and_oracle_draw_each_stage(tmp_path, monkeypatch):
                                       "pending:square_circle_kick=pending"])
     suite_figures.main()
     assert (tmp_path / "step0.png").exists()
-    success, heldout, movement, contact1, contact2 = figs[-1].axes[0::2]  # square_growing's
+    success, heldout, mean, std, contact1, contact2 = figs[-1].axes[0::2]  # square_growing's
     assert [t.get_text() for t in success.get_legend().get_texts()] == ["released 1 · 3",
                                                                        "oracle 3 · 4"]
     assert contact1.axison and not contact2.axison  # one object: no object 2

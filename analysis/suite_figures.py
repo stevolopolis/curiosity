@@ -1,19 +1,18 @@
 """The environment suite's figure, `<out>.png`: a column per environment, a curve per policy
-against the step, in five rows:
+against the step, in six rows:
 1. MPC success: the successes of each checkpoint's stage's eval goals;
 2. held-out visual prediction error (`z_visual_loss`, log) on the current stage's held-out
    segments, from the held-out file the runs' config names (`environment.heldout`, above the
    panel);
-3. the agent's movement (px per env step): per window, the mean distance the agent moves in an
-   env step, in a band of ± the std (ddof=0) of those distances, clipped at 0. A distance is
-   between consecutive positions in stream.jsonl's states (state[:2]; a target's record holds
-   its start state, then one per env step), never the commanded actions, which the env's PD
-   control covers only in part;
-4. and 5. the agent's contact ratio with object 1 and with object 2 (the objects as the
+3. and 4. the agent's movement (px per env step): per window, the mean and the std (ddof=0) of
+   the distances the agent moves in its env steps. A distance is between consecutive positions
+   in stream.jsonl's states (state[:2]; a target's record holds its start state, then one per
+   env step), never the commanded actions, which the env's PD control covers only in part;
+5. and 6. the agent's contact ratio with object 1 and with object 2 (the objects as the
    environment lists them, named above the panels): per window, the fraction of its env steps
    in which the agent touches the object. An env step touches object k when stream.jsonl's
    agent_contacts[k] > 0: the env counted a contact point between the agent and object k in one
-   of the step's physics substeps. An environment of one object leaves row 5 blank.
+   of the step's physics substeps. An environment of one object leaves row 6 blank.
 
 Each checkpoint after step 0 has a window: the env steps since the previous checkpoint. The
 stream is one continuous run of env steps, FRAMESKIP per loop step, so a window is the env steps
@@ -63,11 +62,12 @@ ORDER = ["contact", "prederror", "disagree_ensemble", "novelty", "goal", "empowe
          "progress", "infogain"]  # a policy's colour: CATEGORICAL at its index, in every figure
 METRICS = {"success": "MPC success\n(successes of {n} eval goals)",
            "heldout": "held-out visual prediction error\n(z_visual_loss, log)",
-           "movement": "agent movement (px per env step)\n(mean ± std per window)",
+           "movement_mean": "agent movement, mean\n(px per env step)",
+           "movement_std": "agent movement, std\n(px per env step)",
            "contact1": "contact ratio, object 1\n(env steps touching it, per window)",
            "contact2": "contact ratio, object 2\n(env steps touching it, per window)"}
-FORMATS = {"success": "{:.0f}", "heldout": "{:.3g}", "movement": "{:.1f}", "contact1": "{:.2f}",
-           "contact2": "{:.2f}"}
+FORMATS = {"success": "{:.0f}", "heldout": "{:.3g}", "movement_mean": "{:.1f}",
+           "movement_std": "{:.1f}", "contact1": "{:.2f}", "contact2": "{:.2f}"}
 LEVELS = {"released": ("released model (step 0)", dict(color=MUTED, lw=1.5, ls=(0, (1, 2)))),
           "oracle": ("oracle: the eval's MPC with the simulator as the model",
                      dict(color=INK, lw=1.2, ls=(0, (5, 3))))}  # a level's legend label, style
@@ -93,14 +93,12 @@ def curves(run_dir):
         values.append(row["loss"][f"stage{s}"]["z_visual_loss"])
     for step, touch, move in _windows(run_dir, [row["step"] for row in held]):
         s = stage(cfg.environment.curriculum, step - 1, cfg.steps)  # loop step k plays at k - 1
-        steps, means, stds = points["movement"].setdefault(s, ([], [], []))
-        steps.append(step)
-        means.append(move.mean())
-        stds.append(move.std())  # ddof=0: the band's half-width
-        for metric, ratio in zip(("contact1", "contact2"), touch.mean(0).tolist()):
+        window = {"movement_mean": move.mean(), "movement_std": move.std()}  # std: ddof=0
+        window |= dict(zip(("contact1", "contact2"), touch.mean(0).tolist()))
+        for metric, value in window.items():
             steps, values = points[metric].setdefault(s, ([], []))
             steps.append(step)
-            values.append(ratio)
+            values.append(value)
     assert held[0]["step"] == 0, run_dir
     return points, _levels({0: succ[0]} if 0 in succ else {}, held[0])
 
@@ -173,13 +171,10 @@ def _panel(ax, metric, runs, levels, cfg):
     for policy, points in runs:
         color, child = CATEGORICAL[ORDER.index(_parent(policy))], policy not in ORDER
         segments = sorted(points[metric].items())
-        for i, (s, (x, y, *std)) in enumerate(segments):  # a line per stage
+        for i, (s, (x, y)) in enumerate(segments):  # a line per stage
             ax.plot(x, y, color=color, lw=2, ls="--" if child else "-", marker="o", ms=5,
                     mfc=SURFACE if child else color, mec=color if child else SURFACE, mew=1.5,
                     label=policy if i == 0 else None)
-            if std:  # a band of mean ± std, clipped at 0
-                ax.fill_between(x, np.maximum(np.subtract(y, std[0]), 0), np.add(y, std[0]),
-                                color=color, alpha=0.15, lw=0)
         if segments:
             ends.append((segments[-1][1][0][-1], segments[-1][1][1][-1], color))
     handles = []
@@ -200,7 +195,7 @@ def _panel(ax, metric, runs, levels, cfg):
         ax.annotate(change, (at, 1), xycoords=("data", "axes fraction"), xytext=(3, -10),
                     textcoords="offset points", fontsize=7, color=MUTED)
     _style(ax, steps)
-    if metric == "success":  # room above the highest point and level for the change labels
+    if metric == "success" or metric.startswith("movement"):  # from 0, room for change labels
         ys = [v for _, points in runs for _, y in points[metric].values() for v in y]
         ax.set_ylim(0, 1.15 * max(ys + [v for d in levels.values() for v in d.values()] + [1]))
     elif metric == "heldout":
@@ -209,8 +204,6 @@ def _panel(ax, metric, runs, levels, cfg):
         ax.yaxis.set_major_locator(ticker.LogLocator(subs=(1, 1.5, 2, 3, 4, 5, 6, 8)))
         ax.yaxis.set_major_formatter(ticker.FuncFormatter(lambda v, _: f"{v:.3g}"))
         ax.yaxis.set_minor_formatter(ticker.NullFormatter())
-    elif metric == "movement":  # px from 0, room above the highest band for the change labels
-        ax.set_ylim(0, 1.15 * max(ax.dataLim.y1, 1))
     else:  # a fraction of env steps
         ax.set_ylim(0, 1.1)
         ax.yaxis.set_major_locator(ticker.MultipleLocator(0.25))
