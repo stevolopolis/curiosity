@@ -48,9 +48,10 @@ def _run(path, shapes=("square", "circle")):
 
 def _oracle(path):
     """oracle_eval_hanqi.py's files for square_growing: 3, then 4 of 4 goals; and an unknown-kick
-    file, which the figure leaves out."""
+    file, which the figure leaves out, of a stage of its own, so a read of it shows whatever the
+    glob's order."""
     path.mkdir()
-    for name, s, k in (("stage0", 0, 3), ("stage1", 1, 4), ("stage0-kicks_unknown", 0, 0)):
+    for name, s, k in (("stage0", 0, 3), ("stage1", 1, 4), ("stage2-kicks_unknown", 2, 0)):
         row = {"environment": "square_growing", "stage": s,
                "successes": [True] * k + [False] * (4 - k)}
         (path / f"{name}.json").write_text(json.dumps(row))
