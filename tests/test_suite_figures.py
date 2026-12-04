@@ -116,7 +116,7 @@ def test_curves_count_each_step_on_its_stage(tmp_path, monkeypatch):
 
 def test_released_and_oracle_draw_each_stage(tmp_path, monkeypatch):
     run = _run(tmp_path / "released-square_growing", shapes=("square",))
-    assert suite_figures.released(run) == {"success": {0: 1, 1: 3},  # step 40's row last
+    assert suite_figures.released(run) == {"success": {0: 1, 1: 3},  # step 400's row last
                                            "heldout": {0: 0.10, 1: 0.50}}
     oracle = _oracle(tmp_path / "oracle")
     assert suite_figures.oracle(oracle, "square_growing") == {0: [True] * 3 + [False],
