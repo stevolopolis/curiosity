@@ -4,7 +4,7 @@ per stage from step 0; the agent's movement (its mean and std) and contact ratio
 over each window of 100 loop steps, on the stage its last step plays in; a released model's dir
 and an oracle dir give a level per stage, drawn alone beside a pending column, and a one-object
 world leaves object 2's panel blank; a refinement (novelty_recent) draws in its parent's colour,
-dotted with hollow markers; rows 3-6 draw lines alone, and the legend keeps rows 1-2's markers."""
+dotted; every curve and the legend draw lines alone, save a stage's lone point, marked."""
 
 import json
 import shutil
@@ -89,40 +89,56 @@ def test_curves_count_each_step_on_its_stage(tmp_path, monkeypatch):
                       "contact1": {0: (windows[0], [0.35, 0.10]), 1: (windows[1], [0.20, 0.0])},
                       "contact2": {0: (windows[0], [0.0, 0.0]), 1: (windows[1], [0.50, 1.0])}}
     assert released == {"success": {0: 1}, "heldout": {0: 0.10, 1: 0.50}}
-    unscored = _run(tmp_path / "prederror-square_growing_seed0")  # still training: no success
-    shutil.rmtree(unscored / "success")
+    started = _run(tmp_path / "prederror-square_growing_seed0")  # its step-0 held-out row alone
+    shutil.rmtree(started / "success")
+    (started / "stream.jsonl").write_text("")
+    held = started / "heldout.jsonl"
+    held.write_text(held.read_text().splitlines(keepends=True)[0])
     figs = []
     monkeypatch.setattr(suite_figures.plt, "close", figs.append)
     monkeypatch.setattr(sys, "argv", ["suite_figures.py", str(tmp_path / "suite"),
                                       f"contact:square_growing={run}",
                                       f"novelty_recent:square_growing={run}",
-                                      f"prederror_cap50:square_growing={unscored}",
+                                      f"prederror_cap50:square_growing={started}",
                                       f"released:square_growing={run}"])
     suite_figures.main()
     assert (tmp_path / "suite.png").exists()
     success, heldout, mean, std, contact1, contact2 = figs[-1].axes  # main closes it last
-    assert [t.get_text() for t in mean.texts] == ["grow"] + ["10.0"] * 3  # each curve's end
-    assert [t.get_text() for t in std.texts] == ["grow"] + ["5.0"] * 3
-    assert [t.get_text() for t in contact1.texts] == ["grow"] + ["0.00"] * 3
-    assert [t.get_text() for t in contact2.texts] == ["grow"] + ["1.00"] * 3
-    contact, novelty, prederror = (suite_figures.CATEGORICAL[suite_figures.ORDER.index(policy)]
-                                   for policy in ("contact", "novelty", "prederror"))
-    marked = {"contact": (contact, "-", "o", contact),  # filled
-              "novelty_recent": (novelty, ":", "o", suite_figures.SURFACE),  # dotted, hollow
-              "prederror_cap50": (prederror, ":", "o", suite_figures.SURFACE)}
-    assert _styles(success) == {k: marked[k] for k in ("contact", "novelty_recent")}
-    assert _styles(heldout) == marked
-    for ax in (mean, std, contact1, contact2):  # lines alone
-        assert _styles(ax) == {k: (c, ls, "None", mfc) for k, (c, ls, _, mfc) in marked.items()}
-    assert _styles(figs[-1].legends[0]) == marked  # rows 1-2's: prederror_cap50's from row 2
+    assert [t.get_text() for t in mean.texts] == ["grow", "10.0", "10.0"]  # each curve's end
+    assert [t.get_text() for t in std.texts] == ["grow", "5.0", "5.0"]
+    assert [t.get_text() for t in contact1.texts] == ["grow", "0.00", "0.00"]
+    assert [t.get_text() for t in contact2.texts] == ["grow", "1.00", "1.00"]
+    scored = ("contact", "novelty_recent")  # stage 0: step 0 alone, then two steps in stage 1
+    assert _segments(success) == [_segment(p, n) for p in scored for n in (1, 2)]
+    assert _segments(heldout) == [_segment(p, n) for p in scored for n in (1, 2)] + [
+        _segment("prederror_cap50", 1)]
+    for ax in (mean, std, contact1, contact2):  # two windows per stage
+        assert _segments(ax) == [_segment(p, 2) for p in scored for _ in (0, 1)]
+    legend = {line.get_label(): (line.get_color(), line.get_linestyle(), line.get_marker())
+              for line in figs[-1].legends[0].get_lines()}
+    assert {p: legend[p] for p in POLICIES} == {p: _segment(p, 2)[:3] for p in POLICIES}
 
 
-def _styles(artist):
-    """Each policy curve's (colour, line style, marker, marker face) in a panel or a legend."""
-    return {line.get_label(): (line.get_color(), line.get_linestyle(), line.get_marker(),
-                               line.get_markerfacecolor())
-            for line in artist.get_lines() if line.get_label() in ("contact", "novelty_recent",
-                                                                   "prederror_cap50")}
+POLICIES = ("contact", "novelty_recent", "prederror_cap50")
+
+
+def _segment(policy, n):
+    """A policy's curve on a stage of n points: (colour, line style, marker, marker face, n), a
+    line in its parent's colour, solid or a refinement's dotted, alone save a lone point's marker,
+    filled or a refinement's hollow."""
+    parent = policy.split("_")[0]
+    colour = suite_figures.CATEGORICAL[suite_figures.ORDER.index(parent)]
+    face = colour if policy == parent else suite_figures.SURFACE
+    return colour, "-" if policy == parent else ":", "o" if n == 1 else "None", face, n
+
+
+def _segments(ax):
+    """The policies' curves in a panel, a line per stage in drawing order, as _segment gives
+    them."""
+    colours = {_segment(p, 2)[0] for p in POLICIES}
+    return [(line.get_color(), line.get_linestyle(), line.get_marker(),
+             line.get_markerfacecolor(), len(line.get_xdata()))
+            for line in ax.get_lines() if line.get_color() in colours]
 
 
 def test_released_and_oracle_draw_each_stage(tmp_path, monkeypatch):

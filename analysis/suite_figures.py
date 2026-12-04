@@ -35,10 +35,11 @@ per stage (future_kicks=known), the eval's MPC on the stage's eval goals with th
 the model. A legend above each panel of rows 1 and 2 gives these levels, a value per stage. An
 environment may have released and oracle dirs alone, before any policy runs.
 `pending:<env>=<note>` draws an empty column saying the note. A policy keeps its colour in every
-figure (ORDER); a refinement, <parent>_<variant> (e.g. novelty_recent), takes its parent's,
-dotted, its markers hollow. Rows 1-2 mark each point; rows 3-6, a point per window (100 in
-10,000 steps), draw lines alone. Columns and curves follow the arguments' order; one legend
-below the panels names them all, with rows 1-2's markers.
+figure (ORDER), a solid line; a refinement, <parent>_<variant> (e.g. novelty_recent), takes
+its parent's, dotted. Curves draw lines alone, without markers, save a stage's lone point (e.g. a
+run with its step-0 held-out row alone), which a small marker keeps visible, hollow for a
+refinement. Columns and curves follow the arguments' order; one legend below the panels names
+them all, as lines.
 
 usage (repo root, ts env): python analysis/suite_figures.py <out>
   [<policy>:<env>=<run dir> ...] [released:<env>=<dir> ...] [oracle:<env>=<dir> ...]
@@ -173,13 +174,13 @@ def _panel(ax, metric, runs, levels, cfg):
     changes = [(c.at * steps, c.change) for c in cfg.environment.curriculum]
     bounds = [0] + [at for at, _ in changes] + [steps]
     ends = []
-    marker = "o" if metric in ("success", "heldout") else "None"  # rows 3-6: lines alone
     for policy, points in runs:
         color, child = CATEGORICAL[ORDER.index(_parent(policy))], policy not in ORDER
         segments = sorted(points[metric].items())
         for i, (s, (x, y)) in enumerate(segments):  # a line per stage
-            ax.plot(x, y, color=color, lw=2, ls=":" if child else "-", marker=marker, ms=5,
-                    mfc=SURFACE if child else color, mec=color if child else SURFACE, mew=1.5,
+            ax.plot(x, y, color=color, lw=2, ls=":" if child else "-", ms=4, mew=1.2,
+                    marker="o" if len(x) == 1 else "None",  # lines alone, a lone point marked
+                    mfc=SURFACE if child else color, mec=color if child else SURFACE,
                     label=policy if i == 0 else None)
         if segments:
             ends.append((segments[-1][1][0][-1], segments[-1][1][1][-1], color))
@@ -311,12 +312,14 @@ def main():
         bottom.set_xlabel("step", color=MUTED, fontsize=9)
     for metric, ax in ylabels.items():
         ax.set_ylabel(METRICS[metric].format(n=n), color=INK, fontsize=9)
-    legend = {}  # one shared legend below the panels, each label once, its first handle
-    for ax in axes.flat:  # row by row: a curve's handle from row 1 or 2, with its markers
-        for handle, label in zip(*ax.get_legend_handles_labels()):
-            legend.setdefault(label, handle)
-    fig.legend(legend.values(), legend.keys(), loc="upper center", bbox_to_anchor=(0.5, 0),
-               ncol=len(legend), frameon=False, fontsize=8, labelcolor=INK)
+    legend = {}  # one shared legend below the panels, each label once
+    for ax in axes.flat:
+        legend |= dict(zip(*ax.get_legend_handles_labels()[::-1]))
+    shared = fig.legend(legend.values(), legend.keys(), loc="upper center",
+                        bbox_to_anchor=(0.5, 0), ncol=len(legend), frameon=False, fontsize=8,
+                        labelcolor=INK)
+    for line in shared.get_lines():  # lines alone, a lone point's marker left out
+        line.set_marker("None")
     fig.draw_without_rendering()  # lay the panels out, then place the end labels in points
     for ax, metric, curve_ends in ends:
         _label_ends(ax, curve_ends, FORMATS[metric])
