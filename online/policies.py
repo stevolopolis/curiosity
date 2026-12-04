@@ -59,7 +59,9 @@ class _ChunkPolicy:
         return self._queue.pop(0).astype(np.float32)  # one dtype: saved actions replay
 
     def _projection(self, env):
-        """The cap, then the arena clip, each if set; None for neither."""
+        """The cap, then the arena clip, each if set; None for neither. The clip keeps a capped
+        action within the cap while the agent stands inside ARENA; from outside, its pull back
+        toward ARENA can lengthen it."""
         cap = arena = None
         if self.max_action is not None:
             cap = cap_projection(env, self.preprocessor, self.frameskip, self.max_action)

@@ -1,8 +1,9 @@
 """max_action caps every env action a planning policy samples, plans or draws: each CEM sample is
 capped before it is scored, so the top k refit on capped actions; the returned plan and the
-warm-up's random draws are capped too, alone or before the arena clip. The CEM rewards magnitude,
-the worst case for a cap. A capped action keeps its direction; a shorter one keeps its value. An
-infinite cap changes no action: the same draws give the uncapped samples and plan bit for bit.
+warm-up's random draws are capped too, alone or before the arena clip, which then moves no sample
+(the agent stands inside ARENA). The CEM rewards magnitude, the worst case for a cap. A capped
+action keeps its direction; a shorter one keeps its value. An infinite cap changes no action: the
+same draws give the uncapped samples and plan bit for bit.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -15,7 +16,7 @@ import torch.nn as nn
 
 from datasets.pusht_dset import ACTION_MEAN, ACTION_STD
 from online.curiosity import PredErrorPolicy
-from online.policies import _ChunkPolicy
+from online.policies import _ChunkPolicy, arena_projection
 from planning.cem import CEMPlanner
 from preprocessor import Preprocessor
 
@@ -92,8 +93,12 @@ ENVS = [_env(), _env(position=(40.0, 470.0), velocity=(-80.0, 60.0))]  # centre;
 @pytest.mark.parametrize("env", ENVS)
 def test_every_sample_and_the_plan_respect_the_cap(arena_clip, env):
     cem, plan = _plan(_projection(env, arena_clip, M))
-    assert _px(torch.stack(cem.samples)).max() <= M + TOL
+    samples = torch.stack(cem.samples)
+    assert _px(samples).max() <= M + TOL
     assert _px(plan).max() <= M + TOL
+    if arena_clip:  # executable as planned: the arena clip moves none
+        again = arena_projection(env, _preprocessor(), FRAMESKIP)(samples)
+        assert torch.allclose(again, samples, atol=1e-5)
     _, uncapped = _plan(_projection(env, arena_clip, None))
     assert _px(uncapped).max() > 2 * M  # the objective drives the uncapped plan far past it
 
