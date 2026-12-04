@@ -1,20 +1,39 @@
-"""The environment suite's two figures, a panel per environment and a curve per policy against
-the step:
-- `<out>-success.png`: MPC success, the successes of each checkpoint's stage's eval goals;
-- `<out>-heldout.png`: the held-out visual prediction error (`z_visual_loss`) on the current
-  stage's held-out segments, log scale.
+"""The environment suite's figure, `<out>.png`: a column per environment, a curve per policy
+against the step, in four rows:
+1. MPC success: the successes of each checkpoint's stage's eval goals;
+2. held-out visual prediction error (`z_visual_loss`, log) on the current stage's held-out
+   segments, from the held-out file the runs' config names (`environment.heldout`, above the
+   panel);
+3. and 4. the agent's contact ratio with object 1 and with object 2 (the objects as the
+   environment lists them, named above the panels): per checkpoint after step 0, the fraction of
+   the env steps since the previous checkpoint in which the agent touches the object. An env step
+   touches object k when stream.jsonl's agent_contacts[k] > 0: the env counted a contact point
+   between the agent and object k in one of the step's physics substeps. The stream is one
+   continuous run of env steps, FRAMESKIP per loop step, so a checkpoint's window is the env
+   steps of its loop steps; a target's record that crosses a checkpoint splits there. A run's
+   stream.jsonl is read beside its heldout.jsonl (a re-score copy links its run's). An
+   environment of one object leaves row 4 blank.
 
 Each checkpoint counts on the stage current at its step, so a curve breaks at each world change
-(dashed). A grey segment per stage marks the released model on that stage, from every run's step
-0 (the held-out rows score every stage) and from `released:<env>=<dir>`: a run dir of the
-released model, its config, its success rows each on its stage (e.g. a :base copy, launch
-eval.sbatch's <policy>:base) and, if there, its step-0 held-out row. An environment may have
-released dirs alone, before any policy runs. `pending:<env>=<note>` draws an empty panel saying
-the note. A policy keeps its colour in every figure (ORDER); panels and curves follow the
-arguments' order; one legend below the panels names them all.
+(dashed, vertical). A contact window counts on the stage its last loop step plays in: a
+checkpoint at a change scores the new stage, but its window played the old one. Each curve's
+last value is labelled at its end.
 
-usage (repo root, ts env): python analysis/suite_figures.py <out prefix>
-  [<policy>:<env>=<run dir> ...] [released:<env>=<dir> ...] [pending:<env>=<note> ...]
+A dotted line per stage marks the released model on that stage, from every run's step 0 (the
+held-out rows score every stage) and from `released:<env>=<dir>`: a run dir of the released
+model, its config, its success rows each on its stage (e.g. a :base copy, launch eval.sbatch's
+<policy>:base) and, if there, its step-0 held-out row. A dashed line per stage marks the oracle's
+success from `oracle:<env>=<dir>`, a dir of oracle_eval_hanqi.py's results (#46): stage<s>.json
+per stage (future_kicks=known), the eval's MPC on the stage's eval goals with the simulator as
+the model. A legend above each panel of rows 1 and 2 gives these levels, a value per stage. An
+environment may have released and oracle dirs alone, before any policy runs.
+`pending:<env>=<note>` draws an empty column saying the note. A policy keeps its colour in every
+figure (ORDER); columns and curves follow the arguments' order; one legend below the panels
+names them all.
+
+usage (repo root, ts env): python analysis/suite_figures.py <out>
+  [<policy>:<env>=<run dir> ...] [released:<env>=<dir> ...] [oracle:<env>=<dir> ...]
+  [pending:<env>=<note> ...]
 """
 
 import json
@@ -25,17 +44,24 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
 from matplotlib import ticker
 from omegaconf import OmegaConf
 
-from analysis.behaviour import AXIS, CATEGORICAL, GRID, INK, MUTED, SURFACE
-from online.environment import stage
+from analysis.behaviour import AXIS, CATEGORICAL, FRAMESKIP, GRID, INK, MUTED, SURFACE
+from online.environment import stage, stage_world
 from online.success import read_successes
 
 ORDER = ["contact", "prederror", "disagree_ensemble", "novelty", "goal", "empowerment",
          "progress", "infogain"]  # a policy's colour: CATEGORICAL at its index, in every figure
-METRICS = {"success": "MPC success (successes of {n} eval goals)",
-           "heldout": "held-out visual prediction error (z_visual_loss, log)"}
+METRICS = {"success": "MPC success\n(successes of {n} eval goals)",
+           "heldout": "held-out visual prediction error\n(z_visual_loss, log)",
+           "contact1": "contact ratio, object 1\n(env steps touching it, per window)",
+           "contact2": "contact ratio, object 2\n(env steps touching it, per window)"}
+FORMATS = {"success": "{:.0f}", "heldout": "{:.3g}", "contact1": "{:.2f}", "contact2": "{:.2f}"}
+LEVELS = {"released": ("released model (step 0)", dict(color=MUTED, lw=1.5, ls=(0, (1, 2)))),
+          "oracle": ("oracle: the eval's MPC with the simulator as the model",
+                     dict(color=INK, lw=1.2, ls=(0, (5, 3))))}  # a level's legend label, style
 
 
 def curves(run_dir):
@@ -46,7 +72,7 @@ def curves(run_dir):
     cfg = OmegaConf.load(run_dir / ".hydra" / "config.yaml")
     held = [json.loads(line) for line in open(run_dir / "heldout.jsonl")]
     succ = read_successes(run_dir)
-    points = {"success": {}, "heldout": {}}
+    points = {metric: {} for metric in METRICS}
     for step, row in succ.items():
         steps, values = points["success"].setdefault(row["stage"], ([], []))
         steps.append(step)
@@ -56,8 +82,27 @@ def curves(run_dir):
         steps, values = points["heldout"].setdefault(s, ([], []))
         steps.append(row["step"])
         values.append(row["loss"][f"stage{s}"]["z_visual_loss"])
+    for step, ratios in _contacts(run_dir, [row["step"] for row in held]):
+        s = stage(cfg.environment.curriculum, step - 1, cfg.steps)  # loop step k plays at k - 1
+        for metric, ratio in zip(("contact1", "contact2"), ratios):
+            steps, values = points[metric].setdefault(s, ([], []))
+            steps.append(step)
+            values.append(ratio)
     assert held[0]["step"] == 0, run_dir
     return points, _levels({0: succ[0]} if 0 in succ else {}, held[0])
+
+
+def _contacts(run_dir, checkpoints):
+    """Per checkpoint after the first that the stream has reached, (step, [ratio per object]):
+    the fraction of the env steps since the previous checkpoint in which the agent touches each
+    object."""
+    stream = (run_dir / "heldout.jsonl").resolve().parent / "stream.jsonl"
+    rows = [json.loads(line) for line in open(stream) if line.endswith("\n")]  # not one in writing
+    touch = np.concatenate([row["agent_contacts"] for row in rows]) > 0  # (env steps, objects)
+    last = rows[-1]["steps"][1]
+    assert rows[0]["steps"][0] == 1 and len(touch) == last * FRAMESKIP, stream  # one run of steps
+    return [(k, touch[prev * FRAMESKIP:k * FRAMESKIP].mean(0).tolist())
+            for prev, k in zip(checkpoints, checkpoints[1:]) if k <= last]
 
 
 def released(path):
@@ -68,6 +113,15 @@ def released(path):
     row = json.loads(held.open().readline()) if held.exists() else None
     assert row is None or row["step"] == 0, held
     return _levels(read_successes(path), row)
+
+
+def oracle(path, env):
+    """oracle_eval_hanqi.py's results for environment env: per stage, its stage<s>.json's
+    successes (stage<s>-kicks_unknown.json is left out)."""
+    files = [p for p in Path(path).glob("stage*.json") if p.stem[5:].isdigit()]
+    rows = [json.loads(p.read_text()) for p in files]
+    assert all(row["environment"] == env for row in rows), f"{path}: not {env}'s oracle"
+    return {row["stage"]: row["successes"] for row in rows}
 
 
 def _levels(success_rows, heldout_row):
@@ -83,9 +137,8 @@ def _style(ax, steps):
     ax.set_facecolor(SURFACE)
     ax.tick_params(colors=MUTED, labelsize=8)
     ax.grid(color=GRID, linewidth=0.6)
-    ax.set_xlim(-steps / 40, steps * 41 / 40)
+    ax.set_xlim(-steps / 40, steps * 9 / 8)  # room right of the last point for its label
     ax.xaxis.set_major_locator(ticker.MultipleLocator(steps / 4))
-    ax.set_xlabel("step", color=MUTED, fontsize=9)
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
     for side in ("left", "bottom"):
@@ -93,44 +146,85 @@ def _style(ax, steps):
 
 
 def _panel(ax, metric, runs, levels, cfg):
-    """One environment's panel: its policies' curves and the released model's levels."""
+    """One environment's panel of one row: its policies' curves and the levels per stage
+    ({"released"|"oracle": {stage: value}}), their values in a legend above it. Returns each
+    curve's end, (step, value, colour)."""
     steps = cfg.steps
     changes = [(c.at * steps, c.change) for c in cfg.environment.curriculum]
     bounds = [0] + [at for at, _ in changes] + [steps]
+    ends = []
     for policy, points in runs:
-        for s, (x, y) in sorted(points[metric].items()):  # a line per stage
-            ax.plot(x, y, color=CATEGORICAL[ORDER.index(policy)], lw=2, marker="o", ms=5,
-                    mec=SURFACE, mew=1.5, label=policy if s == 0 else None)
-    for s, y in sorted(levels[metric].items()):
-        ax.hlines(y, bounds[s], bounds[s + 1], color=MUTED, lw=2, ls=(0, (2, 2)),
-                  label="released model" if s == 0 else None, zorder=1)
-        ax.annotate(f"{y:.3g}", ((bounds[s] + bounds[s + 1]) / 2, y), xytext=(0, 3),
-                    textcoords="offset points", ha="center", fontsize=7, color=MUTED)
+        color, segments = CATEGORICAL[ORDER.index(policy)], sorted(points[metric].items())
+        for i, (s, (x, y)) in enumerate(segments):  # a line per stage
+            ax.plot(x, y, color=color, lw=2, marker="o", ms=5, mec=SURFACE, mew=1.5,
+                    label=policy if i == 0 else None)
+        if segments:
+            ends.append((segments[-1][1][0][-1], segments[-1][1][1][-1], color))
+    handles = []
+    for kind, values in levels.items():
+        label, style = LEVELS[kind]
+        for s, y in sorted(values.items()):
+            ax.hlines(y, bounds[s], bounds[s + 1], **style, zorder=1,
+                      label=label if s == min(values) else None)
+        if values:  # its value per stage, in stage order
+            text = " · ".join(FORMATS[metric].format(values[s]) if s in values else "-"
+                              for s in range(len(bounds) - 1))
+            handles.append(plt.Line2D([], [], **style, label=f"{kind} {text}"))
+    if handles:
+        ax.legend(handles=handles, loc="lower left", bbox_to_anchor=(0, 1), ncol=len(handles),
+                  frameon=False, fontsize=7, labelcolor=INK, borderaxespad=0.2, handlelength=2.4)
     for at, change in changes:
         ax.axvline(at, color=AXIS, lw=1, ls="--", zorder=0)
         ax.annotate(change, (at, 1), xycoords=("data", "axes fraction"), xytext=(3, -10),
                     textcoords="offset points", fontsize=7, color=MUTED)
     _style(ax, steps)
-    ax.margins(y=0.15)  # room for the change and value labels
-    if metric == "success":  # room above the highest point for its labels
+    if metric == "success":  # room above the highest point and level for the change labels
         ys = [v for _, points in runs for _, y in points[metric].values() for v in y]
-        ax.set_ylim(0, 1.2 * max(ys + list(levels[metric].values()) + [1]))
-    else:
+        ax.set_ylim(0, 1.15 * max(ys + [v for d in levels.values() for v in d.values()] + [1]))
+    elif metric == "heldout":
+        ax.margins(y=0.15)
         ax.set_yscale("log")
         ax.yaxis.set_major_locator(ticker.LogLocator(subs=(1, 1.5, 2, 3, 4, 5, 6, 8)))
         ax.yaxis.set_major_formatter(ticker.FuncFormatter(lambda v, _: f"{v:.3g}"))
         ax.yaxis.set_minor_formatter(ticker.NullFormatter())
+    else:  # a fraction of env steps
+        ax.set_ylim(0, 1.1)
+        ax.yaxis.set_major_locator(ticker.MultipleLocator(0.25))
+    return ends
+
+
+def _label_ends(ax, ends, fmt):
+    """Label each curve's last value at its end, nudged up to keep the labels 8 pt apart."""
+    dpi, last = ax.figure.dpi, -np.inf
+    for py, x, y, color in sorted((ax.transData.transform((x, y))[1], x, y, color)
+                                  for x, y, color in ends):
+        last = max(py, last + 8 * dpi / 72)  # the label's height, px
+        ax.annotate(fmt.format(y), (x, y), xytext=(5, (last - py) * 72 / dpi),
+                    textcoords="offset points", va="center", fontsize=7, color=color,
+                    in_layout=False)
+
+
+def _objects(cfg, k):
+    """Object k's shapes over the stages, in order, e.g. "circle → triangle"."""
+    n_stages = len(cfg.environment.curriculum) + 1
+    shapes = [stage_world(cfg.environment, s)["objects"][k]["shape"] for s in range(n_stages)]
+    return " → ".join(dict.fromkeys(shapes))
 
 
 def main():
-    out, envs, n = sys.argv[1], {}, None
+    out, envs, ns = sys.argv[1], {}, set()
     for arg in sys.argv[2:]:
         key, _, value = arg.partition("=")
         kind, _, name = key.partition(":")
         env = envs.setdefault(name, {"runs": [], "levels": {"success": {}, "heldout": {}},
-                                     "cfg": None, "note": None})
+                                     "oracle": {}, "cfg": None, "note": None})
         if kind == "pending":
             env["note"] = value
+            continue
+        if kind == "oracle":
+            successes = oracle(value, name)
+            env["oracle"] |= {s: sum(v) for s, v in successes.items()}
+            ns |= {len(v) for v in successes.values()}
             continue
         assert kind == "released" or kind in ORDER, f"{kind}: add it to ORDER for a colour"
         if kind == "released":
@@ -140,30 +234,60 @@ def main():
             env["runs"].append((kind, points))
         for metric, level in levels.items():
             env["levels"][metric] |= level
-        env["cfg"] = env["cfg"] or OmegaConf.load(Path(value) / ".hydra" / "config.yaml")
-        n = n or len(next(iter(read_successes(value).values()))["successes"])
-    for metric, title in METRICS.items():
-        fig, axes = plt.subplots(1, len(envs), figsize=(4.2 * len(envs), 3.6), squeeze=False,
-                                 layout="constrained")
-        fig.set_facecolor(SURFACE)
-        for ax, (name, env) in zip(axes[0], envs.items()):
-            ax.set_title(name, color=INK, fontsize=10, loc="left")
-            if env["note"] is not None:  # nothing to draw yet
+        cfg = OmegaConf.load(Path(value) / ".hydra" / "config.yaml")
+        env["cfg"] = env["cfg"] or cfg
+        assert cfg.environment.get("heldout") == env["cfg"].environment.get("heldout"), (
+            f"{value}: another held-out file than {name}'s first dir")
+        ns |= {len(row["successes"]) for row in read_successes(value).values()}
+    assert len(ns) == 1, f"the success rows and oracles score different numbers of goals: {ns}"
+    (n,) = ns
+    fig, axes = plt.subplots(len(METRICS), len(envs), figsize=(4.6 * len(envs), 12),
+                             squeeze=False, layout="constrained")
+    fig.set_facecolor(SURFACE)
+    ylabels, ends = {}, []  # each row's first drawn panel; each panel's curve ends
+    for col, (name, env) in zip(axes.T, envs.items()):
+        col[0].set_title(name, color=INK, fontsize=10, loc="left", pad=16)
+        if env["note"] is not None:  # nothing to draw yet
+            for ax in col:
                 ax.set_axis_off()
-                ax.text(0.5, 0.5, env["note"], transform=ax.transAxes, ha="center",
+            col[0].text(0.5, 0.5, env["note"], transform=col[0].transAxes, ha="center",
                         va="center", fontsize=9, color=MUTED)
+            continue
+        cfg, bottom = env["cfg"], None
+        assert cfg is not None, f"{name}: no run or released dir to draw on"
+        n_objects = len(cfg.environment.setup.objects)
+        for k, (ax, metric) in enumerate(zip(col, METRICS)):
+            if metric == "contact2" and n_objects < 2:
+                ax.set_axis_off()
+                ax.text(0.5, 0.5, "one object: no object 2", transform=ax.transAxes,
+                        ha="center", va="center", fontsize=9, color=MUTED)
                 continue
-            _panel(ax, metric, env["runs"], env["levels"], env["cfg"])
-        first = next(ax for ax, env in zip(axes[0], envs.values()) if env["note"] is None)
-        first.set_ylabel(title.format(n=n), color=INK, fontsize=9)
-        legend = {}  # one shared legend below the panels, each label once
-        for ax in axes[0]:
-            legend |= dict(zip(*ax.get_legend_handles_labels()[::-1]))
-        fig.legend(legend.values(), legend.keys(), loc="upper center", bbox_to_anchor=(0.5, 0),
-                   ncol=len(legend), frameon=False, fontsize=8, labelcolor=INK)
-        fig.savefig(f"{out}-{metric}.png", dpi=130, bbox_inches="tight")
-        plt.close(fig)
-        print(f"wrote {out}-{metric}.png")
+            levels = {"released": env["levels"][metric]} if metric in env["levels"] else {}
+            if metric == "success":
+                levels["oracle"] = env["oracle"]
+            ends.append((ax, metric, _panel(ax, metric, env["runs"], levels, cfg)))
+            if metric == "heldout" and cfg.environment.get("heldout"):
+                ax.set_title(f"on {cfg.environment.heldout}", color=MUTED, fontsize=7.5,
+                             loc="left", pad=16)
+            elif metric.startswith("contact"):
+                ax.set_title(f"object {k - 1}: {_objects(cfg, k - 2)}", color=MUTED,
+                             fontsize=7.5, loc="left", pad=4)
+            ylabels.setdefault(metric, ax)
+            bottom = ax
+        bottom.set_xlabel("step", color=MUTED, fontsize=9)
+    for metric, ax in ylabels.items():
+        ax.set_ylabel(METRICS[metric].format(n=n), color=INK, fontsize=9)
+    legend = {}  # one shared legend below the panels, each label once
+    for ax in axes.flat:
+        legend |= dict(zip(*ax.get_legend_handles_labels()[::-1]))
+    fig.legend(legend.values(), legend.keys(), loc="upper center", bbox_to_anchor=(0.5, 0),
+               ncol=len(legend), frameon=False, fontsize=8, labelcolor=INK)
+    fig.draw_without_rendering()  # lay the panels out, then place the end labels in points
+    for ax, metric, curve_ends in ends:
+        _label_ends(ax, curve_ends, FORMATS[metric])
+    fig.savefig(f"{out}.png", dpi=130, bbox_inches="tight")
+    plt.close(fig)
+    print(f"wrote {out}.png")
 
 
 if __name__ == "__main__":

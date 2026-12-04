@@ -94,9 +94,13 @@ and merged like any other change.
     sliding-window ‖a‖, block motion, the one-step prediction error and the disagreement
     (`updates.jsonl`) over the stream;
   - `behaviour_gif.py`: an animated grid of the runs' streams from their video clips.
-  - `suite_figures.py`: the environment suite's figures, a panel per environment and a curve per
-    policy (`<policy>:<env>=<run dir> ...`): MPC success and the held-out visual prediction
-    error per checkpoint, each on its step's stage, beside the released model's level per stage.
+  - `suite_figures.py`: the environment suite's figure, a column per environment and a curve per
+    policy (`<policy>:<env>=<run dir> ...`), in four rows per checkpoint, each on its step's
+    stage: MPC success, beside the released model's level and the oracle's success per stage
+    (`oracle:<env>=<dir>`, #46's `oracle_eval_hanqi.py`: the eval's MPC with the simulator as
+    the model); the held-out visual prediction error; and the agent's contact ratio with object
+    1 and with object 2: the fraction of the env steps since the last checkpoint in which it
+    touches the object.
   - Both read runs still training: `STEPS=<k>` limits every run to its first k steps.
   - `curves.py`: the runs' success (`success/`) and held-out error (`heldout.jsonl`) at their
     checkpoints, a figure each, a panel per shape group;
@@ -352,13 +356,15 @@ Issue #12 is the program's results log. Its body keeps `## Goal` and `## Recipe`
 - `### Policies`: an entry per policy, pseudo code a reader can map line by line onto the code
   (its names, the per-chunk and per-update steps, the warm-up, the model call the signal comes
   from, the CEM objective, the hyper-parameters with their config values), then one sentence.
-- `### Results`: the MPC success figure (a panel per environment, a curve per policy), the
-  held-out prediction-error figure in the same layout, and one GIF per policy, a tile per
-  environment.
+- `### Results`: the suite figure (`analysis/suite_figures.py`: a column per environment, a
+  curve per policy; rows: MPC success with the oracle's ceiling, held-out visual prediction
+  error, the agent's contact ratio with object 1 and with object 2), and one GIF per policy, a
+  tile per environment.
 - As soon as an environment's goal and held-out files are final, `### Results` shows the
-  released model's point per stage in both figures (step 0: MPC success and held-out visual
-  prediction error), before any policy runs. Every policy's curves start from it.
-- A new environment adds its entry, its panel in both figures and its tile in every policy's
+  released model's point per stage in the figure's first two rows (step 0: MPC success and
+  held-out visual prediction error), and the oracle's success per stage, before any policy runs.
+  Every policy's curves start from it.
+- A new environment adds its entry, its column in the figure and its tile in every policy's
   GIF, run on every shortlisted policy.
 - A new policy adds its entry, its curve in every panel and its own GIF.
 - Every policy run on the suite joins the shortlist, `### Policies`; only the issue's owner
