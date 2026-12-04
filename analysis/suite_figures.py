@@ -4,10 +4,10 @@ against the step, in six rows:
 2. held-out visual prediction error (`z_visual_loss`, log) on the current stage's held-out
    segments, from the held-out file the runs' config names (`environment.heldout`, above the
    panel);
-3. and 4. the agent's movement (px per env step): per window, the mean and the std (ddof=0) of
-   the distances the agent moves in its env steps. A distance is between consecutive positions
-   in stream.jsonl's states (state[:2]; a target's record holds its start state, then one per
-   env step), never the commanded actions, which the env's PD control covers only in part;
+3. and 4. the agent's movement per env step, in pixels: per window, the mean and the std (ddof=0) of
+   ‖Δ(x, y)‖, the Euclidean distance the agent moves in an env step. (x, y) is its position in
+   stream.jsonl's states (state[:2]; a target's record holds its start state, then one per env
+   step), never the commanded actions, which the env's PD control covers only in part;
 5. and 6. the agent's contact ratio with object 1 and with object 2 (the objects as the
    environment lists them, named above the panels): per window, the fraction of its env steps
    in which the agent touches the object. An env step touches object k when stream.jsonl's
@@ -62,8 +62,8 @@ ORDER = ["contact", "prederror", "disagree_ensemble", "novelty", "goal", "empowe
          "progress", "infogain"]  # a policy's colour: CATEGORICAL at its index, in every figure
 METRICS = {"success": "MPC success\n(successes of {n} eval goals)",
            "heldout": "held-out visual prediction error\n(z_visual_loss, log)",
-           "movement_mean": "agent movement, mean\n(px per env step)",
-           "movement_std": "agent movement, std\n(px per env step)",
+           "movement_mean": "agent movement per env step, mean\n(pixels, ‖Δ(x, y)‖)",
+           "movement_std": "agent movement per env step, std\n(pixels, ‖Δ(x, y)‖)",
            "contact1": "contact ratio, object 1\n(env steps touching it, per window)",
            "contact2": "contact ratio, object 2\n(env steps touching it, per window)"}
 FORMATS = {"success": "{:.0f}", "heldout": "{:.3g}", "movement_mean": "{:.1f}",
