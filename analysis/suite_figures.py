@@ -98,6 +98,8 @@ def _contacts(run_dir, checkpoints):
     object."""
     stream = (run_dir / "heldout.jsonl").resolve().parent / "stream.jsonl"
     rows = [json.loads(line) for line in open(stream) if line.endswith("\n")]  # not one in writing
+    if not rows:  # no target done yet
+        return []
     touch = np.concatenate([row["agent_contacts"] for row in rows]) > 0  # (env steps, objects)
     last = rows[-1]["steps"][1]
     assert rows[0]["steps"][0] == 1 and len(touch) == last * FRAMESKIP, stream  # one run of steps
@@ -194,12 +196,17 @@ def _panel(ax, metric, runs, levels, cfg):
 
 
 def _label_ends(ax, ends, fmt):
-    """Label each curve's last value at its end, nudged up to keep the labels 8 pt apart."""
-    dpi, last = ax.figure.dpi, -np.inf
-    for py, x, y, color in sorted((ax.transData.transform((x, y))[1], x, y, color)
-                                  for x, y, color in ends):
-        last = max(py, last + 8 * dpi / 72)  # the label's height, px
-        ax.annotate(fmt.format(y), (x, y), xytext=(5, (last - py) * 72 / dpi),
+    """Label each curve's last value at its end: the labels 8 pt apart, nudged up from their
+    points, and the stack moved down if its top label would leave the panel."""
+    dpi = ax.figure.dpi
+    ends = sorted((ax.transData.transform((x, y))[1], x, y, color) for x, y, color in ends)
+    at = []  # each label's height, px
+    for py, *_ in ends:
+        at.append(max(py, at[-1] + 8 * dpi / 72) if at else py)
+    top = ax.transAxes.transform((0, 1))[1] - 4 * dpi / 72  # half a label below the panel's top
+    drop = max(0, at[-1] - top) if at else 0
+    for (py, x, y, color), label in zip(ends, at):
+        ax.annotate(fmt.format(y), (x, y), xytext=(5, (label - drop - py) * 72 / dpi),
                     textcoords="offset points", va="center", fontsize=7, color=color,
                     in_layout=False)
 
