@@ -95,6 +95,10 @@ and merged like any other change.
     policy (`<policy>:<env>=<run dir> ...`): MPC success and the held-out visual prediction
     error per checkpoint, each on its step's stage, beside the released model's level per stage.
   - Both read runs still training: `STEPS=<k>` limits every run to its first k steps.
+  - `curves.py`: the runs' success (`success/`) and held-out error (`heldout.jsonl`) at their
+    checkpoints, a figure each, a panel per shape group;
+  - `states_gif.py`: an animated grid of the runs' streams, redrawn from `stream.jsonl`'s
+    states with the goal hidden, one frame per `STRIDE` steps.
 - `planning/`:
   - `adajepa.py`: `AdaJEPATrainer`, the test-time update. Each `finetune` call builds a fresh
     optimizer, unless `persistent_optimizer` keeps one across calls until `reset()`.
@@ -214,8 +218,9 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
   [[x, y], ...]}` in env units; the held-out losses replay them.
 - `validate` asks each object for known fields (`shape`, `kick`) and a kick for p in (0, 1]
   and distance > 0. Per stage, it asks for:
-  - train pairs >= the stage's targets (one every `chunks_per_target` steps and at its
-    change), so a run never repeats a target;
+  - at least one train pair in a stage with targets (one every `chunks_per_target` steps and
+    at its change). A run with more targets than pairs repeats them, each pass in a new order
+    (`stream_targets`); the policies that ignore targets play the same either way;
   - eval pairs >= 150, the n that separated arms in the October noise study;
   - held-out segments >= 100;
   - every state in the setup's layout, loading into the stage's world with each object inside
@@ -335,10 +340,32 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
 - Once an experiment PR merges, its body keeps `## What` and `## Results`; GitHub's edit
   history keeps the rest.
 
+### The results log
+
+Issue #12 is the program's results log. Its body keeps `## Goal` and `## Recipe`, then:
+
+- `### Environments`: an entry per environment, a GIF of contact play in it, then two
+  sentences: how the environment works, and what an optimal explorer would do there.
+- `### Policies`: an entry per policy, pseudo code a reader can map line by line onto the code
+  (its names, the per-chunk and per-update steps, the warm-up, the model call the signal comes
+  from, the CEM objective, the hyper-parameters with their config values), then one sentence.
+- `### Results`: the MPC success figure (a panel per environment, a curve per policy), the
+  held-out prediction-error figure in the same layout, and one GIF per policy, a tile per
+  environment.
+- As soon as an environment's goal and held-out files are final, `### Results` shows the
+  released model's point per stage in both figures (step 0: MPC success and held-out visual
+  prediction error), before any policy runs. Every policy's curves start from it.
+- A new environment adds its entry, its panel in both figures and its tile in every policy's
+  GIF, run on every shortlisted policy.
+- A new policy adds its entry, its curve in every panel and its own GIF.
+- Every policy run on the suite joins the shortlist, `### Policies`; only the issue's owner
+  prunes it.
+
 ### Tags
 
 - `sweep/<date>-<name>`: the commit a sweep launched from.
 - `fig/pr<N>-<slug>`: a commit with no parent holding the figures a PR body shows.
+- `fig/issue12-<slug>`: likewise, for the figures and GIFs the results log (#12) shows.
 - `archive/<type>-<slug>`: an unmerged branch's tip, tagged before the branch is deleted.
 
 ### Agents

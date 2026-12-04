@@ -264,7 +264,8 @@ def validate(env_cfg, steps, chunks_per_target):
                 raise ValueError(f"{name} heldout stage {s} segment {i}: actions are "
                                  f"{actions.shape}; need finite (T > 0, 2) env actions")
         least = {
-            ("goals", "train"): sum(first[s] <= t < first[s + 1] for t in starts),  # its targets
+            ("goals", "train"): min(1, sum(first[s] <= t < first[s + 1] for t in starts)),  # a
+            # stage with targets needs a pair; past its pairs the draw repeats them (stream.py)
             ("goals", "eval"): MIN_EVAL,
             ("heldout", "segments"): MIN_HELDOUT,
         }
