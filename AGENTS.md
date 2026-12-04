@@ -214,8 +214,9 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
   [[x, y], ...]}` in env units; the held-out losses replay them.
 - `validate` asks each object for known fields (`shape`, `kick`) and a kick for p in (0, 1]
   and distance > 0. Per stage, it asks for:
-  - train pairs >= the stage's targets (one every `chunks_per_target` steps and at its
-    change), so a run never repeats a target;
+  - at least one train pair in a stage with targets (one every `chunks_per_target` steps and
+    at its change). A run with more targets than pairs repeats them, each pass in a new order
+    (`stream_targets`); the policies that ignore targets play the same either way;
   - eval pairs >= 150, the n that separated arms in the October noise study;
   - held-out segments >= 100;
   - every state in the setup's layout, loading into the stage's world with each object inside

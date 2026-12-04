@@ -13,9 +13,11 @@ def stream_targets(goals, curriculum, steps, chunks_per_target, seed):
     """The run's targets in order, as (stage, index in its train pairs, pair, its loop steps). A
     target starts every chunks_per_target steps and at each curriculum change (target_starts),
     and is the next train pair of the stage current then, in an order drawn per stage, stages in
-    order, from one RNG: a run takes the first of each."""
+    order, from one RNG: a run takes the first of each. A stage whose order runs out draws a new
+    one from the same RNG, so a run with no more targets than pairs draws as before."""
     rng = random.Random(seed)
-    orders = [iter(rng.sample(range(len(s["train"])), len(s["train"]))) for s in goals["stages"]]
+    firsts = [rng.sample(range(len(s["train"])), len(s["train"])) for s in goals["stages"]]
+    orders = [_reshuffled(order, rng) for order in firsts]
     starts = target_starts(curriculum, steps, chunks_per_target)
     targets = []
     for first, end in zip(starts, starts[1:] + [steps]):
@@ -23,6 +25,13 @@ def stream_targets(goals, curriculum, steps, chunks_per_target, seed):
         i = next(orders[s])
         targets.append((s, i, goals["stages"][s]["train"][i], end - first))
     return targets
+
+
+def _reshuffled(order, rng):
+    """The indices of order, then each new order of them that rng draws, for as long as asked."""
+    while True:
+        yield from order
+        order = rng.sample(order, len(order))
 
 
 def model_segment(preprocessor, obses, env_actions, frameskip):

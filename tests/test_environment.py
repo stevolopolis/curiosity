@@ -74,7 +74,7 @@ def _nan_action(cfg, goals, heldout):
 
 
 def _too_few_train(cfg, goals, heldout):
-    goals["stages"][0]["train"] = goals["stages"][0]["train"][:99]
+    goals["stages"][0]["train"] = []
 
 
 def _too_few_eval(cfg, goals, heldout):
@@ -113,7 +113,7 @@ def _agent_in_object(cfg, goals, heldout):
         (_eval_pair_in_train, "goals stage 0: eval 0 shares a state with train"),
         (_trivial_goal, "goals stage 0 eval 0: the start already meets the goal"),
         (_nan_action, r"heldout stage 0 segment 0: actions are \(25, 2\); need finite"),
-        (_too_few_train, "goals stage 0: 99 train, fewer than 100"),
+        (_too_few_train, "goals stage 0: 0 train, fewer than 1"),
         (_too_few_eval, "goals stage 0: 149 eval, fewer than 150"),
         (_too_few_heldout, "heldout stage 0: 99 segments, fewer than 100"),
         (_wrong_layout, "eval 0 start: 5 numbers"),
