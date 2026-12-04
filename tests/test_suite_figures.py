@@ -2,7 +2,8 @@
 from the eval row, the held-out loss of that stage's segments, and the released model's level
 per stage from step 0; the contact ratio per object over each checkpoint's window of env steps,
 on the stage its last step plays in; a released model's dir and an oracle dir give a level per
-stage, drawn alone beside a pending column, and a one-object world leaves object 2's panel blank."""
+stage, drawn alone beside a pending column, and a one-object world leaves object 2's panel blank;
+a refinement (novelty_recent) draws in its parent's colour, dashed with hollow markers."""
 
 import json
 import sys
@@ -70,12 +71,17 @@ def test_curves_count_each_step_on_its_stage(tmp_path, monkeypatch):
     monkeypatch.setattr(suite_figures.plt, "close", figs.append)
     monkeypatch.setattr(sys, "argv", ["suite_figures.py", str(tmp_path / "suite"),
                                       f"contact:square_growing={run}",
+                                      f"novelty_recent:square_growing={run}",
                                       f"released:square_growing={run}"])
     suite_figures.main()
     assert (tmp_path / "suite.png").exists()
     success, heldout, contact1, contact2 = figs[-1].axes  # main closes its figure last
-    assert [t.get_text() for t in contact1.texts] == ["grow", "0.10"]  # the curve's end
-    assert [t.get_text() for t in contact2.texts] == ["grow", "0.50"]
+    assert [t.get_text() for t in contact1.texts] == ["grow", "0.10", "0.10"]  # each curve's end
+    assert [t.get_text() for t in contact2.texts] == ["grow", "0.50", "0.50"]
+    refined = next(line for line in success.get_lines() if line.get_label() == "novelty_recent")
+    assert (refined.get_color(), refined.get_linestyle(), refined.get_markerfacecolor()) == (
+        suite_figures.CATEGORICAL[suite_figures.ORDER.index("novelty")], "--",
+        suite_figures.SURFACE)  # novelty's colour, dashed, hollow
 
 
 def test_released_and_oracle_draw_each_stage(tmp_path, monkeypatch):

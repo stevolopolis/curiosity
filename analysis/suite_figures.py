@@ -28,8 +28,9 @@ per stage (future_kicks=known), the eval's MPC on the stage's eval goals with th
 the model. A legend above each panel of rows 1 and 2 gives these levels, a value per stage. An
 environment may have released and oracle dirs alone, before any policy runs.
 `pending:<env>=<note>` draws an empty column saying the note. A policy keeps its colour in every
-figure (ORDER); columns and curves follow the arguments' order; one legend below the panels
-names them all.
+figure (ORDER); a refinement, <parent>_<variant> (e.g. novelty_recent), takes its parent's,
+dashed with hollow markers. Columns and curves follow the arguments' order; one legend below the
+panels names them all.
 
 usage (repo root, ts env): python analysis/suite_figures.py <out>
   [<policy>:<env>=<run dir> ...] [released:<env>=<dir> ...] [oracle:<env>=<dir> ...]
@@ -156,9 +157,11 @@ def _panel(ax, metric, runs, levels, cfg):
     bounds = [0] + [at for at, _ in changes] + [steps]
     ends = []
     for policy, points in runs:
-        color, segments = CATEGORICAL[ORDER.index(policy)], sorted(points[metric].items())
+        color, child = CATEGORICAL[ORDER.index(_parent(policy))], policy not in ORDER
+        segments = sorted(points[metric].items())
         for i, (s, (x, y)) in enumerate(segments):  # a line per stage
-            ax.plot(x, y, color=color, lw=2, marker="o", ms=5, mec=SURFACE, mew=1.5,
+            ax.plot(x, y, color=color, lw=2, ls="--" if child else "-", marker="o", ms=5,
+                    mfc=SURFACE if child else color, mec=color if child else SURFACE, mew=1.5,
                     label=policy if i == 0 else None)
         if segments:
             ends.append((segments[-1][1][0][-1], segments[-1][1][1][-1], color))
@@ -193,6 +196,11 @@ def _panel(ax, metric, runs, levels, cfg):
         ax.set_ylim(0, 1.1)
         ax.yaxis.set_major_locator(ticker.MultipleLocator(0.25))
     return ends
+
+
+def _parent(policy):
+    """The policy's ORDER entry: itself, or a refinement's (<parent>_<variant>) parent."""
+    return policy if policy in ORDER else policy.rsplit("_", 1)[0]
 
 
 def _label_ends(ax, ends, fmt):
@@ -233,7 +241,7 @@ def main():
             env["oracle"] |= {s: sum(v) for s, v in successes.items()}
             ns |= {len(v) for v in successes.values()}
             continue
-        assert kind == "released" or kind in ORDER, f"{kind}: add it to ORDER for a colour"
+        assert kind == "released" or _parent(kind) in ORDER, f"{kind}: add it to ORDER"
         if kind == "released":
             levels = released(value)
         else:
