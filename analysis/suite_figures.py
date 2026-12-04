@@ -34,7 +34,7 @@ the model. A legend above each panel of rows 1 and 2 gives these levels, a value
 environment may have released and oracle dirs alone, before any policy runs.
 `pending:<env>=<note>` draws an empty column saying the note. A policy keeps its colour in every
 figure (ORDER); a refinement, <parent>_<variant> (e.g. novelty_recent), takes its parent's,
-dashed with hollow markers. Columns and curves follow the arguments' order; one legend below the
+dotted with hollow markers. Columns and curves follow the arguments' order; one legend below the
 panels names them all.
 
 usage (repo root, ts env): python analysis/suite_figures.py <out>
@@ -172,7 +172,7 @@ def _panel(ax, metric, runs, levels, cfg):
         color, child = CATEGORICAL[ORDER.index(_parent(policy))], policy not in ORDER
         segments = sorted(points[metric].items())
         for i, (s, (x, y)) in enumerate(segments):  # a line per stage
-            ax.plot(x, y, color=color, lw=2, ls="--" if child else "-", marker="o", ms=5,
+            ax.plot(x, y, color=color, lw=2, ls=":" if child else "-", marker="o", ms=5,
                     mfc=SURFACE if child else color, mec=color if child else SURFACE, mew=1.5,
                     label=policy if i == 0 else None)
         if segments:
