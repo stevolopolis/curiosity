@@ -2,8 +2,8 @@
 
 online_train.py builds the config's class with these keyword arguments: wm (the world model,
 the same object the updater adapts in place), preprocessor, frameskip, action_dim
-(frameskip * 2), seed and arena_clip, plus the config's own keys. A policy takes the ones it
-needs and drops the rest through **kwargs. Then the loop calls:
+(frameskip * 2), seed, arena_clip and max_action, plus the config's own keys. A policy takes
+the ones it needs and drops the rest through **kwargs. Then the loop calls:
 - set_task(task): a new target starts; task["obs_g"] is its goal frame, and task["jumped"]
   says the frames jump from the last chunk's (the env restarts, or a curriculum change
   lands in place), so the buffer is empty.
