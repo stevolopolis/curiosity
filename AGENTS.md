@@ -95,12 +95,13 @@ and merged like any other change.
     (`updates.jsonl`) over the stream;
   - `behaviour_gif.py`: an animated grid of the runs' streams from their video clips.
   - `suite_figures.py`: the environment suite's figure, a column per environment and a curve per
-    policy (`<policy>:<env>=<run dir> ...`), in four rows per checkpoint, each on its step's
+    policy (`<policy>:<env>=<run dir> ...`), in five rows per checkpoint, each on its step's
     stage: MPC success, beside the released model's level and the oracle's success per stage
     (`oracle:<env>=<dir>`, #46's `oracle_eval_hanqi.py`: the eval's MPC with the simulator as
-    the model); the held-out visual prediction error; and the agent's contact ratio with object
-    1 and with object 2: the fraction of the env steps since the last checkpoint in which it
-    touches the object.
+    the model); the held-out visual prediction error; the agent's movement, its mean distance
+    per env step since the last checkpoint (from `stream.jsonl`'s states), in a band of ± the
+    std; and its contact ratio with object 1 and with object 2: the fraction of the env steps
+    since the last checkpoint in which it touches the object.
   - Both read runs still training: `STEPS=<k>` limits every run to its first k steps.
   - `curves.py`: the runs' success (`success/`) and held-out error (`heldout.jsonl`) at their
     checkpoints, a figure each, a panel per shape group;
@@ -358,8 +359,8 @@ Issue #12 is the program's results log. Its body keeps `## Goal` and `## Recipe`
   from, the CEM objective, the hyper-parameters with their config values), then one sentence.
 - `### Results`: the suite figure (`analysis/suite_figures.py`: a column per environment, a
   curve per policy; rows: MPC success with the oracle's ceiling, held-out visual prediction
-  error, the agent's contact ratio with object 1 and with object 2), and one GIF per policy, a
-  tile per environment.
+  error, the agent's movement per env step, its contact ratio with object 1 and with object 2),
+  and one GIF per policy, a tile per environment.
 - As soon as an environment's goal and held-out files are final, `### Results` shows the
   released model's point per stage in the figure's first two rows (step 0: MPC success and
   held-out visual prediction error), and the oracle's success per stage, before any policy runs.

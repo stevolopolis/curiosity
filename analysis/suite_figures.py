@@ -1,23 +1,29 @@
 """The environment suite's figure, `<out>.png`: a column per environment, a curve per policy
-against the step, in four rows:
+against the step, in five rows:
 1. MPC success: the successes of each checkpoint's stage's eval goals;
 2. held-out visual prediction error (`z_visual_loss`, log) on the current stage's held-out
    segments, from the held-out file the runs' config names (`environment.heldout`, above the
    panel);
-3. and 4. the agent's contact ratio with object 1 and with object 2 (the objects as the
-   environment lists them, named above the panels): per checkpoint after step 0, the fraction of
-   the env steps since the previous checkpoint in which the agent touches the object. An env step
-   touches object k when stream.jsonl's agent_contacts[k] > 0: the env counted a contact point
-   between the agent and object k in one of the step's physics substeps. The stream is one
-   continuous run of env steps, FRAMESKIP per loop step, so a checkpoint's window is the env
-   steps of its loop steps; a target's record that crosses a checkpoint splits there. A run's
-   stream.jsonl is read beside its heldout.jsonl (a re-score copy links its run's). An
-   environment of one object leaves row 4 blank.
+3. the agent's movement (px per env step): per window, the mean distance the agent moves in an
+   env step, in a band of ± the std (ddof=0) of those distances, clipped at 0. A distance is
+   between consecutive positions in stream.jsonl's states (state[:2]; a target's record holds
+   its start state, then one per env step), never the commanded actions, which the env's PD
+   control covers only in part;
+4. and 5. the agent's contact ratio with object 1 and with object 2 (the objects as the
+   environment lists them, named above the panels): per window, the fraction of its env steps
+   in which the agent touches the object. An env step touches object k when stream.jsonl's
+   agent_contacts[k] > 0: the env counted a contact point between the agent and object k in one
+   of the step's physics substeps. An environment of one object leaves row 5 blank.
+
+Each checkpoint after step 0 has a window: the env steps since the previous checkpoint. The
+stream is one continuous run of env steps, FRAMESKIP per loop step, so a window is the env steps
+of its loop steps; a target's record that crosses a checkpoint splits there. A run's
+stream.jsonl is read beside its heldout.jsonl (a re-score copy links its run's).
 
 Each checkpoint counts on the stage current at its step, so a curve breaks at each world change
-(dashed, vertical). A contact window counts on the stage its last loop step plays in: a
-checkpoint at a change scores the new stage, but its window played the old one. Each curve's
-last value is labelled at its end.
+(dashed, vertical). A window counts on the stage its last loop step plays in: a checkpoint at a
+change scores the new stage, but its window played the old one. Each curve's last value is
+labelled at its end.
 
 A dotted line per stage marks the released model on that stage, from every run's step 0 (the
 held-out rows score every stage) and from `released:<env>=<dir>`: a run dir of the released
@@ -57,9 +63,11 @@ ORDER = ["contact", "prederror", "disagree_ensemble", "novelty", "goal", "empowe
          "progress", "infogain"]  # a policy's colour: CATEGORICAL at its index, in every figure
 METRICS = {"success": "MPC success\n(successes of {n} eval goals)",
            "heldout": "held-out visual prediction error\n(z_visual_loss, log)",
+           "movement": "agent movement (px per env step)\n(mean ± std per window)",
            "contact1": "contact ratio, object 1\n(env steps touching it, per window)",
            "contact2": "contact ratio, object 2\n(env steps touching it, per window)"}
-FORMATS = {"success": "{:.0f}", "heldout": "{:.3g}", "contact1": "{:.2f}", "contact2": "{:.2f}"}
+FORMATS = {"success": "{:.0f}", "heldout": "{:.3g}", "movement": "{:.1f}", "contact1": "{:.2f}",
+           "contact2": "{:.2f}"}
 LEVELS = {"released": ("released model (step 0)", dict(color=MUTED, lw=1.5, ls=(0, (1, 2)))),
           "oracle": ("oracle: the eval's MPC with the simulator as the model",
                      dict(color=INK, lw=1.2, ls=(0, (5, 3))))}  # a level's legend label, style
@@ -83,9 +91,13 @@ def curves(run_dir):
         steps, values = points["heldout"].setdefault(s, ([], []))
         steps.append(row["step"])
         values.append(row["loss"][f"stage{s}"]["z_visual_loss"])
-    for step, ratios in _contacts(run_dir, [row["step"] for row in held]):
+    for step, touch, move in _windows(run_dir, [row["step"] for row in held]):
         s = stage(cfg.environment.curriculum, step - 1, cfg.steps)  # loop step k plays at k - 1
-        for metric, ratio in zip(("contact1", "contact2"), ratios):
+        steps, means, stds = points["movement"].setdefault(s, ([], [], []))
+        steps.append(step)
+        means.append(move.mean())
+        stds.append(move.std())  # ddof=0: the band's half-width
+        for metric, ratio in zip(("contact1", "contact2"), touch.mean(0).tolist()):
             steps, values = points[metric].setdefault(s, ([], []))
             steps.append(step)
             values.append(ratio)
@@ -93,18 +105,20 @@ def curves(run_dir):
     return points, _levels({0: succ[0]} if 0 in succ else {}, held[0])
 
 
-def _contacts(run_dir, checkpoints):
-    """Per checkpoint after the first that the stream has reached, (step, [ratio per object]):
-    the fraction of the env steps since the previous checkpoint in which the agent touches each
-    object."""
+def _windows(run_dir, checkpoints):
+    """Per checkpoint after the first that the stream has reached, (step, touch, move) over the
+    env steps since the previous checkpoint: whether the agent touches each object, (env steps,
+    objects), and the distance it moves, px, (env steps,)."""
     stream = (run_dir / "heldout.jsonl").resolve().parent / "stream.jsonl"
     rows = [json.loads(line) for line in open(stream) if line.endswith("\n")]  # not one in writing
     if not rows:  # no target done yet
         return []
     touch = np.concatenate([row["agent_contacts"] for row in rows]) > 0  # (env steps, objects)
+    xy = [np.asarray(row["states"])[:, :2] for row in rows]  # the agent's, start state first
+    move = np.concatenate([np.linalg.norm(np.diff(p, axis=0), axis=1) for p in xy])
     last = rows[-1]["steps"][1]
-    assert rows[0]["steps"][0] == 1 and len(touch) == last * FRAMESKIP, stream  # one run of steps
-    return [(k, touch[prev * FRAMESKIP:k * FRAMESKIP].mean(0).tolist())
+    assert rows[0]["steps"][0] == 1 and len(touch) == len(move) == last * FRAMESKIP, stream
+    return [(k, touch[prev * FRAMESKIP:k * FRAMESKIP], move[prev * FRAMESKIP:k * FRAMESKIP])
             for prev, k in zip(checkpoints, checkpoints[1:]) if k <= last]
 
 
@@ -159,10 +173,13 @@ def _panel(ax, metric, runs, levels, cfg):
     for policy, points in runs:
         color, child = CATEGORICAL[ORDER.index(_parent(policy))], policy not in ORDER
         segments = sorted(points[metric].items())
-        for i, (s, (x, y)) in enumerate(segments):  # a line per stage
+        for i, (s, (x, y, *std)) in enumerate(segments):  # a line per stage
             ax.plot(x, y, color=color, lw=2, ls="--" if child else "-", marker="o", ms=5,
                     mfc=SURFACE if child else color, mec=color if child else SURFACE, mew=1.5,
                     label=policy if i == 0 else None)
+            if std:  # a band of mean ± std, clipped at 0
+                ax.fill_between(x, np.maximum(np.subtract(y, std[0]), 0), np.add(y, std[0]),
+                                color=color, alpha=0.15, lw=0)
         if segments:
             ends.append((segments[-1][1][0][-1], segments[-1][1][1][-1], color))
     handles = []
@@ -192,6 +209,8 @@ def _panel(ax, metric, runs, levels, cfg):
         ax.yaxis.set_major_locator(ticker.LogLocator(subs=(1, 1.5, 2, 3, 4, 5, 6, 8)))
         ax.yaxis.set_major_formatter(ticker.FuncFormatter(lambda v, _: f"{v:.3g}"))
         ax.yaxis.set_minor_formatter(ticker.NullFormatter())
+    elif metric == "movement":  # px from 0, room above the highest band for the change labels
+        ax.set_ylim(0, 1.15 * max(ax.dataLim.y1, 1))
     else:  # a fraction of env steps
         ax.set_ylim(0, 1.1)
         ax.yaxis.set_major_locator(ticker.MultipleLocator(0.25))
@@ -256,7 +275,7 @@ def main():
         ns |= {len(row["successes"]) for row in read_successes(value).values()}
     assert len(ns) == 1, f"the success rows and oracles score different numbers of goals: {ns}"
     (n,) = ns
-    fig, axes = plt.subplots(len(METRICS), len(envs), figsize=(4.6 * len(envs), 12),
+    fig, axes = plt.subplots(len(METRICS), len(envs), figsize=(4.6 * len(envs), 3 * len(METRICS)),
                              squeeze=False, layout="constrained")
     fig.set_facecolor(SURFACE)
     ylabels, ends = {}, []  # each row's first drawn panel; each panel's curve ends
@@ -271,7 +290,7 @@ def main():
         cfg, bottom = env["cfg"], None
         assert cfg is not None, f"{name}: no run or released dir to draw on"
         n_objects = len(cfg.environment.setup.objects)
-        for k, (ax, metric) in enumerate(zip(col, METRICS)):
+        for ax, metric in zip(col, METRICS):
             if metric == "contact2" and n_objects < 2:
                 ax.set_axis_off()
                 ax.text(0.5, 0.5, "one object: no object 2", transform=ax.transAxes,
@@ -285,8 +304,9 @@ def main():
                 ax.set_title(f"on {cfg.environment.heldout}", color=MUTED, fontsize=7.5,
                              loc="left", pad=16)
             elif metric.startswith("contact"):
-                ax.set_title(f"object {k - 1}: {_objects(cfg, k - 2)}", color=MUTED,
-                             fontsize=7.5, loc="left", pad=4)
+                k = int(metric[-1])  # the object's number
+                ax.set_title(f"object {k}: {_objects(cfg, k - 1)}", color=MUTED, fontsize=7.5,
+                             loc="left", pad=4)
             ylabels.setdefault(metric, ax)
             bottom = ax
         bottom.set_xlabel("step", color=MUTED, fontsize=9)
