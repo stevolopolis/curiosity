@@ -8,7 +8,7 @@
 # checkpoint and the held-out losses every 200 steps, each checkpoint scored by online_eval.py.
 # The policy and environment come from the command line: policy=<name> environment=<name>.
 defaults:
-  - exploration/frozen
+  - /experiment/exploration/frozen  # absolute: resolves the same where included
   - override /updater: full
   - _self_
 
