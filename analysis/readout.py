@@ -510,12 +510,14 @@ def _layer(pos, score, agent, kind, rank=None):
     order = np.argsort(r, kind="stable")
     colours = np.c_[_ramp(r[order]), np.zeros(len(order))]
     ends = pos.reshape(-1, *pos.shape[-2:]).astype(np.float64)[order]
-    steps = np.isfinite(ends).all(2).cumprod(1).sum(1)  # each one's model steps before a NaN
-    finite = steps > 0
+    steps = (~np.isnan(ends)).all(2).cumprod(1).sum(1)  # each one's model steps before a NaN
+    ok = np.isfinite(ends).all(2) | (np.arange(ends.shape[1]) >= steps[:, None])
+    finite = (steps > 0) & ok.all(1)  # an inf step (float16's overflow) skips the candidate
     if kind == "paths":
         ends = np.concatenate([np.broadcast_to(agent, (len(ends), 1, 2)), ends], 1)
     with np.errstate(invalid="ignore"):
-        pts = np.round(np.nan_to_num(ends, nan=0.0) * (SIZE / ARENA_PX)).astype(np.int32)
+        pts = np.round(np.nan_to_num(ends, nan=0.0, posinf=0.0, neginf=0.0) * (SIZE / ARENA_PX)
+                       ).astype(np.int32)
     img = np.zeros((SIZE, SIZE, 4))
     img[..., 3] = 1
     if kind == "dots":
@@ -548,7 +550,7 @@ def _draw_plan(img, path, agent, fs=5):
     the record's horizon): its first model step, fs env steps (the executed one), thick, the rest
     thin, a ring at its end; each over a white halo."""
     path = np.asarray(path, np.float64)
-    path = path[: np.isfinite(path).all(1).cumprod().sum()]
+    path = path[: (~np.isnan(path)).all(1).cumprod().sum()]
     pts = np.concatenate([agent[None], path]).astype(np.float64)
     pts = np.round(pts * (SIZE / ARENA_PX)).astype(np.int32)
     for width, colour in ((5, HALO), (2, INK)):
@@ -651,19 +653,32 @@ def _run_dir(path):
     return next(p for p in (path, *path.parents) if (p / ".hydra").is_dir())
 
 
-def _load_steps(run_dir, first, last):
-    """A run's table of the trajectory files that hold loop steps first - WINDOW .. last (the
-    contact chart's trailing window before first), in step order: a long run's whole table need
-    not fit in memory."""
+def _load_steps(run_dir, first, last, window=WINDOW):
+    """A run's table of the trajectory files that hold loop steps first - window .. last + 5 (the
+    contact chart's trailing window before first; the rows an executed path crosses past last;
+    5: the frameskip, the most), in step order: a long run's whole table need not fit in
+    memory."""
     files = sorted(Path(run_dir).glob("trajectory/steps*.npz"),
                    key=lambda f: int(f.stem[len("steps"):].split("-")[0]))
     spans = [tuple(int(x) for x in f.stem[len("steps"):].split("-")) for f in files]
-    keep = [f for f, (a, b) in zip(files, spans) if b >= first - WINDOW and a <= last]
+    keep = [f for f, (a, b) in zip(files, spans) if b >= first - window and a <= last + 5]
     if not keep:
         raise FileNotFoundError(f"{run_dir}: no trajectory file holds loop steps {first}-{last}")
     tables = [load(f) for f in keep]
     keys = dict.fromkeys(k for t in tables for k in t)
     return {k: np.concatenate([t[k] for t in tables if k in t]) for k in keys}
+
+
+def _run_columns(run_dir, names):
+    """The columns names of all a run's trajectory files, concatenated in step order."""
+    files = sorted(Path(run_dir).glob("trajectory/steps*.npz"),
+                   key=lambda f: int(f.stem[len("steps"):].split("-")[0]))
+    out = {k: [] for k in names}
+    for f in files:
+        with np.load(f) as z:
+            for k in names:
+                out[k].append(z[k])
+    return {k: np.concatenate(v) for k, v in out.items()}
 
 
 def _first_call(run_dir):
@@ -682,6 +697,8 @@ def _select_goals(t, goals):
     """An eval's table with the rows of the goals (episodes) given alone, in that order, each
     goal's cem_* rows with them; its per-goal file fields (success, margin, final_state) too."""
     ep, n = t["episode"], len(t["episode"])
+    if len(set(goals)) < len(goals):
+        raise ValueError(f"a goal given twice: {goals}")
     missing = sorted(set(goals) - set(ep.tolist()))
     if missing:
         raise ValueError(f"the eval has no goal {missing}")
@@ -704,18 +721,20 @@ def _select_goals(t, goals):
 class _Column:
     """An argument: its table of rows, its run's config and an env to draw its states."""
 
-    def __init__(self, arg, steps=None, goals=None):
+    def __init__(self, arg, steps=None, goals=None, window=WINDOW):
         path, _, title = arg.partition("=")
         path = Path(path)
         self.eval = path.is_file()  # an eval's success file, else a run dir
         run = _run_dir(path)
         self.path = path
-        self.t = load(path) if self.eval or steps is None else _load_steps(path, *steps)
+        partial = not self.eval and steps is not None
+        self.t = _load_steps(path, *steps, window) if partial else load(path)
         if goals is not None:
             self.t = _select_goals(self.t, goals)
         self.fs = self.t["actions"].shape[1]
         cfg = OmegaConf.load(run / ".hydra" / "config.yaml")
         self.cfg = cfg
+        self._planner = None if self.eval else self._describe_planner()
         self.env_cfg, self.policy, self.seed = cfg.environment, cfg.policy.name, cfg.seed
         self.resets = cfg.get("reset") == "per_task"  # each episode restarts the env
         self.title = title or self.policy
@@ -725,13 +744,18 @@ class _Column:
         self.recorded = "cem_pos" in self.t  # CEM's record, to draw; else whether CEM planned
         self.cem = np.cumsum(self.planned) - 1  # row i's cem_* index, where planned
         ep, reached = self.t["episode"], self.t["reached"]
+        if partial:  # the run's own episodes, from every file's episode and reached columns
+            full = _run_columns(path, ("step", "episode", "reached"))
+            at = np.searchsorted(full["step"], self.t["step"])
+            ep, reached = full["episode"], full["reached"]
         self.episodes = ep[np.sort(np.unique(ep, return_index=True)[1])]  # in table order
         self.order = {int(e): k for k, e in enumerate(self.episodes)}
         won = np.array([reached[ep == e].any() for e in self.episodes])
         self.wins = np.concatenate([[0], np.cumsum(won)])  # episodes reached before each one
-        self.before = np.zeros(n, bool)  # a row of its episode reached the goal before it
-        for i in range(1, n):
-            self.before[i] = ep[i] == ep[i - 1] and (self.before[i - 1] or reached[i - 1])
+        before = np.zeros(len(ep), bool)  # a row of its episode reached the goal before it
+        for i in range(1, len(ep)):
+            before[i] = ep[i] == ep[i - 1] and (before[i - 1] or reached[i - 1])
+        self.before = before[at] if partial else before
         kicks = self.t["kicks"] if "kicks" in self.t else np.zeros((n, self.fs, 1, 2))
         self.kicks = np.concatenate([[0], np.cumsum((kicks != 0).any((2, 3)).ravel())])
         self.goal = (None, None)  # the episode whose goal shapes are kept, and the shapes
@@ -772,12 +796,26 @@ class _Column:
     def planner(self):
         """The run's exploration planner in words: None for a policy without CEM (contact,
         random); else standard CEM or the CEM settings its policy.cem changes."""
+        return self._planner
+
+    def _describe_planner(self):
         pol = self.cfg.policy
         if "plan_cfg" not in pol:
             return None
         extra = OmegaConf.to_container(pol.get("cem") or OmegaConf.create({}), resolve=True)
-        return "standard CEM" if not extra else "CEM " + ", ".join(
-            f"{k} {v}" for k, v in extra.items())
+        if not extra:
+            return "standard CEM"
+        words = []  # its horizons are env steps, as sub_planner's; shown in model steps
+        for k, v in extra.items():
+            if k == "horizon":
+                words.append(f"horizon {v // self.fs} model steps")
+            elif k == "horizon_schedule":
+                words.append("horizons " + "-".join(str(x // self.fs) for x in v))
+            elif k == "dns_k":
+                words.append(f"DNS search, k {v}")
+            else:
+                words.append(f"{k} {v}")
+        return "CEM: " + ", ".join(words)
 
     def topk(self):
         """The CEM's elites per iteration: its plan_cfg's sub_planner.topk, or policy.cem's."""
@@ -886,7 +924,8 @@ def _mark_iteration(panels, pos, elite, agent):
     """On an iteration's panels (dots, paths): a ring at each elite's end, and sample 0's end as
     a cross, its path in ink; pos (samples, T, 2) px, NaN past the iteration's horizon."""
     pos = pos.astype(np.float64)
-    steps = np.isfinite(pos).all(2).cumprod(1).sum(1)
+    steps = (~np.isnan(pos)).all(2).cumprod(1).sum(1)
+    steps[~np.isfinite(np.where(np.isnan(pos), 0, pos)).all((1, 2))] = 0  # inf: skipped
     scale = SIZE / ARENA_PX
     for s in np.flatnonzero(elite & (steps > 0)):
         x, y = np.round(pos[s, steps[s] - 1] * scale).astype(int)
@@ -977,7 +1016,8 @@ class _Video:
         """The legend's rows, by what the frames draw: each a list of (mark, label)."""
         a, col, rows = self.a, self.col, []
         if a.iterations:
-            kept = "DNS parent" if self.dns else "elite" + (f" (top {self.k})" if self.k else "")
+            top = f" (top {self.k})" if self.k else ""
+            kept = "new DNS parent" if self.dns else "elite" + top
             rows += [[("scale", "dot: score percentile in the call")],
                      [("elite", f"{kept}: makes the next draw")],
                      [("mean", "sample 0: " + ("best so far" if self.dns else "the mean"))],
@@ -985,7 +1025,7 @@ class _Video:
                      [(None, f"each iteration {a.hold:g} s; then pooled,")],
                      [(None, "the plan, and its executed step")]]
         elif a.cem and col.planner() is None and not col.eval:  # contact, random: no CEM
-            rows += [[("thick", "executed step"), ("thin", "next 4 model steps")],
+            rows += [[("thick", "executed step"), ("thin", "the next ones")],
                      [(None, f"path: the next {self.fs ** 2} env steps' executed path")]]
         elif a.cem:
             rows += [[("scale", "dot: score percentile in the call")],
@@ -1249,7 +1289,7 @@ class _Video:
                           f"all {self.iters} iterations pooled, the returned plan")
                 x = self.iters
             else:  # the executed model step, env step by env step
-                j = u - (self.iters + 1) * self.hold
+                j = u - (self.iters + 1) * self.hold + 1  # the state after env step j
                 env_img = col.render(i, t["states"][i, j])
                 path = t["cem_plan_path"][k]
                 panels = [_draw(env_img, None, path, agent, None, fs=fs)] * 2
@@ -1344,7 +1384,7 @@ def video(argv):
     if a.steps:
         a.steps = tuple(int(s) for s in a.steps.split("-"))
     a.goals = None if a.goals is None else [int(g) for g in a.goals.split(",")]
-    col = _Column(a.input, steps=a.steps, goals=a.goals)
+    col = _Column(a.input, steps=a.steps, goals=a.goals, window=a.window)
     if a.goals is not None and not col.eval:
         sys.exit("--goals: an eval's success file only")
     if a.iterations and (col.eval or not col.recorded):

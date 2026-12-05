@@ -585,9 +585,49 @@ def test_the_iteration_view_shows_each_iteration_then_the_executed_step(tmp_path
     assert "CEM from loop step 2; before: random actions until its replay holds 32" in labels
 
 
+def test_the_footer_names_the_planner_in_model_steps(tmp_path):
+    shrink = {**PREDERROR, "cem": {"horizon": 100, "horizon_schedule": [100, 75, 50, 25]}}
+    run = _video_run(tmp_path / "run", _recorded(_table(4, 4)), policy=shrink)
+    assert R._Column(str(run)).planner() == "CEM: horizon 20 model steps, horizons 20-15-10-5"
+    dns = _video_run(tmp_path / "dns", _recorded(_table(4, 4)), policy={**PREDERROR,
+                                                                         "cem": {"dns_k": 3}})
+    assert R._Column(str(dns)).planner() == "CEM: DNS search, k 3"
+
+
 def test_a_contact_run_says_it_plans_with_no_exploration_cem(tmp_path):
     run = _video_run(tmp_path / "run", _table(4, 4))
     video, _ = R.video(["x.gif", str(run), "--cem", "--source", "job 123"])
     labels = [label for row in video.rows for _, label in row]
     assert "planner: none, contact: no exploration CEM" in labels and "job 123" in labels
     assert "playback: 5 frames/s, 1 env step a frame: 0.5x real time" in " ".join(labels)
+
+
+def test_a_run_rendered_in_part_counts_its_episodes_from_the_start(tmp_path):
+    """--steps loads the files it needs, the contact window's before them; the title's count of
+    reached episodes and the border still read the whole run."""
+    table = _table(12, 4, reached=[1, 5])  # episodes 0-2 (loop steps 1-4, 5-8, 9-12)
+    run = tmp_path / "run"
+    _video_run(run, {k: v[:6] for k, v in table.items()})  # steps1-6.npz
+    save_trajectory(run, [{k: v[i] for k, v in table.items()} for i in range(6, 12)])
+    whole, _ = R.video(["x.gif", str(run), "--goal"])
+    part, _ = R.video(["x.gif", str(run), "--goal", "--steps", "10-12", "--window", "1"])
+    assert part.col.t["step"].tolist() == list(range(7, 13))  # one file of two
+    assert part.col.wins.tolist() == whole.col.wins.tolist() == [0, 1, 2, 2]
+    rows = np.searchsorted(whole.col.t["step"], part.col.t["step"])
+    assert np.array_equal(part.col.before, whole.col.before[rows])
+    near, _ = R.video(["x.gif", str(run), "--steps", "10-12", "--window", "100"])
+    assert near.col.t["step"].tolist() == list(range(1, 13))  # the window reaches file one
+
+
+def test_a_goal_given_twice_is_refused(tmp_path):
+    run = _video_run(tmp_path / "a", _table(6, 3, eval_=True), eval_=True, max_iter=3)
+    with pytest.raises(ValueError, match="twice"):
+        R.video(["x.gif", str(run), "--goals", "1,1"])
+
+
+def test_an_inf_step_skips_its_candidate_a_nan_one_ends_it():
+    pos = np.full((1, 2, 2, 2), 256, np.float16)
+    pos[0, 0, 1] = np.inf  # float16's overflow in an unclipped eval: not a horizon's end
+    pos[0, 1, 1] = np.nan
+    dots = R._layer(pos, np.array([[1.0, 0.0]], np.float32), np.full(2, 100.0), "dots")
+    assert (dots[..., 3] < 1).sum() <= R._stamp().size  # one dot: the NaN-ended candidate's
