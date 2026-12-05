@@ -163,7 +163,7 @@ def _style(ax, steps):
     ax.set_facecolor(SURFACE)
     ax.tick_params(colors=MUTED, labelsize=8)
     ax.grid(color=GRID, linewidth=0.6)
-    ax.set_xlim(-steps / 40, steps * 9 / 8)  # room right of the last point for its label
+    ax.set_xlim(-steps / 40, steps * 6 / 5)  # room right of the last point for its label
     ax.xaxis.set_major_locator(ticker.MultipleLocator(steps / 4))
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
