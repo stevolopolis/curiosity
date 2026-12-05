@@ -1,0 +1,449 @@
+"""analysis/readout.py reads the run logs (online/trajectory.py's writers make them here) into:
+1. the suite figure: each checkpoint counts on the stage current at its step: success from its
+   success file, the held-out loss of that stage (from its rows, or from a file converted without
+   rows, alike), and the released model's level per
+   stage from step 0; the agent's movement (its mean and std) and contact ratio per object over
+   each window of 100 loop steps, on the stage its last step plays in; a released model's dir and
+   an oracle dir give a level per stage, drawn alone beside a pending column, and a one-object
+   world leaves object 2's panel blank; a refinement (novelty_recent) draws in its parent's
+   colour, dashed; every curve and the legend draw 1-pt lines alone, save a stage's lone point,
+   marked; the released and oracle levels draw at 0.75 and 0.6 pt; a policy's seeds draw their
+   mean in a band from their min to their max (none for one seed), row 1's end label giving their
+   count;
+2. the video, one run's or one eval's: each frame from its row: a run's loop steps a frame per
+   --stride env steps; an eval's goals back to back, each in a fixed slot of its max_iter's
+   states, holding its last row's end past it, so two evals rendered apart stitch into the
+   slot-aligned grid; a row's executed path, stopping where the env restarts; the green border
+   from the end of the row that reached the goal to its episode's end, the red one for 25 env
+   steps after a kick; and the candidates in ascending score rank, the best on top, one off the
+   panel or not finite skipped;
+3. the distance to the goal: the env's success check's own;
+4. images and videos stitched into a grid, a short video holding its last frame, a missing input
+   a blank cell.
+
+usage (repo root, ts env, CPU): python -m pytest tests
+"""
+
+import numpy as np
+import pytest
+import yaml
+from omegaconf import OmegaConf
+from matplotlib.collections import PolyCollection
+from PIL import Image
+
+from analysis import readout as R
+from env.pusht.pusht_wrapper import PushTWrapper
+from online.environment import ENV_DIR, stage_world
+from online.trajectory import save_config, save_heldout, save_success, save_trajectory
+
+STEPS, HELD = (0, 200, 400), {0: (0.10, 0.50), 200: (0.20, 0.60), 400: (0.30, 0.70)}  # stage0, 1
+FS = 5  # env steps per row
+F32 = lambda v: float(np.float32(v))  # noqa: E731  a loss as the held-out file stores it
+SQUARE_GROWING = OmegaConf.load(ENV_DIR / "square_growing.yaml")
+
+
+def _touch(j):
+    """Whether the agent touches the square and the circle at env step j, of the windows' 500
+    each: the square in 175, 50 (the 100 env steps from 450 cross a window's end), 100 and 0; the
+    circle in 0, 0, 250 and 500."""
+    return [j < 125 or 450 <= j < 550 or 1000 <= j < 1100, 1000 <= j < 1250 or j >= 1500]
+
+
+def _move(j):
+    """The agent's move at env step j, (dx, dy) px, of the windows' 500 env steps each: 5 in 100
+    of the first (50 just before its end) and 0 in the rest; 15 in 250, then 5; 5 in all; 15 in
+    250, then 5."""
+    if 500 <= j < 750 or 1500 <= j < 1750:
+        return (9, 12)
+    return (3, 4) if j < 50 or 450 <= j < 500 or 750 <= j < 1500 or j >= 1750 else (0, 0)
+
+
+def _run(path, shapes=("square", "circle"), counts=(1, 2, 3), scale=1, converted=False):
+    """A 400-step run whose world changes at step 200: its config, success files (counts of 4
+    successes at STEPS), held-out files (HELD, x scale after step 0; a segment per stage, a row
+    without a window then one with; converted: no rows, its stage_z_visual_loss) and trajectory
+    rows (the agent's moves x scale, its contacts)."""
+    (path / ".hydra").mkdir(parents=True)
+    change = {"at": 0.5, "change": "grow", "object": 0, "seed": 0}
+    environment = {"name": "square_growing", "setup": {"objects": [{"shape": s} for s in shapes]},
+                   "curriculum": [change], "heldout": "square_growing.heldout.json"}
+    cfg = {"steps": 400, "environment": environment}
+    (path / ".hydra" / "config.yaml").write_text(yaml.safe_dump(cfg))
+    for step, k in zip(STEPS, counts):  # k of 4 successes, on stage 0 at step 0 alone
+        save_success(path / "success" / f"step{step}.npz", [True] * k + [False] * (4 - k),
+                     ckpt_step=step, ckpt_stage=int(step >= 200))
+    for step, losses in HELD.items():
+        losses = [v * (scale if step else 1) for v in losses]
+        rows = [{"stage": s, "episode": 0, "z_visual_loss": z} for s, v in enumerate(losses)
+                for z in (np.nan, v)]
+        fields = {"stage_z_visual_loss": losses} if converted else {}
+        save_heldout(path / "heldout" / f"step{step}.npz", () if converted else rows,
+                     latent_std=[0.0, 0.0], latent_erank=[1.0, 1.0], **fields)
+    moves = [(0, 0)] + [_move(j) for j in range(FS * cfg["steps"])]
+    xy = np.cumsum(scale * np.array(moves), axis=0)
+    n, rows = len(shapes), []
+    for step in range(1, cfg["steps"] + 1):
+        js = range(FS * (step - 1), FS * step)
+        states = np.zeros((FS + 1, 4 + 3 * n), np.float32)
+        states[:, :2] = xy[js[0] : js[-1] + 2]  # the state before the step, then one per env step
+        contacts = np.full((FS, n + 2, n + 2, 2), np.nan, np.float32)
+        for e, j in enumerate(js):
+            for k, touched in enumerate(_touch(j)[:n]):
+                if touched:
+                    contacts[e, 0, k + 1] = contacts[e, k + 1, 0] = 10.0
+        rows.append({"step": step, "states": states, "contacts": contacts,
+                     "actions": np.zeros((FS, 2), np.float32)})
+    for first in range(0, len(rows), 150):  # files of 150 rows: load joins them
+        save_trajectory(path, rows[first : first + 150])
+    return path
+
+
+def _oracle(path, worlds=SQUARE_GROWING):
+    """oracle_eval_hanqi.py's dir for square_growing (worlds: the environment whose worlds its
+    config holds): 3, then 4 of 4 goals; and an unknown-kicks variant, which the figure leaves
+    out."""
+    stages = len(worlds.curriculum) + 1
+    save_config(path / "config.yaml", {"seed": 100, "future_kicks": "known",
+                                       "world": {s: stage_world(worlds, s) for s in range(stages)}})
+    for s, k in ((0, 3), (1, 4)):
+        save_success(path / "success" / f"stage{s}.npz", [True] * k + [False] * (4 - k),
+                     ckpt_stage=s)
+    save_success(path / "success" / "kicks-unknown" / "stage2.npz", [False] * 4, ckpt_stage=2)
+    return path
+
+
+def test_curves_count_each_step_on_its_stage(tmp_path, monkeypatch):
+    run = _run(tmp_path / "contact-square_growing_seed0")
+    points, released = R.curves(run)
+    windows = ([100, 200], [300, 400])  # a point per 100 loop steps; 200 plays stage 0
+    assert points == {"success": {0: ([0], [1]), 1: ([200, 400], [2, 3])},
+                      "heldout": {0: ([0], [F32(0.10)]), 1: ([200, 400], [F32(0.6), F32(0.7)])},
+                      "movement_mean": {0: (windows[0], [1.0, 10.0]), 1: (windows[1], [5.0, 10.0])},
+                      "movement_std": {0: (windows[0], [2.0, 5.0]), 1: (windows[1], [0.0, 5.0])},
+                      "contact1": {0: (windows[0], [0.35, 0.10]), 1: (windows[1], [0.20, 0.0])},
+                      "contact2": {0: (windows[0], [0.0, 0.0]), 1: (windows[1], [0.50, 1.0])}}
+    assert released == {"success": {0: 1}, "heldout": {0: F32(0.10), 1: F32(0.50)}}
+    converted = R.curves(_run(tmp_path / "converted", converted=True))  # held-out without rows
+    assert converted[0]["heldout"] == points["heldout"] and converted[1] == released
+    started = tmp_path / "prederror-square_growing_seed0"  # its step-0 held-out file alone
+    (started / ".hydra").mkdir(parents=True)
+    (started / ".hydra" / "config.yaml").write_text((run / ".hydra" / "config.yaml").read_text())
+    save_heldout(started / "heldout" / "step0.npz",
+                 [{"stage": 0, "episode": 0, "z_visual_loss": 0.1},
+                  {"stage": 1, "episode": 0, "z_visual_loss": 0.5}],
+                 latent_std=[0.0, 0.0], latent_erank=[1.0, 1.0])
+    figs = []
+    monkeypatch.setattr(R.plt, "close", figs.append)
+    R.figure(tmp_path / "suite", [f"contact:square_growing={run}",
+                                  f"novelty_recent:square_growing={run}",
+                                  f"prederror_cap50:square_growing={started}",
+                                  f"released:square_growing={run}"])
+    assert (tmp_path / "suite.png").exists()
+    success, heldout, mean, std, contact1, contact2 = figs[-1].axes  # figure closes it last
+    assert [t.get_text() for t in mean.texts] == ["grow", "10.0", "10.0"]  # each curve's end
+    assert [t.get_text() for t in std.texts] == ["grow", "5.0", "5.0"]
+    assert [t.get_text() for t in contact1.texts] == ["grow", "0.00", "0.00"]
+    assert [t.get_text() for t in contact2.texts] == ["grow", "1.00", "1.00"]
+    scored = ("contact", "novelty_recent")  # stage 0: step 0 alone, then two steps in stage 1
+    assert _segments(success) == [_segment(p, n) for p in scored for n in (1, 2)]
+    assert _segments(heldout) == [_segment(p, n) for p in scored for n in (1, 2)] + [
+        _segment("prederror_cap50", 1)]
+    for ax in (mean, std, contact1, contact2):  # two windows per stage
+        assert _segments(ax) == [_segment(p, 2) for p in scored for _ in (0, 1)]
+    legend = {line.get_label(): (line.get_color(), line.get_linestyle(), line.get_linewidth(),
+                                 line.get_marker()) for line in figs[-1].legends[0].get_lines()}
+    assert {p: legend[p] for p in POLICIES} == {p: _segment(p, 2)[:4] for p in POLICIES}
+
+
+POLICIES = ("contact", "novelty_recent", "prederror_cap50")
+
+
+def _segment(policy, n):
+    """A policy's curve on a stage of n points: (colour, line style, width, marker, marker face,
+    n), a 1-pt line in its parent's colour, solid or a refinement's dashed, alone save a lone
+    point's marker, filled or a refinement's hollow."""
+    parent = policy.split("_")[0]
+    colour = R.CATEGORICAL[R.ORDER.index(parent)]
+    face = colour if policy == parent else R.SURFACE
+    return colour, "-" if policy == parent else "--", 1, "o" if n == 1 else "None", face, n
+
+
+def _segments(ax):
+    """The policies' curves in a panel, a line per stage in drawing order, as _segment gives
+    them."""
+    colours = {_segment(p, 2)[0] for p in POLICIES}
+    return [(line.get_color(), line.get_linestyle(), line.get_linewidth(), line.get_marker(),
+             line.get_markerfacecolor(), len(line.get_xdata()))
+            for line in ax.get_lines() if line.get_color() in colours]
+
+
+def test_released_and_oracle_draw_each_stage(tmp_path, monkeypatch):
+    run = _run(tmp_path / "released-square_growing", shapes=("square",))
+    assert R.released(run) == {"success": {0: 1, 1: 3},  # step 400's file last
+                               "heldout": {0: F32(0.10), 1: F32(0.50)}}
+    oracle = _oracle(tmp_path / "oracle")
+    assert R.oracle(oracle, "square_growing") == {0: [True] * 3 + [False], 1: [True] * 4}
+    other = _oracle(tmp_path / "other", OmegaConf.load(ENV_DIR / "square_circle.yaml"))
+    with pytest.raises(AssertionError, match="not square_growing's oracle"):
+        R.oracle(other, "square_growing")
+    figs = []
+    monkeypatch.setattr(R.plt, "close", figs.append)
+    R.figure(tmp_path / "step0", [f"released:square_growing={run}",
+                                  f"oracle:square_growing={oracle}",
+                                  "pending:square_circle_kick=pending"])
+    assert (tmp_path / "step0.png").exists()
+    success, heldout, mean, std, contact1, contact2 = figs[-1].axes[0::2]  # square_growing's
+    legend = [t.get_text() for t in success.get_legend().get_texts()]
+    assert legend == ["released 1 · 3", "oracle 3 · 4"]
+    widths = [line.get_linewidth() for line in success.get_legend().get_lines()]
+    assert widths == [0.75, 0.6]  # released, oracle: half a curve's width or less
+    assert [c.get_linewidth()[0] for c in success.collections] == [0.75] * 2 + [0.6] * 2
+    assert contact1.axison and not contact2.axison  # one object: no object 2
+
+
+def test_seeds_draw_their_mean_in_a_min_max_band(tmp_path, monkeypatch):
+    seeds = [_run(tmp_path / f"contact-square_growing_seed{k}", counts=counts, scale=k + 1)
+             for k, counts in enumerate(((1, 2, 4), (1, 4, 1), (1, 3, 1)))]
+    one = _run(tmp_path / "novelty-square_growing_seed0")  # 1, 2, 3 successes; one seed
+    figs = []
+    monkeypatch.setattr(R.plt, "close", figs.append)
+    args = [f"contact:square_growing={run}" for run in seeds] + [f"novelty:square_growing={one}"]
+    R.figure(tmp_path / "seeds", args)
+    success, heldout, mean, std, contact1, contact2 = figs[-1].axes
+    assert [t.get_text() for t in success.texts] == ["grow", "2 (n=3)", "3 (n=1)"]
+    assert _means(success) == [([0], [1]), ([200, 400], [3, 2])]  # contact: the seeds' mean
+    assert _bands(success) == [{0: (1, 1)}, {200: (2, 4), 400: (1, 4)}]  # min, max; novelty none
+    assert _means(heldout) == [([0], [0.1]), ([200, 400], [1.2, 1.4])]
+    assert _bands(heldout) == [{0: (0.1, 0.1)}, {200: (0.6, 1.8), 400: (0.7, 2.1)}]
+    assert _means(mean) == [([100, 200], [2, 20]), ([300, 400], [10, 20])]  # moves x1, x2, x3
+    assert _bands(mean) == [{100: (1, 3), 200: (10, 30)}, {300: (5, 15), 400: (10, 30)}]
+    assert _bands(std) == [{100: (2, 6), 200: (5, 15)}, {300: (0, 0), 400: (5, 15)}]
+    for ax, ys in ((contact1, ([0.35, 0.1], [0.2, 0])), (contact2, ([0, 0], [0.5, 1]))):
+        curve = [([100, 200], ys[0]), ([300, 400], ys[1])]  # the same contacts in every seed
+        assert _means(ax) == curve
+        assert _bands(ax) == [{x: (y, y) for x, y in zip(*c)} for c in curve]  # of no width
+    (seeds[2] / "success" / "step400.npz").unlink()  # a seed still scoring
+    with pytest.raises(AssertionError, match="seeds with other steps: success"):
+        R.figure(tmp_path / "seeds", args)
+
+
+def _means(ax):
+    """Contact's curve in a panel, a (steps, values) per stage, rounded to 6 places."""
+    colour = _segment("contact", 2)[0]
+    return [(list(line.get_xdata()), [round(float(v), 6) for v in line.get_ydata()])
+            for line in ax.get_lines() if line.get_color() == colour]
+
+
+def _bands(ax):
+    """A panel's bands, one per stage in drawing order: {step: (min, max)}, rounded to 6
+    places."""
+    bands = []
+    for c in ax.collections:
+        if isinstance(c, PolyCollection):
+            v = c.get_paths()[0].vertices
+            ys = {x: v[v[:, 0] == x, 1] for x in np.unique(v[:, 0])}
+            bands.append({int(x): (round(y.min(), 6), round(y.max(), 6)) for x, y in ys.items()})
+    return bands
+
+
+SQUARE = OmegaConf.to_container(OmegaConf.load(ENV_DIR / "square.yaml"))
+RENDER = R._Column.render  # unpatched, as each video's recorder wraps it
+
+
+def _table(n, episode_len, reached=(), kicks=(), x0=100, eval_=False):
+    """n rows of a square world, episodes of episode_len rows: the agent moves 2 px an env step
+    from x0, the block stays; reached: the rows that end at the goal; kicks: (row, env step). An
+    eval's step is the replan, from 0 per episode; it has no contacts, kicks or put-backs."""
+    x = x0 + 2.0 * (FS * np.arange(n)[:, None] + np.arange(FS + 1))
+    states = np.zeros((n, FS + 1, 7), np.float32)
+    states[..., 0], states[..., 1], states[..., 2:5] = x, 100, (300, 300, 0)
+    table = {"episode": np.arange(n) // episode_len,
+             "step": np.arange(n) % episode_len if eval_ else np.arange(1, n + 1),
+             "stage": np.zeros(n, int), "goal": np.tile([[256, 256, 200, 200, 1, 0, 0]], (n, 1)),
+             "start": np.tile(states[:1, 0], (n, 1)), "seed": np.zeros(n, int),
+             "states": states, "actions": np.zeros((n, FS, 2), np.float32),
+             "reached": np.isin(np.arange(n), reached), "planned": np.zeros(n, bool)}
+    if not eval_:
+        k = np.zeros((n, FS, 1, 2), np.float32)
+        for i, j in kicks:
+            k[i, j, 0] = 0.5, 40.0  # a direction, rad, and a speed, px/s
+        table |= {"contacts": np.full((n, FS, 3, 3, 2), np.nan, np.float32), "kicks": k,
+                  "put_backs": np.zeros((n, FS, 1, 2), np.float32)}
+    return table
+
+
+def _video_run(path, table, eval_=False, reset="never", max_iter=None):
+    """A square world's run dir: its config, and the table as its trajectory (as an eval's
+    success/step10.npz: that file's path; with max_iter, a variant's that sets it)."""
+    (path / ".hydra").mkdir(parents=True)
+    cfg = {"seed": 0, "policy": {"name": "contact"}, "environment": SQUARE, "reset": reset}
+    (path / ".hydra" / "config.yaml").write_text(yaml.safe_dump(cfg))
+    env = {"name": "pushobj", "args": [], "kwargs": {"with_velocity": True, "with_target": True}}
+    (path / "hydra.yaml").write_text(yaml.safe_dump({"env": env, "frameskip": FS}))
+    rows = [{k: v[i] for k, v in table.items()} for i in range(len(table["step"]))]
+    if not eval_:
+        save_trajectory(path, rows)
+        return path
+    episodes = np.unique(table["episode"])
+    success = [bool(table["reached"][table["episode"] == e].any()) for e in episodes]
+    out = path / "success"
+    if max_iter is not None:
+        out = out / "v"
+        save_config(out / "config.yaml", {"seed": 100, "plan_cfg": "adajepa_plan_cem_pushobj.yaml",
+                                          "planner": {"max_iter": max_iter},
+                                          "record_trajectory": False})
+    return save_success(out / "step10.npz", success, rows, ckpt_step=10, ckpt_stage=0)
+
+
+def _render(monkeypatch, argv):
+    """The video's frames, and the agent x of the state each draws."""
+    shown = []
+
+    def record(col, i, state):
+        shown.append(float(state[0]))
+        return RENDER(col, i, state)
+
+    monkeypatch.setattr(R._Column, "render", record)
+    video, _ = R.video(["x.mp4", *argv])
+    return list(video.frames(0, video.n)), shown
+
+
+def test_frames_show_the_rows_states(tmp_path, monkeypatch):
+    run = _video_run(tmp_path / "run", _table(6, 6))
+    _, shown = _render(monkeypatch, [str(run), "--steps", "2-4"])
+    assert shown == list(100 + 2.0 * np.arange(5, 20))  # rows 2-4, before each env step
+    _, shown = _render(monkeypatch, [str(run), "--steps", "2-4", "--stride", "5"])
+    assert shown == [110.0, 120.0, 130.0]  # a frame per loop step
+
+
+def test_evals_rendered_apart_stitch_in_their_goals_slots(tmp_path, monkeypatch):
+    """Goal g fills frames g * slot.. in every eval of a max_iter (4: 21 states), whatever its
+    replans; past its last row it holds that row's end. A missing eval is a blank column."""
+    table = _table(6, 3, reached=[0], eval_=True)  # two goals of 3 replans, x 100 + 2 a state
+    a = _video_run(tmp_path / "a", {k: v[[0, 3, 4, 5]] for k, v in table.items()}, eval_=True,
+                   max_iter=4)  # goal 0 reached at its first replan
+    b = _video_run(tmp_path / "b", {k: v[:5] for k, v in table.items()}, eval_=True, max_iter=4)
+    fa, xa = _render(monkeypatch, [str(a)])
+    fb, xb = _render(monkeypatch, [str(b)])
+    run = [100 + 2.0 * s for s in range(21)]  # goal 1's rows played on, state by state
+    assert xa == run[:6] + [110.0] * 15 + [130 + 2.0 * s for s in range(16)] + [160.0] * 5
+    assert xb == run[:16] + [130.0] * 5 + [130 + 2.0 * s for s in range(11)] + [150.0] * 10
+    grid = list(R._grid([fa, fb, None], 3))
+    w = R.SIZE
+    assert len(grid) == len(fa) == len(fb) == 2 * 21
+    for f, img in enumerate(grid):
+        assert (img[:, :w] == fa[f]).all() and (img[:, w : 2 * w] == fb[f]).all()
+        assert (img[:, 2 * w :] == 255).all()
+    _, xa = _render(monkeypatch, [str(a), "--stride", "5"])  # a frame per model step
+    assert xa == [100.0, 110.0, 110.0, 110.0, 110.0, 130.0, 140.0, 150.0, 160.0, 160.0]
+
+
+def test_the_executed_path_stops_where_the_env_restarts(tmp_path):
+    table = _table(4, 2)
+    table["states"][2:, :, 0] += 1000  # the second episode restarts elsewhere
+    never = R._Column(str(_video_run(tmp_path / "never", table)))
+    per_task = R._Column(str(_video_run(tmp_path / "per_task", table, reset="per_task")))
+    assert never.executed(0)[:, 0].tolist() == [102 + 2.0 * e for e in range(9)] + [
+        1120 + 2.0 * e for e in range(11)] + [1140.0] * 5  # on into the next episode, then held
+    assert per_task.executed(0)[:, 0].tolist() == [102 + 2.0 * e for e in range(10)] + [120.0] * 15
+
+
+def _border(frame, video, colour):
+    """The column's panel has a border of colour all round."""
+    box = frame[video.y_panels : video.y_chart, : R.SIZE]
+    edges = (box[: R.BORDER], box[-R.BORDER :], box[:, : R.BORDER], box[:, -R.BORDER :])
+    return all((e == colour).all() for e in edges)
+
+
+def test_the_goal_border_lasts_to_the_episode_end_a_kicks_25_env_steps(tmp_path):
+    run = _video_run(tmp_path / "run", _table(12, 10, reached=[7, 10], kicks=[(2, 3)]))
+    video, _ = R.video(["x.mp4", str(run), "--goal"])
+    frames = list(video.frames(0, video.n))
+    green = [f for f, img in enumerate(frames) if _border(img, video, R.GREEN)]
+    red = [f for f, img in enumerate(frames) if _border(img, video, R.RED)]
+    assert green == list(range(40, 50)) + list(range(55, 60))  # rows 8-9 of goal 1, 11 of goal 2
+    assert red == list(range(14, 39))  # the kick in env step 13 (row 2's fourth), then 24 more
+
+
+def test_the_contact_chart_is_the_share_of_env_steps_touching(tmp_path):
+    table = _table(4, 4)
+    table["contacts"][1, :2, 0, 1] = table["contacts"][1, :2, 1, 0] = 50.0  # row 1's first two
+    col = R._Column(str(_video_run(tmp_path / "run", table)))
+    curve = R._contact_curves(col, 0, 3, 10)[0]  # the trailing 10 env steps at each state
+    touched = np.r_[0, np.zeros(5), [1, 1], np.zeros(13)].cumsum()  # per state, so far
+    e = np.arange(21)
+    with np.errstate(invalid="ignore"):
+        assert np.allclose(curve, (touched[e] - touched[np.maximum(e - 10, 0)])
+                           / (e - np.maximum(e - 10, 0)), equal_nan=True)
+
+
+def test_candidates_go_in_ascending_score_and_off_the_panel_are_skipped():
+    pos = np.full((1, 5, 1, 2), 256, np.float16)  # candidates ending at the panel's centre
+    score = np.array([[2.0, 3.0, 1.0, 0.0, -1.0]], np.float32)
+    pos[0, 3], pos[0, 4] = -40, np.nan  # off the panel; not finite
+    c, a = R.SIZE // 2, R.OPACITY * R._stamp()[3, 3]  # the centre's px; a dot's opacity there
+    for kind in ("dots", "paths"):
+        R._layer(pos, score, np.full(2, 256.0), kind)  # draws, skipping the last two
+    layer = R._layer(pos, score, np.zeros(2), "dots")
+    r = R._ramp(np.array([3, 4, 5]) / 5)  # the drawn three's colours, ascending rank
+    want = (r[0] * a * (1 - a) + r[1] * a) * (1 - a) + r[2] * a
+    assert np.allclose(layer[c, c], [*want, (1 - a) ** 3])
+
+
+def test_goal_distance_is_the_success_checks():
+    """Per object, the position error and the angle error (a circle's none) are the env's own:
+    its margin is their worst share of the tolerances (20 px, 20 deg), its success all under."""
+    env = PushTWrapper(with_velocity=True)
+    env.update_env({"objects": [{"shape": "square"}, {"shape": "circle"}]})
+    rng = np.random.default_rng(0)
+    goal = np.array([200, 200, 250, 260, 1.0, 300, 300, 2.0, 0, 0])
+    states = goal + rng.normal(0, [9, 9, 9, 9, 0.3, 9, 9, 3, 1, 1], (200, 10))
+    states[:, 4] += 2 * np.pi * rng.integers(-2, 3, 200)  # unwrapped angles
+    position, angle = R.goal_distance(states, goal, ["square", "circle"])
+    assert np.isnan(angle[:, 1]).all()
+    share = np.nanmax(np.c_[position / 20, angle / 20], axis=1)
+    checks = [env.eval_state(goal, s) for s in states]
+    assert np.allclose(np.log(share), [c["margin"] for c in checks])
+    assert [bool(c["success"]) for c in checks] == (share < 1).tolist()
+    assert 0 < (share < 1).sum() < 200
+
+
+def test_distances_of_an_eval_are_its_rows_end_states(tmp_path):
+    table = _table(4, 2, reached=[1], eval_=True)
+    path = _video_run(tmp_path / "a", table, eval_=True)
+    position, angle = R.distances(path)
+    end = table["states"][:, -1].astype(np.float64)  # agent x 110, 120, ...; the goal 256
+    want = np.hypot(np.hypot(256 - end[:, 0], 256 - 100), np.hypot(200 - 300, 200 - 300))
+    assert np.allclose(position[:, 0], want)
+    assert np.allclose(angle[:, 0], np.degrees(1))  # the block at angle 0, the goal's 1 rad
+
+
+def test_stitching_lays_the_inputs_out_in_a_grid(tmp_path):
+    paths = []
+    for k, (w, h) in enumerate(((40, 20), (30, 30), (20, 10))):
+        paths.append(tmp_path / f"{k}.png")
+        Image.new("RGB", (w, h), (50 * k, 0, 0)).save(paths[-1])
+    R.stitch_images(paths, tmp_path / "grid.png", 2)
+    grid = np.asarray(Image.open(tmp_path / "grid.png"))
+    assert grid.shape == (60, 80, 3)  # 2 x 2 cells of 40 x 30
+    assert grid[15, 20].tolist() == [0, 0, 0] and grid[15, 60].tolist() == [50, 0, 0]
+    assert grid[45, 20].tolist() == [100, 0, 0] and grid[45, 60].tolist() == [255] * 3
+    videos = []
+    for k, n in enumerate((2, 4)):  # a short video holds its last frame
+        videos.append(str(tmp_path / f"{k}.gif"))
+        R._write(videos[-1], [np.full((16, 16, 3), 30 * (k * 4 + t), np.uint8) for t in range(n)])
+    R.stitch_videos([*videos, str(tmp_path / "none.gif")], str(tmp_path / "grid.gif"), 3)
+    frames = [np.asarray(f.convert("RGB")) for f in _gif_frames(tmp_path / "grid.gif")]
+    assert len(frames) == 4 and frames[0].shape == (16, 48, 3)
+    assert [int(f[8, 4, 0]) for f in frames] == [0, 30, 30, 30]
+    assert [int(f[8, 20, 0]) for f in frames] == [120, 150, 180, 210]
+    assert all((f[:, 32:] == 255).all() for f in frames)  # the missing one: a blank cell
+    (half,) = R._scaled([np.zeros((101, 64, 3), np.uint8)], 0.5)
+    assert half.shape == (50, 32, 3)  # even sides, for yuv420p
+
+
+def _gif_frames(path):
+    img = Image.open(path)
+    for k in range(img.n_frames):
+        img.seek(k)
+        yield img.copy()
