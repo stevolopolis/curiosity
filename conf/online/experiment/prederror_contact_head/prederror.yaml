@@ -1,0 +1,15 @@
+# @package _global_
+# Hanqi's head-only-during-contact tuning (exp branch codex/exp-prederror-contact-head-tuning, code
+# PR #76): the capped 10k prederror recipe (explorers_capped_three_seeds/prederror: env_suite/
+# adapting_10k, max_action 50), seed and environment from the command line. Arms differ only in
+# the policy block below. Compared with the fresh plain prederror and contact runs of #74.
+# Arm (c): plain prederror on this branch's code, so it logs the same calibration columns as (a)
+# and (b). Against #74's plain prederror (older code, same recipe) it also shows run-to-run noise.
+defaults:
+  - /experiment/explorers_capped_three_seeds/prederror
+  - _self_
+
+policy:
+  name: prederror_tuningbranch  # labels and the run dir only
+wandb:
+  group: codex-exp-prederror-contact-head-tuning

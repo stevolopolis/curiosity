@@ -1,0 +1,16 @@
+# @package _global_
+# Hanqi's head-only-during-contact tuning (exp branch codex/exp-prederror-contact-head-tuning, code
+# PR #76): the capped 10k prederror recipe (explorers_capped_three_seeds/prederror: env_suite/
+# adapting_10k, max_action 50), seed and environment from the command line. Arms differ only in
+# the policy block below. Compared with the fresh plain prederror and contact runs of #74.
+# Arm (a): 25 chunks of prederror play, then 25 of contact play, repeated; the error head trains
+# in both phases.
+defaults:
+  - /experiment/explorers_capped_three_seeds/prederror
+  - override /policy: prederror_contact
+  - _self_
+
+policy:
+  name: prederror_contact_headboth  # labels and the run dir only; the policy comes from _target_
+wandb:
+  group: codex-exp-prederror-contact-head-tuning
