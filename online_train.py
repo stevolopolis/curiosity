@@ -239,6 +239,11 @@ def main(cfg: OmegaConf):
                 path = run_dir / "checkpoints" / f"model_step{step}.pth"
                 _save_checkpoint(wm, path, step)
                 log.info(f"Saved {path}")
+                if hasattr(policy, "checkpoint_state"):
+                    policy_path = path.with_name(f"policy_step{step}.pth")
+                    tmp = policy_path.with_suffix(".tmp")
+                    torch.save({"step": step, **policy.checkpoint_state()}, tmp)
+                    os.replace(tmp, policy_path)
 
     def adapt_once():
         """One update on the buffer's batch: its row's train/* fields; none without a batch."""
@@ -363,6 +368,9 @@ def main(cfg: OmegaConf):
             row["updates"] = updates
             row["explore/contact_steps"] = chunk_contacts  # env steps with a contact
             row["explore/contact_steps_total"] = n_contact_steps
+            row["explore/agent_contact_steps"] = sum(
+                any(c) for c in agent_contacts[-frameskip:] if c is not None
+            )
             if not per_task:
                 row["stream/interventions"] = n_interventions  # cumulative
             _write(files["updates"], row)

@@ -1,0 +1,8 @@
+defaults:
+  - prederror
+  - _self_
+
+_target_: online.prederror_contact.ContactPredErrorPolicy
+name: prederror_contact
+planning_steps: 25  # One chunk executes frameskip env actions; count across target changes.
+contact_steps: 25
