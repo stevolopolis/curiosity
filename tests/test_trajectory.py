@@ -18,6 +18,9 @@ bit.
   physics step (the starts move); the success file holds it all.
 - Each training run and the eval replay from their starts, prepare(seed, start), bit for bit:
   states, contacts, kicks and put_backs.
+- The held-out file: each row holds its own window's terms; its per-stage means are the old
+  heldout.jsonl's (each segment's mean, then the segments'), from its rows or, in a file
+  converted without rows, from its stage_<term> fields; it takes no other file field.
 The world model is a tiny VWorldModel on the CPU (a linear encoder of the frame pooled to 8 x 8,
 a frame-causal linear predictor, the release's straightening term), in eval mode as the loop
 runs it.
@@ -59,9 +62,11 @@ from online.trajectory import (
     HELDOUT_TERMS,
     LOG_Z_LOSS,
     CEMRecorder,
+    heldout_means,
     load,
     load_steps,
     save_config,
+    save_heldout,
     save_success,
     stack,
     success_path,
@@ -377,6 +382,32 @@ def test_a_heldout_row_holds_its_windows_terms(segments):
             window = wm_losses(trainer, {key: v[:, t - 2 : t + 2] for key, v in obs.items()},
                                act[:, t - 2 : t + 1])
             assert all(table[term][j] == np.float32(window[term]) for term in whole), j
+    old = [wm_losses(trainer, o, a) for o, a in zip(obs_seqs, act_seqs)]  # heldout.jsonl's
+    for term, per in heldout_means(_as_saved(table)).items():
+        assert per[0] == pytest.approx(np.mean([r[term] for r in old]), rel=1e-5), term
+
+
+def _as_saved(table):
+    """The table as the held-out file stores it: float32 terms."""
+    return {k: np.asarray(v, COLUMNS["heldout"][k]) for k, v in table.items()}
+
+
+def test_a_heldout_files_stage_means_are_the_old_records(tmp_path):
+    """Per stage, each segment's mean over its rows with a window, then the segments' mean
+    (segments of unequal rows weigh alike); a converted file's stage_<term> as stored."""
+    rows = [{"stage": s, "episode": e, "z_loss": v}
+            for s, segments in enumerate(([[np.nan, 0.5], [np.nan, 1.0, 2.0]], [[np.nan, 4.0]]))
+            for e, values in enumerate(segments) for v in values]
+    table = load(save_heldout(tmp_path / "rows.npz", rows, latent_std=[0, 0],
+                              latent_erank=[1, 1]))
+    assert heldout_means(table) == {"z_loss": {0: 1.0, 1: 4.0}}  # (0.5 + 1.5) / 2; pooled 7 / 6
+    stored = {f"stage_{t}": [1.0, 4.0] for t in HELDOUT_TERMS}
+    converted = load(save_heldout(tmp_path / "converted.npz", latent_std=[0, 0],
+                                  latent_erank=[1, 1], segment_z_loss=[[0.5, 1.5], [3.0, 5.0]],
+                                  **stored))
+    assert heldout_means(converted) == {t: {0: 1.0, 1: 4.0} for t in HELDOUT_TERMS}
+    with pytest.raises(KeyError):
+        save_heldout(tmp_path / "other.npz", rows, stage_z_visual=[1.0, 4.0])
 
 
 def test_an_update_returns_its_forwards_terms(segments):

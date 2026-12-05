@@ -58,7 +58,9 @@ A file without a planned row (contact) has none.
 
 File fields:
 - held-out: latent_std and latent_erank (stages,) float32, per stage (online/evals.py's
-  latent_stats);
+  latent_stats). A file converted from an old run's heldout.jsonl has no rows, and instead
+  stage_<term> (stages,) float32, each loss term's mean per stage (heldout_means' reduction), and
+  segment_z_loss (stages, segments) float32, z_loss per segment;
 - success: success (goals,) bool and margin (goals,) float32, per goal (eval_state); gpu () str;
   t_eval_s () float32; ckpt_step and ckpt_stage () int32: the checkpoint's step and the stage
   whose goals it scored. A file converted from an old eval has no rows, and final_state
@@ -97,6 +99,8 @@ COLUMNS = {  # each file's columns, by kind, and their dtypes
     "heldout": {**ROW, **{t: np.float32 for t in HELDOUT_TERMS}},
     "success": {**ROW, **EPISODE, **CEM},
 }
+HELDOUT = {"latent_std": np.float32, "latent_erank": np.float32, "segment_z_loss": np.float32,
+           **{f"stage_{t}": np.float32 for t in HELDOUT_TERMS}}  # file fields
 SUCCESS = {"success": np.bool_, "margin": np.float32, "final_state": np.float32, "gpu": str,
            "t_eval_s": np.float32, "ckpt_step": np.int32, "ckpt_stage": np.int32}  # file fields
 
@@ -182,14 +186,35 @@ def save_trajectory(run_dir, rows):
     return path
 
 
-def save_heldout(path, rows, latent_std, latent_erank):
-    """Write a checkpoint's held-out rows (dicts, by stage, segment, then model step) and its
-    latents' statistics per stage to path (a run's heldout/step<k>.npz). Returns the path."""
+def save_heldout(path, rows=(), **fields):
+    """Write a checkpoint's held-out rows (dicts, by stage, segment, then model step) and the file
+    fields given, of HELDOUT's (latent_std, latent_erank; stage_<term> and segment_z_loss in a
+    file converted from an old heldout.jsonl alone), to path (a run's heldout/step<k>.npz).
+    Returns the path."""
     path = Path(path)
-    latents = {"latent_std": latent_std, "latent_erank": latent_erank}
+    unknown = set(fields) - set(HELDOUT)
+    if unknown:
+        raise KeyError(f"not held-out file fields: {sorted(unknown)}")
     _save(path, {**_table(rows, "heldout"),
-                 **{k: np.asarray(v, np.float32) for k, v in latents.items()}})
+                 **{k: np.asarray(v, HELDOUT[k]) for k, v in fields.items()}})
     return path
+
+
+def heldout_means(table):
+    """A held-out file's loss terms per stage, {term: {stage: mean}}, reduced as the old
+    heldout.jsonl's loss/stage<s>: per segment, the mean over its rows with a window, then the
+    mean over the stage's segments. A file converted without rows: its stage_<term> fields."""
+    if "stage" not in table:
+        return {t: dict(enumerate(table[f"stage_{t}"].tolist())) for t in HELDOUT_TERMS
+                if f"stage_{t}" in table}
+    means = {}
+    for t in (t for t in HELDOUT_TERMS if t in table):
+        means[t] = {}
+        for s in np.unique(table["stage"]):
+            ep, v = table["episode"][table["stage"] == s], table[t][table["stage"] == s]
+            segments = [np.nanmean(v[ep == e], dtype=np.float64) for e in np.unique(ep)]
+            means[t][int(s)] = float(np.mean(segments))
+    return means
 
 
 def save_success(path, success, rows=(), **fields):
