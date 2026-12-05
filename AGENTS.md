@@ -116,14 +116,12 @@ and merged like any other change.
     steps: the mean and the std of the agent's movement per env step; and its contact ratio
     with object 1 and with object 2: the fraction of the window's env steps in which it touches
     the object.
-  - `video`: one run's or one eval's video (a policy in an environment), a frame per
-    `--stride` env steps: the env (placed states, the fixed target hidden), with `--cem` each
+  - `video`: one run's or one eval's video (a policy in an environment), a frame per env
+    step: the env (placed states, the fixed target hidden), with `--cem` each
     row's CEM candidates and plan, with `--goal` the goal and its reach, kicks in red, and
     `--chart contact|distance` below; `--part k/n` renders a part, for parallel jobs. An eval
     gives each goal a fixed slot, its replan limit's states, so evals rendered apart stay in
     sync.
-  - `distance`: per eval goal, its final state's position and angle error to the goal, as the
-    env's success check measures them.
 - `planning/`:
   - `adajepa.py`: `AdaJEPATrainer`, the test-time update. Each `finetune` call builds a fresh
     optimizer, unless `persistent_optimizer` keeps one across calls until `reset()`.

@@ -1,5 +1,5 @@
 """Readouts of runs and evals from their logs: online/trajectory.py's npz files, read through its
-load and load_steps. Four groups, a subcommand each.
+load and load_steps. Two groups, a subcommand each.
 
 1. figure: the environment suite's figure, `<out>.png`: a column per environment, a curve per
    policy against the step, in six rows:
@@ -46,19 +46,16 @@ load and load_steps. Four groups, a subcommand each.
    refinement. Columns and curves follow the arguments' order; one legend below the panels names
    them all, as lines.
 
-2. video: one run's or one eval's video (a policy in an environment), a frame per --stride env
-   steps (1; the frameskip gives a frame per model step), --scale times the full size. The input
-   is a run dir (its trajectory/) or an eval's success npz. Each video's frames sit on a fixed
-   axis, so videos rendered apart play in sync:
+2. video: one run's or one eval's video (a policy in an environment), a frame per env step,
+   --scale times the full size. The input is a run dir (its trajectory/) or an eval's success
+   npz. Each video's frames sit on a fixed axis, so videos rendered apart play in sync:
    - a run plays its loop steps --steps <first>-<last> (default: all it has): frame (L, j) shows
-     row L's states[j], the env before the step's j-th action. Runs given the same --steps and
-     --stride align.
+     row L's states[j], the env before the step's j-th action. Runs given the same --steps align.
    - an eval plays its episodes (the goals) back to back, each in a fixed slot of the eval's
      replan limit: states 0..S, S = max_iter * frameskip (the eval's planner.max_iter: its
      plan_cfg's under its planner, from its variant's config.yaml, else conf/online/eval.yaml;
      20: 101 states), frame s showing state s. Past the goal's last row (reached, or stopped) it
-     holds that row's end. So goal g starts at frame g * slot in every eval of that limit and
-     stride.
+     holds that row's end. So goal g starts at frame g * slot in every eval of that limit.
    A state is drawn in the env of its row's stage: the bodies placed without a physics step, so
    without contact points, and the env's fixed target hidden. The frame, top down:
    - the header: the env (an eval's checkpoint step beside it), then the loop step and env step,
@@ -82,23 +79,16 @@ load and load_steps. Four groups, a subcommand each.
      one plot, and each object's angle but a circle's, degrees, shortest arc, on another, its
      range the goal's angles, min to max, padded;
    - a legend, stacked to the video's width.
-   The output follows the extension: .mp4 (H.264, CRF 28, yuv420p) or .gif, FPS frames a
-   second. --part <k>/<n> writes the k-th of n near-equal frame ranges alone, for parallel jobs;
-   ffmpeg's concat demuxer joins the parts' MP4s.
-
-3. distance: per eval goal, its final state against the goal, as the env's success check
-   (PushTWrapper.eval_state) measures it: per object, the position error, px, of the agent's and
-   the object's (x, y) together, and the angle error, degrees (a circle's left out). The
-   function distances gives it per row of a run's trajectory too (each row's end state against
-   its episode's goal).
+   The output is an MP4 (H.264, CRF 28, yuv420p), FPS frames a second. --part <k>/<n> writes
+   the k-th of n near-equal frame ranges alone, for parallel jobs; ffmpeg's concat demuxer joins
+   the parts' MP4s.
 
 usage (repo root, ts env):
   python analysis/readout.py figure <out> [<policy>:<env>=<run dir> ...]
       [released:<env>=<dir> ...] [oracle:<env>=<dir> ...] [pending:<env>=<note> ...]
-  python analysis/readout.py video <out .mp4|.gif> <run dir | success .npz>[=<title>]
+  python analysis/readout.py video <out .mp4> <run dir | success .npz>[=<title>]
       [--goal] [--cem] [--chart contact|distance] [--steps <first>-<last>]
-      [--window <loop steps>] [--stride <env steps>] [--scale <x>] [--part <k>/<n>]
-  python analysis/readout.py distance <success .npz>
+      [--window <loop steps>] [--scale <x>] [--part <k>/<n>]
 """
 
 import argparse
@@ -115,18 +105,16 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from matplotlib import ticker  # noqa: E402
 from omegaconf import OmegaConf  # noqa: E402
-from PIL import Image  # noqa: E402
 from scipy.stats import rankdata  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the repo root, for env and online
 import env  # noqa: E402,F401  registers the gym ids
 from env.pusht import pusht_env  # noqa: E402
-from online import environment  # noqa: E402
 from online.environment import AGENT_RADIUS, ENV_DIR, block_polygons, stage, stage_world  # noqa
 from online.trajectory import heldout_means, load, load_steps  # noqa: E402
 
-ORDER = ["contact", "prederror", "disagree_ensemble", "novelty", "goal", "empowerment",
-         "progress", "infogain"]  # a policy's colour: CATEGORICAL at its index, in every figure
+ORDER = ["contact", "prederror", "disagree_ensemble", "novelty", "goal",
+         "empowerment"]  # a policy's colour: CATEGORICAL at its index, in every figure
 CATEGORICAL = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6",
                "#e34948"]  # the dataviz reference palette's slots, in order
 SURFACE, INK_HEX, MUTED_HEX, GRID, AXIS = "#fcfcfb", "#0b0b0b", "#898781", "#e1e0d9", "#c3c2b7"
@@ -143,7 +131,7 @@ LEVELS = {"released": ("released model (step 0)", dict(color=MUTED_HEX, lw=0.75,
                      dict(color=INK_HEX, lw=0.6, ls=(0, (5, 3))))}  # a level's label, style
 WINDOW = 100  # loop steps per point of the movement and contact rows
 
-FPS, CRF, COLORS = 25, 28, 64  # frames a second; the MP4's quality; the GIF's palette size
+FPS, CRF = 25, 28  # frames a second; the MP4's quality
 SIZE = 320  # px, a panel's side and a chart's width
 ARENA_PX = 512  # px; the env draws at this size, then resizes to its render_size
 HEADER, TITLE = 40, 24  # px, the strips' heights: the header's two lines, the title
@@ -774,11 +762,11 @@ class _Video:
             if col.t["step"].max() >= col.replans:
                 raise ValueError(f"a goal replans past the eval's max_iter, {col.replans}")
             self.S = self.fs * col.replans  # a goal's slot: states 0..S
-            self.slot = len(range(0, self.S + 1, args.stride))  # its frames
+            self.slot = self.S + 1  # its frames
             self.n = len(col.episodes) * self.slot
         else:
             L0, L1 = args.steps
-            self.n = -(-self.fs * (L1 - L0 + 1) // args.stride)
+            self.n = self.fs * (L1 - L0 + 1)
 
     def _legend_rows(self):
         """The legend's rows, by what the frames draw: each a list of (mark, label)."""
@@ -914,7 +902,7 @@ class _Video:
             base[self.y_chart : self.y_legend] = self._contact_chart(i0, i0 + L1 - L0, plots)
         cache = {}  # the row's layers
         for f in range(lo, hi):
-            L, j = divmod(f * self.a.stride, fs)
+            L, j = divmod(f, fs)
             if i0 + L not in cache:
                 cache = {}
             header = col.env_cfg.name, f"loop step {L0 + L}, env step {j + 1}/{fs}"
@@ -926,7 +914,6 @@ class _Video:
         shown = None  # the goal whose rows, picks and chart are at hand
         for f in range(lo, hi):
             g, s = divmod(f, self.slot)
-            s *= self.a.stride
             if g != shown:
                 shown, cache = g, {}
                 r = np.flatnonzero(col.t["episode"] == col.episodes[g])
@@ -948,14 +935,13 @@ class _Video:
 def _video_args(argv):
     p = argparse.ArgumentParser(prog="readout.py video",
                                 description="A video of a run or an eval from its rows.")
-    p.add_argument("out", help="the video: .mp4 or .gif")
+    p.add_argument("out", help="the video: .mp4")
     p.add_argument("input", help="<run dir | success .npz>[=<title>]")
     p.add_argument("--goal", action="store_true", help="the goal, its border, the reach count")
     p.add_argument("--cem", action="store_true", help="the CEM candidates and the plan")
     p.add_argument("--chart", choices=("contact", "distance"), help="the bottom row")
     p.add_argument("--steps", help="a run: the loop steps <first>-<last>")
     p.add_argument("--window", type=int, default=100, help="the contact chart's loop steps")
-    p.add_argument("--stride", type=int, default=1, help="env steps a frame")
     p.add_argument("--scale", type=float, default=1.0, help="the output's size, of the full")
     p.add_argument("--part", default="0/1", help="<k>/<n>: the k-th of n frame ranges alone")
     return p.parse_args(argv)
@@ -981,12 +967,7 @@ def _scaled(frames, scale):
 
 
 def _write(out, frames):
-    """Write the frames to out, by its extension: .gif, else an MP4."""
-    if out.endswith(".gif"):
-        imgs = [Image.fromarray(f).quantize(COLORS, Image.Quantize.MEDIANCUT) for f in frames]
-        imgs[0].save(out, save_all=True, append_images=imgs[1:], duration=1000 // FPS, loop=0,
-                     optimize=True)
-        return
+    """Write the frames to out as an MP4."""
     with imageio.get_writer(out, fps=FPS, codec="libx264", quality=None, pixelformat="yuv420p",
                             macro_block_size=2,
                             ffmpeg_params=["-crf", str(CRF), "-movflags", "+faststart"]) as w:
@@ -1011,62 +992,8 @@ def _angle_error(angle, goal):
     return np.degrees(np.abs((goal - angle + np.pi) % (2 * np.pi) - np.pi))
 
 
-def goal_distance(states, goal, shapes):
-    """The distance from states (..., D) to goal (..., D) as the env's success check
-    (PushTWrapper.eval_state) measures it, per object (shapes: the objects' shapes, in order):
-    position, px, the norm of the agent's and the object's (x, y) errors together; angle, the
-    shortest arc, degrees, NaN for a circle (the check leaves its angle out). Returns
-    (position, angle), each (..., objects)."""
-    st, goal = np.asarray(states, np.float64), np.asarray(goal, np.float64)
-    position, angle = [], []
-    for i, shape in enumerate(shapes):
-        idx = [0, 1, 2 + 3 * i, 3 + 3 * i]
-        position.append(np.linalg.norm(st[..., idx] - goal[..., idx], axis=-1))
-        a = _angle_error(st[..., 4 + 3 * i], goal[..., 4 + 3 * i])
-        angle.append(np.full_like(a, np.nan) if shape == "circle" else a)
-    return np.stack(position, -1), np.stack(angle, -1)
-
-
-def distances(path):
-    """Per row of a run's trajectory (a run dir) or of an eval (a success file), its end state's
-    goal_distance to its episode's goal, in its stage's world: (position, angle), each (rows,
-    objects). A success file converted from an old eval, without rows: per goal, its
-    final_state's, the goals from the environment's eval pairs of the file's stage."""
-    t = load(path)
-    env_cfg = OmegaConf.load(_run_dir(path) / ".hydra" / "config.yaml").environment
-    if "episode" not in t:  # converted: final states, no rows
-        s = int(t["ckpt_stage"])
-        pairs = environment.load(env_cfg, "goals")["stages"][s]["eval"]
-        goals = np.array([p["goal"] for p in pairs[: len(t["final_state"])]])
-        states, stages = t["final_state"], np.full(len(goals), s)
-    else:
-        states, goals, stages = t["states"][:, -1], t["goal"], t["stage"]
-    n = len(env_cfg.setup.objects)
-    position, angle = np.full((len(states), n), np.nan), np.full((len(states), n), np.nan)
-    for s in np.unique(stages):
-        shapes = [o["shape"] for o in stage_world(env_cfg, int(s))["objects"]]
-        m = stages == s
-        position[m], angle[m] = goal_distance(states[m], goals[m], shapes)
-    return position, angle
-
-
-def _distance_main(argv):
-    """Per goal of an eval (its last row, or a converted file's final state): success, then
-    each object's position and angle error."""
-    (path,) = argv
-    t = load(path)
-    position, angle = distances(path)
-    rows = (np.arange(len(position)) if "episode" not in t else
-            np.flatnonzero(np.append(t["episode"][1:] != t["episode"][:-1], True)))
-    for g, i in enumerate(rows):
-        errors = " ".join(f"object {k}: {p:.1f} px {a:.1f} deg"
-                          for k, (p, a) in enumerate(zip(position[i], angle[i])))
-        print(f"goal {g}: success {bool(t['success'][g])}, {errors}")
-
-
 def main(argv):
-    commands = {"figure": lambda a: figure(a[0], a[1:]), "video": _video_main,
-                "distance": _distance_main}
+    commands = {"figure": lambda a: figure(a[0], a[1:]), "video": _video_main}
     if not argv or argv[0] not in commands:
         sys.exit(f"usage: readout.py {{{'|'.join(commands)}}} ...; see its docstring")
     commands[argv[0]](argv[1:])

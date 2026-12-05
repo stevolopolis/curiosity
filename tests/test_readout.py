@@ -11,14 +11,13 @@
    mean in a band from their min to their max (none for one seed), row 1's end label giving their
    count;
 2. the video, one run's or one eval's: each frame from its row: a run's loop steps a frame per
-   --stride env steps; an eval's goals back to back, each in a fixed slot of its max_iter's
+   env step; an eval's goals back to back, each in a fixed slot of its max_iter's
    states, holding its last row's end past it, so two evals rendered apart align frame by
    frame; a row's executed path, stopping where the env restarts; the green border
    from the end of the row that reached the goal to its episode's end, the red one for 25 env
    steps after a kick; with --cem one env panel: a planned row's candidates' paths in ascending
    score rank, the best on top, one not finite skipped, and the plan's marks;
-3. the distance to the goal: the env's success check's own;
-4. --scale's frames keep even sides.
+3. --scale's frames keep even sides.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -30,7 +29,6 @@ from omegaconf import OmegaConf
 from matplotlib.collections import PolyCollection
 
 from analysis import readout as R
-from env.pusht.pusht_wrapper import PushTWrapper
 from online.environment import ENV_DIR, stage_world
 from online.trajectory import save_config, save_heldout, save_success, save_trajectory
 
@@ -312,8 +310,6 @@ def test_frames_show_the_rows_states(tmp_path, monkeypatch):
     run = _video_run(tmp_path / "run", _table(6, 6))
     _, shown = _render(monkeypatch, [str(run), "--steps", "2-4"])
     assert shown == list(100 + 2.0 * np.arange(5, 20))  # rows 2-4, before each env step
-    _, shown = _render(monkeypatch, [str(run), "--steps", "2-4", "--stride", "5"])
-    assert shown == [110.0, 120.0, 130.0]  # a frame per loop step
 
 
 def test_evals_rendered_apart_align_in_their_goals_slots(tmp_path, monkeypatch):
@@ -329,8 +325,6 @@ def test_evals_rendered_apart_align_in_their_goals_slots(tmp_path, monkeypatch):
     run = [100 + 2.0 * s for s in range(21)]  # goal 1's rows played on, state by state
     assert xa == run[:6] + [110.0] * 15 + [130 + 2.0 * s for s in range(16)] + [160.0] * 5
     assert xb == run[:16] + [130.0] * 5 + [130 + 2.0 * s for s in range(11)] + [150.0] * 10
-    _, xa = _render(monkeypatch, [str(a), "--stride", "5"])  # a frame per model step
-    assert xa == [100.0, 110.0, 110.0, 110.0, 110.0, 130.0, 140.0, 150.0, 160.0, 160.0]
 
 
 def test_the_executed_path_stops_where_the_env_restarts(tmp_path):
@@ -360,9 +354,9 @@ def test_a_run_without_cem_record_draws_every_rows_executed_path(tmp_path, monke
         return draw(frame, layer, path, agent, goal)
 
     monkeypatch.setattr(R, "_draw", record)
-    video, _ = R.video(["x.mp4", str(run), "--cem", "--stride", str(FS)])  # a frame per row
-    assert len(list(video.frames(0, video.n))) == 4 and len(paths) == 4
-    assert all(np.array_equal(path, video.col.executed(i)) for i, path in enumerate(paths))
+    video, _ = R.video(["x.mp4", str(run), "--cem"])  # a frame per env step, FS per row
+    assert len(list(video.frames(0, video.n))) == 4 * FS and len(paths) == 4 * FS
+    assert all(np.array_equal(path, video.col.executed(f // FS)) for f, path in enumerate(paths))
     labels = [label for row in video.rows for _, label in row]
     assert "path: the next 25 env steps' executed path" in labels
     assert not any("CEM call" in label for label in labels)
@@ -385,15 +379,15 @@ def test_a_cem_frame_draws_the_candidates_paths_in_one_panel(tmp_path, monkeypat
         return calls[-1][1]
 
     monkeypatch.setattr(R, "_draw", record)
-    video, _ = R.video(["x.mp4", str(run), "--cem", "--stride", str(FS)])  # a frame per row
+    video, _ = R.video(["x.mp4", str(run), "--cem"])  # a frame per env step, FS per row
     frames = list(video.frames(0, video.n))
-    assert video.y_chart - video.y_panels == R.SIZE and len(calls) == len(frames) == 2
+    assert video.y_chart - video.y_panels == R.SIZE and len(calls) == len(frames) == 2 * FS
     for frame, (_, img) in zip(frames, calls):
         assert (frame[video.y_panels : video.y_chart] == img).all()
     (_, layer, path, _, _), _ = calls[0]
     y, x = np.round(np.array([100, 250]) * R.SIZE / R.ARENA_PX).astype(int)
     assert layer[y, x, 3] < 1 and np.array_equal(path, cem["cem_plan_path"])  # a path's middle
-    (_, layer, path, _, _), _ = calls[1]
+    (_, layer, path, _, _), _ = calls[FS]  # row 1's first frame
     assert layer is None and np.array_equal(path, video.col.executed(1))
     assert video.rows[0] == [("scale", "path: score percentile in call")]
 
@@ -438,34 +432,6 @@ def test_candidates_go_in_ascending_score_and_unfinite_ones_are_skipped():
     assert a > 0
     want = (r[0] * a * (1 - a) + r[1] * a) * (1 - a) + r[2] * a
     assert np.allclose(layer[c, c], [*want, (1 - a) ** 3])
-
-
-def test_goal_distance_is_the_success_checks():
-    """Per object, the position error and the angle error (a circle's none) are the env's own:
-    its margin is their worst share of the tolerances (20 px, 20 deg), its success all under."""
-    env = PushTWrapper(with_velocity=True)
-    env.update_env({"objects": [{"shape": "square"}, {"shape": "circle"}]})
-    rng = np.random.default_rng(0)
-    goal = np.array([200, 200, 250, 260, 1.0, 300, 300, 2.0, 0, 0])
-    states = goal + rng.normal(0, [9, 9, 9, 9, 0.3, 9, 9, 3, 1, 1], (200, 10))
-    states[:, 4] += 2 * np.pi * rng.integers(-2, 3, 200)  # unwrapped angles
-    position, angle = R.goal_distance(states, goal, ["square", "circle"])
-    assert np.isnan(angle[:, 1]).all()
-    share = np.nanmax(np.c_[position / 20, angle / 20], axis=1)
-    checks = [env.eval_state(goal, s) for s in states]
-    assert np.allclose(np.log(share), [c["margin"] for c in checks])
-    assert [bool(c["success"]) for c in checks] == (share < 1).tolist()
-    assert 0 < (share < 1).sum() < 200
-
-
-def test_distances_of_an_eval_are_its_rows_end_states(tmp_path):
-    table = _table(4, 2, reached=[1], eval_=True)
-    path = _video_run(tmp_path / "a", table, eval_=True)
-    position, angle = R.distances(path)
-    end = table["states"][:, -1].astype(np.float64)  # agent x 110, 120, ...; the goal 256
-    want = np.hypot(np.hypot(256 - end[:, 0], 256 - 100), np.hypot(200 - 300, 200 - 300))
-    assert np.allclose(position[:, 0], want)
-    assert np.allclose(angle[:, 0], np.degrees(1))  # the block at angle 0, the goal's 1 rad
 
 
 def test_scaled_frames_keep_even_sides():

@@ -155,12 +155,10 @@ docstring has each readout in full.
 # the suite figure: a column per environment, a curve per policy, six rows
 python analysis/readout.py figure <out> <policy>:<env>=<run dir> [...] \
   [released:<env>=<dir>] [oracle:<env>=<dir>] [pending:<env>=<note>]
-# one run's or one eval's video: a frame per --stride env steps, --scale of the full size
-python analysis/readout.py video <out.mp4|.gif> <run dir | success .npz>[=<title>] \
+# one run's or one eval's video: a frame per env step, --scale of the full size
+python analysis/readout.py video <out.mp4> <run dir | success .npz>[=<title>] \
   [--cem] [--goal] [--chart contact|distance] [--steps <first>-<last>] [--window <loop steps>] \
-  [--stride <env steps>] [--scale <x>] [--part <k>/<n>]
-# per eval goal, its final position and angle error, as the env's success check measures them
-python analysis/readout.py distance <run dir>/success/step<k>.npz
+  [--scale <x>] [--part <k>/<n>]
 ```
 
 ```python
@@ -177,7 +175,7 @@ for each frame:
     a red border for 25 env steps after a kick
     --chart contact: per object, the share of touching env steps over the trailing --window
             distance: the agent's and objects' distance and angle to the goal; a cursor
-write the frames as .mp4 (H.264, CRF 28) or .gif
+write the frames as .mp4 (H.264, CRF 28)
 ```
 
 # AdaJEPA: An Adaptive Latent World Model
