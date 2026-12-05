@@ -12,14 +12,13 @@
    count;
 2. the video, one run's or one eval's: each frame from its row: a run's loop steps a frame per
    --stride env steps; an eval's goals back to back, each in a fixed slot of its max_iter's
-   states, holding its last row's end past it, so two evals rendered apart stitch into the
-   slot-aligned grid; a row's executed path, stopping where the env restarts; the green border
+   states, holding its last row's end past it, so two evals rendered apart align frame by
+   frame; a row's executed path, stopping where the env restarts; the green border
    from the end of the row that reached the goal to its episode's end, the red one for 25 env
    steps after a kick; with --cem one env panel: a planned row's candidates' paths in ascending
    score rank, the best on top, one not finite skipped, and the plan's marks;
 3. the distance to the goal: the env's success check's own;
-4. images and videos stitched into a grid, a short video holding its last frame, a missing input
-   a blank cell.
+4. --scale's frames keep even sides.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -29,7 +28,6 @@ import pytest
 import yaml
 from omegaconf import OmegaConf
 from matplotlib.collections import PolyCollection
-from PIL import Image
 
 from analysis import readout as R
 from env.pusht.pusht_wrapper import PushTWrapper
@@ -318,24 +316,19 @@ def test_frames_show_the_rows_states(tmp_path, monkeypatch):
     assert shown == [110.0, 120.0, 130.0]  # a frame per loop step
 
 
-def test_evals_rendered_apart_stitch_in_their_goals_slots(tmp_path, monkeypatch):
+def test_evals_rendered_apart_align_in_their_goals_slots(tmp_path, monkeypatch):
     """Goal g fills frames g * slot.. in every eval of a max_iter (4: 21 states), whatever its
-    replans; past its last row it holds that row's end. A missing eval is a blank column."""
+    replans; past its last row it holds that row's end."""
     table = _table(6, 3, reached=[0], eval_=True)  # two goals of 3 replans, x 100 + 2 a state
     a = _video_run(tmp_path / "a", {k: v[[0, 3, 4, 5]] for k, v in table.items()}, eval_=True,
                    max_iter=4)  # goal 0 reached at its first replan
     b = _video_run(tmp_path / "b", {k: v[:5] for k, v in table.items()}, eval_=True, max_iter=4)
     fa, xa = _render(monkeypatch, [str(a)])
     fb, xb = _render(monkeypatch, [str(b)])
+    assert len(fa) == len(fb) == 2 * 21
     run = [100 + 2.0 * s for s in range(21)]  # goal 1's rows played on, state by state
     assert xa == run[:6] + [110.0] * 15 + [130 + 2.0 * s for s in range(16)] + [160.0] * 5
     assert xb == run[:16] + [130.0] * 5 + [130 + 2.0 * s for s in range(11)] + [150.0] * 10
-    grid = list(R._grid([fa, None, fb], 3))  # a missing eval between them
-    w = R.SIZE
-    assert len(grid) == len(fa) == len(fb) == 2 * 21
-    for f, img in enumerate(grid):
-        assert (img[:, :w] == fa[f]).all() and (img[:, 2 * w :] == fb[f]).all()
-        assert (img[:, w : 2 * w] == 255).all()
     _, xa = _render(monkeypatch, [str(a), "--stride", "5"])  # a frame per model step
     assert xa == [100.0, 110.0, 110.0, 110.0, 110.0, 130.0, 140.0, 150.0, 160.0, 160.0]
 
@@ -475,33 +468,6 @@ def test_distances_of_an_eval_are_its_rows_end_states(tmp_path):
     assert np.allclose(angle[:, 0], np.degrees(1))  # the block at angle 0, the goal's 1 rad
 
 
-def test_stitching_lays_the_inputs_out_in_a_grid(tmp_path):
-    paths = []
-    for k, (w, h) in enumerate(((40, 20), (30, 30), (20, 10))):
-        paths.append(tmp_path / f"{k}.png")
-        Image.new("RGB", (w, h), (50 * k, 0, 0)).save(paths[-1])
-    R.stitch_images(paths, tmp_path / "grid.png", 2)
-    grid = np.asarray(Image.open(tmp_path / "grid.png"))
-    assert grid.shape == (60, 80, 3)  # 2 x 2 cells of 40 x 30
-    assert grid[15, 20].tolist() == [0, 0, 0] and grid[15, 60].tolist() == [50, 0, 0]
-    assert grid[45, 20].tolist() == [100, 0, 0] and grid[45, 60].tolist() == [255] * 3
-    videos = []
-    for k, n in enumerate((2, 4)):  # a short video holds its last frame
-        videos.append(str(tmp_path / f"{k}.gif"))
-        R._write(videos[-1], [np.full((16, 16, 3), 30 * (k * 4 + t), np.uint8) for t in range(n)])
-    R.stitch_videos([videos[0], str(tmp_path / "none.gif"), videos[1]],
-                    str(tmp_path / "grid.gif"), 3)
-    frames = [np.asarray(f.convert("RGB")) for f in _gif_frames(tmp_path / "grid.gif")]
-    assert len(frames) == 4 and frames[0].shape == (16, 48, 3)
-    assert [int(f[8, 4, 0]) for f in frames] == [0, 30, 30, 30]
-    assert [int(f[8, 36, 0]) for f in frames] == [120, 150, 180, 210]
-    assert all((f[:, 16:32] == 255).all() for f in frames)  # the missing one: a blank cell
+def test_scaled_frames_keep_even_sides():
     (half,) = R._scaled([np.zeros((101, 64, 3), np.uint8)], 0.5)
     assert half.shape == (50, 32, 3)  # even sides, for yuv420p
-
-
-def _gif_frames(path):
-    img = Image.open(path)
-    for k in range(img.n_frames):
-        img.seek(k)
-        yield img.copy()

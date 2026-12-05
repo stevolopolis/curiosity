@@ -133,8 +133,6 @@ and merged like any other change.
     sync.
   - `distance`: per eval goal, its final state's position and angle error to the goal, as the
     env's success check measures them.
-  - `stitch`: images or videos into one grid, `--cols` per row; a short video holds its last
-    frame, a missing input is a blank cell.
 - `planning/`:
   - `adajepa.py`: `AdaJEPATrainer`, the test-time update. Each `finetune` call builds a fresh
     optimizer, unless `persistent_optimizer` keeps one across calls until `reset()`.
@@ -366,8 +364,7 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
   3. the experiment's key figures;
   4. a link to the wandb group and the `fig/` tag.
 - An exploration experiment's PR shows how its arms behave: a video of each arm's stream
-  (`analysis/readout.py video <out> <run dir> --cem --chart contact`), stitched into one grid
-  with contact (the baseline) in the leftmost column (`readout.py stitch`).
+  (`analysis/readout.py video <out> <run dir> --cem --chart contact`), one video per policy.
 - Every number in a readout is checked at its source: the intended run, checkpoint and metric,
   recomputed. A scheduler's COMPLETED is not proof: check the exit code and the job's log.
 - Once an experiment PR merges, its body keeps `## What` and `## Results`; GitHub's edit

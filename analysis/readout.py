@@ -49,7 +49,7 @@ load and load_steps. Four groups, a subcommand each.
 2. video: one run's or one eval's video (a policy in an environment), a frame per --stride env
    steps (1; the frameskip gives a frame per model step), --scale times the full size. The input
    is a run dir (its trajectory/) or an eval's success npz. Each video's frames sit on a fixed
-   axis, so stitch puts videos side by side in sync:
+   axis, so videos rendered apart play in sync:
    - a run plays its loop steps --steps <first>-<last> (default: all it has): frame (L, j) shows
      row L's states[j], the env before the step's j-th action. Runs given the same --steps and
      --stride align.
@@ -92,10 +92,6 @@ load and load_steps. Four groups, a subcommand each.
    function distances gives it per row of a run's trajectory too (each row's end state against
    its episode's goal).
 
-4. stitch: images (.png) into one image, or videos (.mp4 or .gif) into one grid video, --cols
-   per row, in argument order; a cell is as large as the largest input, a short video holds its
-   last frame, and a missing input (no such file) is a blank cell.
-
 usage (repo root, ts env):
   python analysis/readout.py figure <out> [<policy>:<env>=<run dir> ...]
       [released:<env>=<dir> ...] [oracle:<env>=<dir> ...] [pending:<env>=<note> ...]
@@ -103,7 +99,6 @@ usage (repo root, ts env):
       [--goal] [--cem] [--chart contact|distance] [--steps <first>-<last>]
       [--window <loop steps>] [--stride <env steps>] [--scale <x>] [--part <k>/<n>]
   python analysis/readout.py distance <success .npz>
-  python analysis/readout.py stitch <out .png|.mp4|.gif> <in> [...] [--cols <n>]
 """
 
 import argparse
@@ -1069,84 +1064,9 @@ def _distance_main(argv):
         print(f"goal {g}: success {bool(t['success'][g])}, {errors}")
 
 
-def _cell(frame, h, w):
-    """frame centred in an h x w cell on white; none: a blank cell."""
-    cell = np.full((h, w, 3), 255, np.uint8)
-    if frame is not None:
-        y, x = (h - frame.shape[0]) // 2, (w - frame.shape[1]) // 2
-        cell[y : y + frame.shape[0], x : x + frame.shape[1]] = frame
-    return cell
-
-
-def _sheet(cells, cols):
-    """The cells, all one size, in rows of cols, in order; blank cells fill the last row."""
-    cells = cells + [np.full_like(cells[0], 255)] * (-len(cells) % cols)
-    return np.concatenate([np.concatenate(cells[r : r + cols], 1)
-                           for r in range(0, len(cells), cols)], 0)
-
-
-def stitch_images(paths, out, cols):
-    """The images at paths into one, cols per row in order, each centred in a cell as large as
-    the largest, on white; a missing one (no such file) a blank cell."""
-    imgs = [np.asarray(Image.open(p).convert("RGB")) if Path(p).is_file() else None
-            for p in paths]
-    h, w = (max(i.shape[k] for i in imgs if i is not None) for k in (0, 1))
-    Image.fromarray(_sheet([_cell(i, h, w) for i in imgs], cols)).save(out)
-
-
-def _grid(videos, cols):
-    """The videos (iterables of frames; None: missing) as one grid video's frames, cols per row
-    in order, each centred in a cell as large as the largest, on white: a video that ends first
-    holds its last frame, a missing one is a blank cell."""
-    iters = [None if v is None else iter(v) for v in videos]
-    last = [None if it is None else next(it, None) for it in iters]
-    last = [None if f is None else np.asarray(f)[..., :3] for f in last]
-    h, w = (max(f.shape[k] for f in last if f is not None) for k in (0, 1))
-    fresh = True
-    while fresh:
-        yield _sheet([_cell(f, h, w) for f in last], cols)
-        fresh = False
-        for k, it in enumerate(iters):
-            frame = None if it is None else next(it, None)
-            if frame is not None:
-                last[k], fresh = np.asarray(frame)[..., :3], True
-
-
-def stitch_videos(paths, out, cols):
-    """The videos at paths into one grid video at FPS (_grid); a missing one (no such file) a
-    blank cell."""
-    readers = [imageio.get_reader(p) if Path(p).is_file() else None for p in paths]
-    try:
-        _write(out, _grid(readers, cols))
-    finally:
-        for r in readers:
-            if r is not None:
-                r.close()
-
-
-def _stitch_main(argv):
-    p = argparse.ArgumentParser(prog="readout.py stitch",
-                                description="Images or videos into one, in a grid.")
-    p.add_argument("out", help="the result: .png, .mp4 or .gif")
-    p.add_argument("inputs", nargs="+", help="images (.png) or videos (.mp4, .gif)")
-    p.add_argument("--cols", type=int, default=0, help="cells per row; 0: all in one row")
-    a = p.parse_args(argv)
-    cols = a.cols or len(a.inputs)
-    missing = [i for i in a.inputs if not Path(i).is_file()]
-    if len(missing) == len(a.inputs):
-        sys.exit("no input exists")
-    for i in missing:
-        print(f"{i}: no such file, a blank cell")
-    if a.out.endswith(".png"):
-        stitch_images(a.inputs, a.out, cols)
-    else:
-        stitch_videos(a.inputs, a.out, cols)
-    print(f"wrote {a.out}")
-
-
 def main(argv):
     commands = {"figure": lambda a: figure(a[0], a[1:]), "video": _video_main,
-                "distance": _distance_main, "stitch": _stitch_main}
+                "distance": _distance_main}
     if not argv or argv[0] not in commands:
         sys.exit(f"usage: readout.py {{{'|'.join(commands)}}} ...; see its docstring")
     commands[argv[0]](argv[1:])

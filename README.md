@@ -161,8 +161,6 @@ python analysis/readout.py video <out.mp4|.gif> <run dir | success .npz>[=<title
   [--stride <env steps>] [--scale <x>] [--part <k>/<n>]
 # per eval goal, its final position and angle error, as the env's success check measures them
 python analysis/readout.py distance <run dir>/success/step<k>.npz
-# images or videos in one grid: a short video holds its last frame, a missing one is blank
-python analysis/readout.py stitch <out.png|.mp4|.gif> <in> [...] [--cols <n>]
 ```
 
 ```python
