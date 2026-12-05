@@ -10,10 +10,11 @@ from types import SimpleNamespace
 
 import numpy as np
 import torch
+from einops import rearrange
 from scipy.stats import binomtest
 
-from online.cem_log import CEMRecorder
 from online.environment import to_prepare
+from online.trajectory import CEMRecorder, stack
 from plan import PlanWorkspace
 
 PD = ("sim_hz", "control_hz", "k_p", "k_v", "action_scale")  # the env's constants _agent_path reads
@@ -69,24 +70,21 @@ def success_eval(ws, seed, record=False):
     """MPC with the current weights, per goal in goal order: success, the final env state the
     check scored (at the goal's success, else after the last action) and the check's log margin
     (eval_state; < 0 iff success). CEM's draws restart from `seed` on a forked RNG, so every
-    checkpoint plans with the same draws. With record, also the recording, else None: every
-    replan's CEM calls, one per goal planned (online/cem_log.py's fields; step: the replan), and
-    per goal its env state at every env step, the start's first, held from its success on
-    (states), the env step it succeeded at (success_env_step; -1: none), its success, margin and
-    goal state."""
+    checkpoint plans with the same draws. With record, also the trajectory, else None: a row
+    per goal and replan that ran, by goal, then replan (online/trajectory.py's fields but stage,
+    which the caller knows); its states are those of eval_actions' replay, which the result
+    scores."""
     cem = ws.planner.sub_planner
     if record:
-        if not ws.env.get_env_attr("with_velocity", 0)[0]:
-            raise ValueError("record_cem needs the agent's velocity in the env state")
+        if ws.planner.n_taken_actions != 1:
+            raise ValueError("record_trajectory takes a row per replan: one model step each")
         env = SimpleNamespace(**{k: ws.env.get_env_attr(k, 0)[0] for k in PD})
 
         def where():
-            """The replan and the agents as they stand: position and velocity from the
-            evaluator's start observations. At the first replan its start states are the
-            pairs', before prepare's physics step moved the agents; its observations come
-            after it, as the env runs from them."""
-            proprio = ws.evaluator.obs_0["proprio"][:, 0]
-            return ws.planner.iter, proprio[:, :2], proprio[:, 2:]
+            """The replan and the agents' proprio as the env runs from them: the evaluator's
+            start observations'. At the first replan its start states are the pairs', before
+            prepare's physics step moved the agents."""
+            return ws.planner.iter, ws.evaluator.obs_0["proprio"][:, 0]
 
         cem.recorder = CEMRecorder(env, ws.data_preprocessor, ws.frameskip, where, clip=False)
     with torch.random.fork_rng():
@@ -103,17 +101,30 @@ def success_eval(ws, seed, record=False):
     }
     if not record:
         return result, None
-    last = len(e_states[0]) - 1
-    end = np.where(np.isinf(action_len), last, action_len * ev.frameskip).astype(int)
-    held = np.minimum(np.arange(last + 1), end[:, None])  # each step's state, held from the end
-    return result, {
-        **recorder.pop(),
-        "states": e_states[np.arange(len(end))[:, None], held],
-        "success_env_step": np.where(succ, end, -1),
-        "successes": np.asarray(succ, bool),
-        "margin": np.asarray(result["margin"]),
-        "goal_states": ws.state_g,
-    }
+    fs = ev.frameskip
+    executed = ev.preprocessor.denormalize_actions(  # as eval_actions steps the envs
+        rearrange(actions.detach().cpu(), "b t (f d) -> b (t f) d", f=fs)
+    ).numpy()
+    ends = e_states[:, fs::fs]  # each replan's last state
+    reached = [ws.env.eval_state(ws.state_g, ends[:, r])["success"] for r in range(ends.shape[1])]
+    rows = []
+    for call in sorted(recorder.pop(), key=lambda c: (c["goal"], c["step"])):
+        g, r = call["goal"], call["step"]
+        rows.append(
+            {
+                "episode": g,
+                "step": r,
+                "goal": ws.state_g[g],
+                "start": ev.state_0[g],  # prepare's, as eval_actions replays from it
+                "seed": ev.seed[g],
+                "states": e_states[g, r * fs : (r + 1) * fs + 1],
+                "actions": executed[g, r * fs : (r + 1) * fs],
+                "reached": bool(reached[r][g]),
+                "planned": True,
+                **{k: v for k, v in call.items() if k.startswith("cem_")},
+            }
+        )
+    return result, stack(rows)
 
 
 def read_successes(run_dir):

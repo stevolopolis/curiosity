@@ -42,7 +42,7 @@ class CEMPlanner(BasePlanner):
         self.eval_every = eval_every
         self.logging_prefix = logging_prefix
         self.rollout_batch = rollout_batch  # samples per wm.rollout call: whole goals, >= 1
-        self.recorder = None  # takes each scored batch and the plan (online/cem_log.py)
+        self.recorder = None  # takes each scored batch and the plan (online/trajectory.py)
 
     def init_mu_sigma(self, obs_0, actions=None):
         """

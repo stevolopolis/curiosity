@@ -21,8 +21,8 @@ reset: never                  # never: one world, each target starting where the
 max_action: null              # px: cap on each env action's PD-target displacement in the
                               # planning policies' CEM samples, plans and random draws
                               # (cap_projection); null: uncapped. The eval's MPC stays uncapped
-record_cem: false             # log every CEM call's candidates, scores and plan to
-                              # cem_log/ (online/cem_log.py)
+record_trajectory: true       # a row per loop step to trajectory/: states, actions, contacts,
+                              # kicks, the goal check, CEM's candidates (online/trajectory.py)
 
 eval:                         # the held-out losses and the checkpoints
   every: 200                  # steps: held-out losses and a checkpoint at step 0, every k, the

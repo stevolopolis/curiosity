@@ -31,10 +31,12 @@ and merged like any other change.
   and the env steps with a contact (`explore/contact_steps`). At step 0, every `eval.every` steps
   and at the last (the `eval` block), it logs them on each stage's held-out segments and saves a
   checkpoint in the released format; `eval.every: null` keeps step 0's held-out terms alone. It also
-  saves video clips of the stream. `reset` picks how the world runs: `never` (the default) runs
-  one world, each target starting where the last ended; there the loop clips each action into
-  the arena and puts back a block pushed out through a wall. `per_task` restarts the env at each
-  target's start state and empties the buffer.
+  saves video clips of the stream, and by default its trajectory (`record_trajectory`;
+  `online/trajectory.py`): a row per loop step in `trajectory/steps<first>-<last>.npz`, about
+  0.5 GB per 10k steps of a CEM policy, a few MB for contact. `reset` picks how the world runs:
+  `never` (the default) runs one world, each target starting where the last ended; there the
+  loop clips each action into the arena and puts back a block pushed out through a wall.
+  `per_task` restarts the env at each target's start state and empties the buffer.
   An experiment's settings are `conf/online/experiment/<experiment>/<name>.yaml`, run as
   `+experiment=<experiment>/<name>`, e.g. `+experiment=exploration/frozen policy=infogain
   environment=square`.
@@ -44,7 +46,8 @@ and merged like any other change.
   one job per step, or with `step=watch` one job that scores each checkpoint as it is saved
   until the run is done (Hydra; `conf/online/eval.yaml`). Each row keeps every goal's success,
   final env state and log margin. With `step=null` it prints the run's table: successes and the
-  mean margin per step, with a paired sign test against step 0.
+  mean margin per step, with a paired sign test against step 0. It writes the eval's trajectory,
+  `<run_dir>/success/step<k>.trajectory.npz`, only with `record_trajectory=true`.
 - `online/`: their plug-ins and helpers.
   - `policies.py`: the data-collection policies: `GoalPolicy` (CEM toward the target's goal
     frame), `RandomPolicy`, `ContactPolicy` (scripted contact play: pick an object, go behind
@@ -92,6 +95,9 @@ and merged like any other change.
     forward, as the update skips it) and on held-out segments, and the held-out latents' std and
     effective rank.
   - `video.py`: the stream's clips, with the task's goal drawn in.
+  - `trajectory.py`: a run's trajectory, a row per model step (states, actions, the goal check,
+    contacts, kicks, CEM's candidates and plan), and its loader, which also reads an older run's
+    `stream.jsonl`. With the run's config, a row's `start` and `seed` replay the env bit for bit.
   - `success.py`: the success eval's workspace on (start, goal) state pairs; per goal, success,
     the final state and the log margin; and the paired sign test against step 0.
 - `analysis/`: scripts that read online runs' outputs (run dirs given as arguments):

@@ -20,10 +20,10 @@ the frames so far, with the task's goal drawn in, go to video/env_step<k>.mp4 an
 success into it while it trains; WANDB_MODE=disabled or offline keeps that mode instead.
 <run_dir>/done marks the end, just before the wandb run finishes. A policy with an update method
 trains its own models after each update that trains the world model, on the same batch
-(online/curiosity.py's disagree_ensemble); the row logs what it returns. With record_cem, each
-CEM call of the policy goes to cem_log/steps<first>-<last>.npz, CEM_CALLS_PER_FILE calls a file
-(online/cem_log.py: every iteration's candidates, their scores and the plan); a policy without
-CEM records nothing.
+(online/curiosity.py's disagree_ensemble); the row logs what it returns. With record_trajectory
+(on by default), each loop step's row goes to trajectory/steps<first>-<last>.npz,
+TRAJECTORY_STEPS_PER_FILE steps a file (online/trajectory.py: the states, actions, contacts and
+kicks, the goal check and, where CEM planned, its candidates, their scores and the plan).
 
 `reset` picks how the world runs:
 - per_task: each target restarts the env at its start state, in its stage's world; the buffer
@@ -53,18 +53,18 @@ import torch
 import wandb
 from omegaconf import OmegaConf
 
-from online.cem_log import CEMRecorder
 from online.environment import clear_change, load, stage_world, to_prepare, validate
 from online.evals import buffer_losses, heldout_losses
 from online.policies import clip_to_arena, put_back
 from online.stream import model_segment, probe_segments, stream_targets
+from online.trajectory import CEMRecorder, stack
 from online.video import StreamVideo
 from plan import ALL_MODEL_KEYS, load_model, segments_dset
 from preprocessor import Preprocessor
 from utils import aggregate_dct, seed
 
 log = logging.getLogger(__name__)
-CEM_CALLS_PER_FILE = 500  # record_cem: CEM calls per cem_log file, ~24 MB
+TRAJECTORY_STEPS_PER_FILE = 500  # record_trajectory: loop steps per file, ~24 MB with CEM
 
 
 def _grad_norm(params):
@@ -199,11 +199,12 @@ def main(cfg: OmegaConf):
     video = StreamVideo(cfg.video.every, cfg.policy.name, cfg.environment.name)
 
     def where():
-        """The loop step in progress and the agent as it stands, at a CEM call."""
-        return step + 1, [env.agent.position], [env.agent.velocity]
+        """The loop step in progress and the agent's proprio as the env runs from it, at a CEM
+        call: its row's states[0]."""
+        return step + 1, obs["proprio"][None]
 
-    recorder = None
-    if cfg.record_cem and hasattr(policy, "cem"):  # a policy without CEM records nothing
+    recorder, rows = None, []  # record_trajectory: the CEM calls; the rows not yet saved
+    if cfg.record_trajectory and hasattr(policy, "cem"):  # a policy without CEM: no cem_*
         recorder = CEMRecorder(env, preprocessor, frameskip, where, clip=not per_task)
         policy.cem.recorder = recorder
 
@@ -286,12 +287,12 @@ def main(cfg: OmegaConf):
             row.update(policy.update(trainer, obs_seqs, act_seqs))
         return row
 
-    def save_calls():
-        """Save the CEM calls recorded so far, named by their first and last loop steps."""
-        calls = recorder.pop()
-        path = run_dir / "cem_log" / f"steps{calls['step'][0]}-{calls['step'][-1]}.npz"
-        _save_npz(path, calls)
-        log.info(f"Saved {path} ({len(calls['step'])} CEM calls)")
+    def save_trajectory():
+        """Save the rows so far, named by their first and last loop steps, and forget them."""
+        path = run_dir / "trajectory" / f"steps{rows[0]['step']}-{rows[-1]['step']}.npz"
+        _save_npz(path, stack(rows))
+        log.info(f"Saved {path} ({len(rows)} steps)")
+        rows.clear()
 
     def save_video(clip, step):
         t0 = time.perf_counter()
@@ -334,13 +335,14 @@ def main(cfg: OmegaConf):
         states, executed, chunk_losses, interventions = [state], [], [], []  # the stream record
         contacts, agent_contacts, block_contacts, touched, kicks = [], [], [], [], []
         for chunk in range(n_chunks):
-            frames, env_actions, jumped = [obs], [], False
+            frames, env_actions, infos, jumped = [obs], [], [], False
             for _ in range(frameskip):
                 env_action = policy.act(env, obs)
                 if not per_task:
                     env_action = clip_to_arena(env, env_action)
                 obs, _, _, info = env.step(env_action)
                 state = info["state"]
+                infos.append(info)
                 contacts.append(info.get("n_contacts"))  # PushTEnv's; other envs lack it
                 agent_contacts.append(info.get("agent_contacts"))
                 block_contacts.append(info.get("block_contacts"))
@@ -403,8 +405,30 @@ def main(cfg: OmegaConf):
             if step % cfg.update_every == 0:  # a skipped step keeps the video's last loss
                 loss = chunk_losses[-1]
             evaluate(step, target_idx)
-            if recorder is not None and len(recorder.calls) >= CEM_CALLS_PER_FILE:
-                save_calls()
+            if cfg.record_trajectory:  # the step's row, with its CEM call's fields if it planned
+                calls = recorder.pop() if recorder is not None else []
+                assert len(calls) <= 1 and all(c["step"] == step for c in calls), calls
+                traj_row = {
+                    "episode": target_idx,
+                    "step": step,
+                    "stage": stage,
+                    "goal": goal,
+                    "start": start,
+                    "seed": cfg.seed,
+                    "states": np.stack(states[-frameskip - 1 :]),
+                    "actions": np.stack(env_actions),
+                    "reached": bool(env.eval_state(goal, states[-1])["success"]),
+                    "planned": bool(calls),
+                    **{k: v for c in calls for k, v in c.items() if k.startswith("cem_")},
+                }
+                if "agent_contacts" in infos[0]:  # PushTEnv's; other envs lack them
+                    traj_row.update(
+                        contacts=np.asarray([i["agent_contacts"] for i in infos], np.int32),
+                        kicks=np.asarray([i["kicks"] for i in infos], np.float32),
+                    )
+                rows.append(traj_row)
+                if len(rows) == TRAJECTORY_STEPS_PER_FILE:
+                    save_trajectory()
         stream_row = {  # replaying the float32 actions from init_state re-renders the frames
             "target": target_idx,
             "shape": ", ".join(o["shape"] for o in worlds[stage]["objects"]),  # its label
@@ -435,8 +459,8 @@ def main(cfg: OmegaConf):
     clip = video.flush()  # the last, partial segment
     if clip:
         save_video(clip, step)
-    if recorder is not None and recorder.calls:  # the last, partial file
-        save_calls()
+    if rows:  # the last, partial file
+        save_trajectory()
     for f in files.values():
         f.close()
     (run_dir / "done").touch()  # mark the end before finishing: evals finish the run from here
