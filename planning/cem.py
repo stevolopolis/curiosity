@@ -104,7 +104,7 @@ class CEMPlanner(BasePlanner):
             goals = goals[torch.as_tensor(active, device=self.device)]
         chunk = max(1, self.rollout_batch // self.num_samples)  # goals per wm.rollout
 
-        dns = None  # DNS search's state per goal: its parents and its best candidate
+        dns = None  # DNS search's state per goal: parents, the children's Gaussians, the best
         for i, h in enumerate(tqdm(self._horizons())):
             mu, sigma = mu[:, :h], sigma[:, :h]  # a shorter iteration keeps the plan's prefix
             noise = torch.stack([  # one draw per goal, as the per-goal loop drew
@@ -114,14 +114,15 @@ class CEMPlanner(BasePlanner):
             if dns is None:
                 action = noise.to(self.device) * sigma[:, None] + mu[:, None]
                 action[:, 0] = mu  # optional: make the first one mu itself
-            else:  # DNS: child c perturbs parent c mod topk; the best is kept as a parent
-                parent = dns["action"][:, torch.arange(self.num_samples) % self.topk]
-                action = noise.to(self.device) * sigma[:, None] + parent
+            else:  # DNS: each child from its Gaussian (_dns_step); child 0 is CEM's mean
+                action = noise.to(self.device) * dns["sd"] + dns["center"]
+                action[:, 0] = dns["center"][:, 0]
             if project is not None:
                 action = project(action)
             if self.dns_k is not None and dns is None:
                 dns = {"action": action[:, :1].repeat(1, self.topk, 1, 1), "loss": None,
-                       "desc": None, "best": mu.clone(), "sigma": sigma.clone()}
+                       "desc": None, "best": mu.clone(), "center": action.clone(),
+                       "sd": torch.ones_like(action)}
             losses = []
             for c in range(0, len(goals), chunk):
                 g = goals[c : c + chunk]
@@ -136,7 +137,7 @@ class CEMPlanner(BasePlanner):
                     sigma[g] = topk_action.std(dim=1)
                 else:
                     elite, competition = self._dns_step(dns, g, action[g], loss, carry=i > 0)
-                    mu[g], sigma[g] = dns["best"][g], dns["sigma"][g]
+                    mu[g], sigma[g] = dns["best"][g], dns["sd"][g, 0]
                 if self.recorder is not None:  # copy the batch scored off the path
                     self.recorder.record(g, action[g], loss, elite=elite, dns=competition)
                 losses.append(loss.min(dim=1, keepdim=True).values)
@@ -176,14 +177,17 @@ class CEMPlanner(BasePlanner):
             self._descriptor = z.flatten(1).float()
 
     def _dns_step(self, dns, g, action, loss, carry):
-        """DNS search's selection for goals g. The pool: this iteration's candidates action
-        (G, n, T, A), with their losses (G, n), after the parents kept last iteration (carry).
-        Fitness is minus the loss. Each candidate's competition score is its mean descriptor
-        distance to its dns_k nearest candidates at least as fit (_competition). The parents:
-        the top k by competition score among the candidates at or above the pool's median
-        fitness, ties broken by fitness, the fittest always first; the fittest is the best
-        candidate. sigma, the children's noise: per dim, the root mean square offset of the top
-        k by fitness from their nearest other parent, so each mode keeps its own spread.
+        """DNS search's step for goals g. The pool: this iteration's candidates action
+        (G, n, T, A), with their losses (G, n), after the parents kept last iteration (carry),
+        which keep their losses: the model is fixed within a call.
+        - Fitness: minus the loss (NaN: -inf). Competition score: the mean descriptor distance
+          to the dns_k nearest candidates at least as fit (_competition).
+        - Parents: the top k by competition score, ties broken by fitness, the fittest always
+          first. The fittest is the best candidate, the plan returned.
+        - Children: the first half from CEM's Gaussian, the mean and std of the pool's top k by
+          fitness (the elites), child 0 its mean; the second half from the parents' niches in
+          turn (_children): each elite joins its nearest parent by descriptor, and a niche is
+          the Gaussian of its parent and its elites, or its parent with the elites' std.
         Returns which of this iteration's candidates became parents (G, n) and their
         competition scores (G, n)."""
         if self._descriptor is None:
@@ -196,7 +200,7 @@ class CEMPlanner(BasePlanner):
             action, loss, desc = (torch.cat([dns[k][g], x], dim=1)
                                   for k, x in (("action", action), ("loss", loss),
                                                ("desc", desc)))
-        fitness = -loss
+        fitness = (-loss).nan_to_num(nan=-torch.inf)  # a NaN score is never the best
         competition = _competition(fitness, desc, self.dns_k)
         rows = torch.arange(len(g), device=self.device)[:, None]
         by_fitness = torch.argsort(fitness, dim=1, descending=True, stable=True)
@@ -207,7 +211,11 @@ class CEMPlanner(BasePlanner):
         dns["action"][g], dns["loss"][g], dns["desc"][g] = (
             action[rows, keep], loss[rows, keep], desc[rows, keep])
         dns["best"][g] = action[rows[:, 0], by_fitness[:, 0]]
-        dns["sigma"][g] = _offset_rms(action, by_fitness[:, : self.topk], keep)
+        elites = by_fitness[:, : self.topk]
+        owner = torch.cdist(desc[rows, elites], desc[rows, keep],
+                            compute_mode="donot_use_mm_for_euclid_dist").argmin(dim=-1)
+        dns["center"][g], dns["sd"][g] = _children(action[rows, keep], action[rows, elites],
+                                                   owner, self.num_samples)
         new = loss.shape[1] - self.num_samples  # this iteration's candidates start here
         elite = _mask(loss, keep)[:, new:]
         return elite, competition[:, new:]
@@ -255,16 +263,28 @@ def _mask(x, idx):
     return torch.zeros_like(x, dtype=torch.bool).scatter_(1, idx, True)
 
 
-def _offset_rms(action, elite, parent):
-    """Per goal, the root mean square, per (step, dim), of each elite's actions (action[elite],
-    (G, k, T, A)) less those of its nearest parent (Euclidean, over the whole plan) other than
-    itself: (G, T, A)."""
-    rows = torch.arange(len(action), device=action.device)[:, None]
-    a_e, a_p = action[rows, elite].flatten(2), action[rows, parent].flatten(2)
-    dist = torch.cdist(a_e, a_p, compute_mode="donot_use_mm_for_euclid_dist")
-    dist = dist.masked_fill(elite[:, :, None] == parent[:, None, :], torch.inf)
-    nearest = a_p[rows, dist.argmin(dim=-1)]
-    return (a_e - nearest).pow(2).mean(dim=1).sqrt().view(action.shape[0], *action.shape[2:])
+def _children(parents, elites, owner, n):
+    """The Gaussians of n children (_dns_step): their means and stds, (G, n, T, A) each.
+    Children 0 .. n/2 - 1 draw from CEM's Gaussian, the elites' (G, k, T, A) mean and std; the
+    rest from the parents' (G, p, T, A) niches in turn. A niche holds its parent and the elites
+    whose nearest parent it is (owner, (G, k)): their mean and std, or the parent with the
+    elites' std when it holds no elite."""
+    G, p = parents.shape[:2]
+    mean, std = elites.mean(dim=1), elites.std(dim=1)  # CEM's refit
+    members = torch.cat([parents, elites], dim=1)
+    niche = torch.cat([torch.arange(p, device=owner.device).expand(G, -1), owner], dim=1)
+    one = torch.ones_like(niche, dtype=members.dtype)
+    count = one.new_zeros(G, p).scatter_add_(1, niche, one)[:, :, None, None]  # >= 1
+    idx = niche[:, :, None, None].expand_as(members)
+    n_mean = torch.zeros_like(parents).scatter_add_(1, idx, members) / count
+    square = torch.zeros_like(parents).scatter_add_(1, idx, members**2)
+    n_var = (square - count * n_mean**2) / (count - 1).clamp_min(1)  # unbiased, as torch.std
+    n_std = torch.where(count > 1, n_var.clamp_min(0).sqrt(), std[:, None])
+    half = n // 2
+    turn = torch.arange(n - half, device=owner.device) % p
+    center = torch.cat([mean[:, None].expand(-1, half, -1, -1), n_mean[:, turn]], dim=1)
+    sd = torch.cat([std[:, None].expand(-1, half, -1, -1), n_std[:, turn]], dim=1)
+    return center, sd
 
 
 def _competition(fitness, desc, k):

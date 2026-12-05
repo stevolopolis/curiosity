@@ -6,8 +6,8 @@
 - A schedule scores each iteration's candidates over its own horizon, keeps the prefix of the
   elites' mu and sigma, and returns the last iteration's plan; the exploration CEMs score as
   many predicted tokens as the batch has actions.
-- DNS keeps the fittest candidate and returns it; on a two-mode toy its parents keep both modes,
-  where CEM's one Gaussian ends in one.
+- DNS keeps the fittest candidate and returns it; on a two-mode toy its children keep both
+  modes, where CEM's one Gaussian ends in one; at the plan's size it refines near CEM.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -268,13 +268,39 @@ def test_dns_keeps_both_modes_and_returns_the_fittest_candidate():
     assert torch.equal(plan[0], every[_two_modes(every).argmax()])  # the fittest, returned
     _, last = dns.batches[-1]
     x = last[0, :, 0, 0]  # the last iteration's children sit around the parents
-    assert ((x - 2).abs() < 0.5).sum() >= 20 and ((x + 2).abs() < 0.5).sum() >= 20
+    assert ((x - 2).abs() < 0.5).sum() >= 5 and ((x + 2).abs() < 0.5).sum() >= 5
 
     cem = _ToyCEM(_two_modes, **_kwargs(horizon=1))
     torch.manual_seed(0)
     cem.plan(_obs(), _obs())
     x = cem.batches[-1][1][0, :, 0, 0]  # CEM's one Gaussian: one mode left
     assert min(((x - 2).abs() < 0.5).sum(), ((x + 2).abs() < 0.5).sum()) == 0
+
+
+@pytest.mark.parametrize("target", [1.0, 2.0])
+def test_dns_refines_near_cem_at_the_plan_size(target):
+    """5 model steps x 10 action dims, as the exploration CEM plans: from the warm start 0 (loss
+    50 or 200), DNS cuts the loss by 70% or more, within 3 x CEM's; children of far-apart
+    parents with their spread as noise stayed at the warm start (#77's review)."""
+    losses = {}
+    for dns_k in (None, 3):
+        cem = _ToyCEM(lambda a: -((a - target) ** 2).sum(dim=(-1, -2)),
+                      **_kwargs(action_dim=10, dns_k=dns_k))
+        torch.manual_seed(0)
+        plan, _ = cem.plan(_obs(), _obs())
+        losses[dns_k] = float(((plan - target) ** 2).sum())
+    assert losses[3] < 3 * losses[None] + 1 and losses[3] < 0.3 * 50 * target**2
+
+
+def test_dns_never_returns_a_nan_scored_candidate():
+    def score(action):  # NaN for a third of the candidates
+        s = _peak(action)
+        return s.masked_fill(torch.arange(len(s)) % 3 == 1, float("nan"))
+
+    cem = _ToyCEM(score, **_kwargs(dns_k=3))
+    torch.manual_seed(0)
+    plan, _ = cem.plan(_obs(), _obs())
+    assert plan.isfinite().all() and _peak(plan).isfinite().all()
 
 
 def test_dns_draws_as_cem_does_and_scores_as_many_candidates():

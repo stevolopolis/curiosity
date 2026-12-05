@@ -288,8 +288,9 @@ def test_the_head_estimate_sits_on_its_own_row(runs):
 
 
 def test_wandb_logs_the_spec_keys_alone(runs):
-    """Per update, the train/* terms and prederror's head loss; per held-out file, each term and
-    the latents' statistics of the stage."""
+    """Per update, the train/* terms, prederror's head loss and its CEM's running cost (cem/*);
+    per held-out file, each term and the latents' statistics of the stage."""
+    cem = {f"cem/{k}" for k in ("calls", "candidates", "model_steps", "seconds")}
     _, probe = runs["prederror"]
     held = {"step"} | {f"heldout/stage0/{k}" for k in
                        ("z_loss", "z_visual_loss", "z_proprio_loss",
@@ -298,7 +299,8 @@ def test_wandb_logs_the_spec_keys_alone(runs):
     rows = [set(keys) for keys in probe["wandb"]]
     assert rows.count(held) == 3  # steps 0, 4 and 8
     trained = [r for r in rows if r != held]
-    assert all(r <= TRAIN_KEYS | {"policy/prederror/head_loss"} for r in trained)
+    assert all(r <= TRAIN_KEYS | {"policy/prederror/head_loss"} | cem for r in trained)
+    assert all(cem <= r for r in trained if TRAIN_KEYS <= r)  # every update logs the cost
     assert sum(TRAIN_KEYS <= r for r in trained) >= 4  # updates, once the buffer holds a window
     assert sum("policy/prederror/head_loss" in r for r in trained) == 7  # each training's
     _, probe = runs["kick"]  # contact: no policy keys
