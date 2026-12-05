@@ -91,3 +91,28 @@ def test_latent_mse_is_the_objectives_components_and_zero_at_the_goal():
     assert mse["visual"].std() > 0  # the frames differ
     self_ = L.latent_mse(wm, pre, {k: np.asarray(v)[None] for k, v in goal.items()}, goal, "cpu")
     assert self_["visual"].tolist() == [0.0] and self_["proprio"].tolist() == [0.0]
+
+
+def test_the_components_reproduce_the_evals_goal_latent_dist_and_a_changed_one_fails():
+    """#72's goal_latent_dist (objective_fn_last at plan_cfg's alpha, per state of each row)
+    against visual + alpha * proprio; alpha read from the eval's plan_cfg (default: 1)."""
+    sim = _sim()
+    table = _eval_table(sim)
+    rows = L.goal_rows(table, 7)
+    obses, _, _ = L.replay(sim, table, rows)
+    goal = L.goal_obs(sim, table, rows)
+    wm, pre = _WM(), _Pre()
+    mse = L.latent_mse(wm, pre, obses, goal, "cpu")
+    alpha = L.eval_alpha("no/such/dir/step10.npz")  # no variant config: eval.yaml's plan_cfg
+    assert alpha == 1.0
+    z = wm.encode_obs(pre.transform_obs({k: np.asarray(v)[:, None] for k, v in obses.items()}))
+    zg = wm.encode_obs(pre.transform_obs({k: np.asarray(v)[None, None] for k, v in goal.items()}))
+    with torch.no_grad():
+        dist = create_objective_fn(alpha, 2, "last")(z, {k: v.expand_as(z[k]) for k, v in
+                                                         zg.items()}).numpy().astype(np.float32)
+    table["goal_latent_dist"] = np.stack([dist[r * FS : (r + 1) * FS + 1] for r in range(3)])
+    assert L.objective_gap(table, rows, mse, alpha) < 1e-5
+    table["goal_latent_dist"][1, 3] *= 1.01  # negative control: one state's value off by 1%
+    assert L.objective_gap(table, rows, mse, alpha) == pytest.approx(0.01 / 1.01, rel=1e-3)
+    del table["goal_latent_dist"]
+    assert np.isnan(L.objective_gap(table, rows, mse, alpha))
