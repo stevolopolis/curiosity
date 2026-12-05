@@ -330,7 +330,8 @@ class _CuriosityPolicy(_ChunkPolicy):
 
     def _train(self):
         """train_steps Adam steps, each on a batch of the replay (all of it while smaller).
-        Returns their mean loss, a detached tensor on the heads' device: no sync."""
+        Returns their mean loss, a detached tensor on the heads' device (no sync); None for no
+        steps."""
         losses = []
         for _ in range(self.train_steps):
             idx = torch.randperm(self._replay_len(), generator=self._rng)[: self.batch_size]
@@ -339,7 +340,7 @@ class _CuriosityPolicy(_ChunkPolicy):
             loss.backward()
             self.optimizer.step()
             losses.append(loss.detach())
-        return torch.stack(losses).mean()
+        return torch.stack(losses).mean() if losses else None
 
     def _predict(self, z, n, predictor=None):
         """z_hat: visual_prop of the prediction at the last real frame of each window z,
@@ -362,8 +363,8 @@ class PredErrorPolicy(_CuriosityPolicy):
     observe returns the stats of the training at the chunk's start, once: the mean loss of its
     steps (policy/head_loss), and on the transition it recorded (the previous chunk's) the log
     error under the current model (policy/pred_error) and the head's estimate of it before the
-    steps (policy/pred_error_head), held out from the head. The loop logs them on the chunk's
-    row: the pair is one row behind that row's contact count."""
+    steps (policy/pred_error_head), held out from the head; no head_loss without steps. The
+    loop logs them on the chunk's row: the pair is one row behind that row's contact count."""
 
     def __init__(self, **kwargs):
         super().__init__(n_heads=1, out_dim=1, **kwargs)
@@ -379,13 +380,8 @@ class PredErrorPolicy(_CuriosityPolicy):
         super().observe(obs_buffer, act_buffer)
         if self._stats is None:
             return {}
-        head_loss, error, estimate = torch.stack(self._stats).tolist()  # one sync per training
-        self._stats = None
-        return {
-            "policy/head_loss": head_loss,
-            "policy/pred_error": error,
-            "policy/pred_error_head": estimate,
-        }
+        stats, self._stats = self._stats, None
+        return dict(zip(stats, torch.stack(list(stats.values())).tolist()))  # one sync
 
     def _drop_transition(self):
         """As the parent does; the frames past the newest window can join no window now, as
@@ -423,15 +419,17 @@ class PredErrorPolicy(_CuriosityPolicy):
 
     def _train(self):
         """Encode the store once for the chunk's batches; take the newest transition's log error
-        and the head's estimate of it; then train as the parent does. Keeps the three for
-        observe."""
+        and the head's estimate of it; then train as the parent does. Keeps them, and the mean
+        loss if any step ran, for observe."""
         self._tokens = self._encode_store()
         x, error = self._batch(self._end.new_tensor([len(self._end) - 1]))  # the newest
         with torch.no_grad():
             estimate = self.heads[0](x)  # before this call's steps: held out from the head
         loss = super()._train()
         self._tokens = None  # stale after the next update
-        self._stats = (loss, error[0, 0], estimate[0, 0])
+        self._stats = {"policy/pred_error": error[0, 0], "policy/pred_error_head": estimate[0, 0]}
+        if loss is not None:  # none without steps (train_steps 0)
+            self._stats["policy/head_loss"] = loss
 
     @torch.no_grad()
     def _encode_store(self):

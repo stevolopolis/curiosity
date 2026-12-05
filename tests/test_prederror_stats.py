@@ -1,11 +1,11 @@
-"""PredErrorPolicy's observe returns, once per training at a chunk start, its head's mean loss
-and, on the transition just recorded, the current model's log one-step prediction error and the
-head's estimate of it before that training's Adam steps. Taking them draws from no RNG and feeds
-nothing back: the actions match, bit for bit, those of the code before them, whose training kept
-no stats. The run starts with random draws and plans with the release's CEM once the replay
-holds MIN_REPLAY transitions. The world model is a tiny VWorldModel on the CPU: the release's
-proprio and action embeddings, a linear encoder and a frame-causal predictor with dropout, in
-eval mode as the loop runs it.
+"""PredErrorPolicy's observe returns, once per training at a chunk start, the mean loss of that
+training's Adam steps (none without steps) and, on the transition just recorded, the current
+model's log one-step prediction error and the head's estimate of it before the steps. Taking them
+draws from no RNG and feeds nothing back: the actions match, bit for bit, those of the code before
+them, its training loop included. The run starts with random draws and plans with the release's
+CEM once the replay holds MIN_REPLAY transitions. The world model is a tiny VWorldModel on the
+CPU: the release's proprio and action embeddings, a linear encoder and a frame-causal predictor
+with dropout, in eval mode as the loop runs it.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -21,7 +21,7 @@ import torch.nn as nn
 from datasets.pusht_dset import ACTION_MEAN, ACTION_STD, PROPRIO_MEAN, PROPRIO_STD
 from models.proprio import ProprioceptiveEmbedding
 from models.visual_world_model import VWorldModel
-from online.curiosity import PredErrorPolicy, _CuriosityPolicy
+from online.curiosity import PredErrorPolicy
 from preprocessor import Preprocessor
 
 FRAMESKIP, SIDE, EMB = 5, 8, 8  # env steps per chunk; image side, px; visual token dims
@@ -55,12 +55,27 @@ class _Predictor(nn.Module):
         return self.net(mean)
 
 
+class _Recording(PredErrorPolicy):
+    """PredErrorPolicy keeping each Adam step's loss in losses, which the run empties per
+    chunk."""
+
+    def _loss(self, x, y):
+        loss = super()._loss(x, y)
+        self.losses.append(float(loss))
+        return loss
+
+
 class _StatsFree(PredErrorPolicy):
-    """PredErrorPolicy's training as it was before its stats."""
+    """PredErrorPolicy's training as it was before its stats, the base class's loop included."""
 
     def _train(self):
         self._tokens = self._encode_store()
-        _CuriosityPolicy._train(self)
+        for _ in range(self.train_steps):
+            idx = torch.randperm(self._replay_len(), generator=self._rng)[: self.batch_size]
+            loss = self._loss(*self._batch(idx.to(self.device)))
+            self.optimizer.zero_grad()
+            loss.backward()
+            self.optimizer.step()
         self._tokens = None
 
 
@@ -85,17 +100,18 @@ def _obs(pos):
 
 
 def _expected(policy, head):
-    """The newest transition's log error under the current model, and head's estimate of it."""
+    """The newest transition's log error under the current model, head's estimate of it, and
+    the mean of the chunk's recorded losses."""
     policy._tokens = policy._encode_store()
     x, error = policy._batch(policy._end.new_tensor([len(policy._end) - 1]))
     policy._tokens = None
     with torch.no_grad():
-        return float(error), float(head(x))
+        return float(error), float(head(x)), np.mean(policy.losses or [np.nan])
 
 
-def _run(cls, read_stats):
+def _run(cls, train_steps):
     """CHUNKS chunks of cls, each env action moving the agent 100 px per unit: the env actions,
-    and per chunk with stats, observe's and their expected error and estimate."""
+    and per chunk with stats, observe's and their expected values."""
     torch.manual_seed(0)  # the world model's init and CEM's draws
     policy = cls(
         wm=_wm(),
@@ -103,28 +119,32 @@ def _run(cls, read_stats):
                                   PROPRIO_STD, lambda x: x),
         frameskip=FRAMESKIP, action_dim=2 * FRAMESKIP, seed=0,
         plan_cfg="adajepa_plan_cem_pushobj.yaml", hidden=16, replay_size=2000,
-        min_replay=MIN_REPLAY, train_steps=4, batch_size=256, lr=1e-3, warmup=0,
+        min_replay=MIN_REPLAY, train_steps=train_steps, batch_size=256, lr=1e-3, warmup=0,
         contact={"_target_": "types.SimpleNamespace"},  # no warm-up: never plays
     )
     pos = np.array([256.0, 256.0])
     actions, rows = [], []
     for _ in range(CHUNKS):
-        head = copy.deepcopy(policy.heads[0])  # before the training at this chunk start
+        head, policy.losses = copy.deepcopy(policy.heads[0]), []  # before this chunk's training
         for _ in range(FRAMESKIP):
             actions.append(policy.act(None, _obs(pos)))  # no arena clip nor cap: no env read
             pos = np.clip(pos + 100 * actions[-1], 0, 511)
         stats = policy.observe([None], [None])  # a non-empty buffer: no put-back
-        if read_stats and stats:
+        if stats:
             rows.append((stats, *_expected(policy, head)))
     return np.stack(actions), rows
 
 
-def test_prederror_logs_its_head_and_acts_as_before():
-    actions, rows = _run(PredErrorPolicy, read_stats=True)
-    before, _ = _run(_StatsFree, read_stats=False)
+@pytest.mark.parametrize("train_steps", [4, 0])
+def test_prederror_logs_its_head_and_acts_as_before(train_steps):
+    actions, rows = _run(_Recording, train_steps)
+    before, _ = _run(_StatsFree, train_steps)
     assert np.array_equal(actions, before)  # bit for bit
     assert len(rows) == CHUNKS - 1  # a training at every chunk start past the first
-    for stats, error, estimate in rows:
-        assert set(stats) == KEYS and all(math.isfinite(v) for v in stats.values())
+    keys = KEYS if train_steps else KEYS - {"policy/head_loss"}  # no steps, no loss
+    for stats, error, estimate, loss in rows:
+        assert set(stats) == keys and all(math.isfinite(v) for v in stats.values())
         assert stats["policy/pred_error"] == pytest.approx(error, rel=1e-6)
         assert stats["policy/pred_error_head"] == pytest.approx(estimate, rel=1e-6)
+        if train_steps:  # the mean of the steps' losses
+            assert stats["policy/head_loss"] == pytest.approx(loss, rel=1e-6)
