@@ -57,9 +57,12 @@ load and load_steps. Two groups, a subcommand each.
      20: 101 states), frame s showing state s. Past the goal's last row (reached, or stopped) it
      holds that row's end. So goal g starts at frame g * slot in every eval of that limit.
    A state is drawn in the env of its row's stage: the bodies placed without a physics step, so
-   without contact points, and the env's fixed target hidden. The frame, top down:
+   without contact points, and the env's fixed target hidden. The frame, top down (with --chart
+   contact, the left column; the chart and the legend fill a column as tall on its right, the
+   frame 2 SIZE x (HEADER + TITLE + SIZE)):
    - the header: the env (an eval's checkpoint step beside it), then the loop step and env step,
-     or the goal and env step;
+     or the goal and env step; with --goal, a green square at its top right in every frame of a
+     goal the eval's success field counts, from the goal's first frame;
    - the title: <policy>, seed <s>; with --goal, <policy> (<reached> / <episodes>) over the
      episodes so far, the seed on the right. <path>=<title> puts the title for the policy;
    - the env: with --cem, the row's CEM candidates (its cem_* fields) drawn in ascending score
@@ -74,12 +77,14 @@ load and load_steps. Two groups, a subcommand each.
      from the end of the episode's first row that reached it to the episode's end;
    - a red border for KICK_STEPS env steps after each kick (a run's kicks);
    - the chart, with a cursor at the frame: --chart contact (runs), per object, the share of env
-     steps the agent touches it over the trailing --window loop steps; --chart distance (evals),
+     steps the agent touches it over the trailing --window loop steps, x over the run's
+     configured steps (its config's steps), drawn from the run's start up to the frame's state
+     alone, so parts rendered apart join into one video; --chart distance (evals),
      the distance to the goal over the goal's slot: the agent's and each object's (x, y), px, on
      one plot, and each object's angle but a circle's, degrees, shortest arc, on another, its
      range the goal's angles, min to max, padded; where the eval holds goal_latent_dist, the
      latent distance to the goal per state on a third, log y over whole decades;
-   - a legend, stacked to the video's width.
+   - a legend, stacked to the chart's width.
    The output is an MP4 (H.264, CRF 28, yuv420p), FPS frames a second. --part <k>/<n> writes
    the k-th of n near-equal frame ranges alone, for parallel jobs; ffmpeg's concat demuxer joins
    the parts' MP4s.
@@ -138,10 +143,10 @@ ARENA_PX = 512  # px; the env draws at this size, then resizes to its render_siz
 HEADER, TITLE = 40, 24  # px, the strips' heights: the header's two lines, the title
 LEFT, RIGHT, TOP, BOTTOM, GAP = 34, 14, 20, 22, 26  # px, a chart's margins; GAP between plots
 PW = SIZE - LEFT - RIGHT  # px, a plot's width
-CHART_PH = {1: 98, 2: 70}  # px, a contact plot's height by the env's object count
 PH_DIST, PH_ANGLE, PH_LATENT = 80, 44, 60  # px, the distance, angle and latent plots' heights
 INK, MUTED, HALO, ORANGE = (11, 11, 11), (82, 81, 78), (255, 255, 255), (235, 104, 52)
 GREEN, RED, BORDER = (0, 160, 60), (220, 30, 30), 4  # the reached goal's, a kick's border; px
+BADGE = 4, 20  # px, the success badge's margin from the frame's top right, its side
 LINES = {"agent": "#2a78d6", 0: "#e34948", 1: "#6250d6"}  # the distance lines, by object
 RAMP = np.array([[253, 226, 207], [248, 172, 128], [244, 114, 48], [196, 74, 14],
                  [122, 40, 4]], np.float64)  # the candidates' one-hue ramp, light to dark (RGB)
@@ -593,6 +598,7 @@ class _Column:
         self.fs = self.t["actions"].shape[1]
         cfg = OmegaConf.load(run / ".hydra" / "config.yaml")
         self.env_cfg, self.policy, self.seed = cfg.environment, cfg.policy.name, cfg.seed
+        self.steps = cfg.steps  # the run's loop steps, configured
         self.resets = cfg.get("reset") == "per_task"  # each episode restarts the env
         self.title = title or self.policy
         self.checkpoint = int(self.t["ckpt_step"]) if self.eval else None
@@ -754,22 +760,27 @@ class _Video:
 
     def __init__(self, col, args):
         self.col, self.a, self.fs = col, args, col.fs
-        first = 0 if col.eval else int(np.searchsorted(col.t["step"], args.steps[0]))
-        stage_ = int(col.t["stage"][first])  # the shapes the charts name: the first frame's
+        stage_ = int(col.t["stage"][0])  # the shapes the charts name: the first row's
         self.objects = [o["shape"] for o in stage_world(col.env_cfg, stage_)["objects"]]
         self.y_panels = HEADER + TITLE
-        self.y_chart = self.y_panels + SIZE
-        chart, n = 0, len(self.objects)
-        if args.chart == "contact":
-            chart = TOP + n * CHART_PH[n] + (n - 1) * GAP + BOTTOM
-        elif args.chart == "distance":
-            chart = TOP + PH_DIST + GAP + PH_ANGLE + BOTTOM
-            chart += GAP + PH_LATENT if "goal_latent_dist" in col.t else 0
-        self.y_legend = self.y_chart + chart
         self.rows = self._legend_rows()
-        height = self.y_legend + (6 + 16 * len(self.rows) if self.rows else 0)
-        self.base = np.full((height + height % 2, SIZE, 3), 255, np.uint8)  # even, for yuv420p
-        self._legend(self.base[self.y_legend :])
+        legend = 6 + 16 * len(self.rows) if self.rows else 0
+        if args.chart == "contact":  # the chart, then the legend, in a column right of the env
+            self.x_chart, self.y_chart = SIZE, 0
+            self.y_legend = self.y_panels + SIZE - legend
+            n = len(self.objects)
+            self.ph = (self.y_legend - TOP - BOTTOM - (n - 1) * GAP) // n  # a plot's height
+            width, height = 2 * SIZE, self.y_panels + SIZE
+        else:  # the chart, then the legend, under the env
+            chart = 0
+            if args.chart == "distance":
+                chart = TOP + PH_DIST + GAP + PH_ANGLE + BOTTOM
+                chart += GAP + PH_LATENT if "goal_latent_dist" in col.t else 0
+            self.x_chart, self.y_chart = 0, self.y_panels + SIZE
+            self.y_legend = self.y_chart + chart
+            width, height = SIZE, self.y_legend + legend
+        self.base = np.full((height + height % 2, width, 3), 255, np.uint8)  # even, for yuv420p
+        self._legend(self.base[self.y_legend :, self.x_chart : self.x_chart + SIZE])
         if col.eval:
             if col.t["step"].max() >= col.replans:
                 raise ValueError(f"a goal replans past the eval's max_iter, {col.replans}")
@@ -822,22 +833,19 @@ class _Video:
         _text(img, s, 17, 0.4, MUTED, SIZE - 8 - _text_w(s, 0.4))
         return img
 
-    def _contact_chart(self, i0, i1, plots):
-        """The run's contact chart over the video's loop steps (rows i0..i1), no cursor."""
+    def _contact_chart(self, plots):
+        """The run's contact chart, its axes alone: x over the run's configured loop steps, each
+        object named by its shapes over the run's stages."""
         col = self.col
         img = np.full((self.y_legend - self.y_chart, SIZE, 3), 255, np.uint8)
-        L0, L1 = self.a.steps
-        curves_ = _contact_curves(col, i0, i1, self.fs * self.a.window)
-        x = L0 + np.arange(curves_.shape[1]) / self.fs
-        colour = _rgb(CATEGORICAL[ORDER.index(col.policy)]) if col.policy in ORDER else INK
+        worlds = [stage_world(col.env_cfg, s) for s in range(len(col.env_cfg.curriculum) + 1)]
         for k, plot in enumerate(plots):
-            label = "contact ratio" + (f", {self.objects[k]}" if len(plots) > 1 else "")
+            shapes = dict.fromkeys(w["objects"][k]["shape"] for w in worlds)
+            label = "contact ratio" + (f", {', then '.join(shapes)}" if len(plots) > 1 else "")
             plot.axes(img, label, (0, 0.5, 1))
-            plot.line(img, x, curves_[k], colour)
-        span = L1 + 1 - L0
         steps = (s for e in range(2, 10) for s in (10**e, 25 * 10**e // 10, 5 * 10**e))
-        step = next(s for s in steps if span / s <= 5)  # 100, 250, 500, 1000, ... loop steps
-        plots[-1].xticks(img, [L0] + [t for t in range(step, L1 + 2, step) if t - L0 > step / 2])
+        step = next(s for s in steps if col.steps / s <= 5)  # 100, 250, 500, 1000, ... loop steps
+        plots[-1].xticks(img, list(range(0, col.steps + 1, step)))
         return img
 
     def _distance_chart(self, dist, latent, plots):
@@ -888,16 +896,18 @@ class _Video:
         _text(frame, header[0], 16, 0.45)
         _text(frame, header[1], 33, 0.4, MUTED)
         img = col.render(i, col.t["states"][i, j])
-        frame[self.y_panels : self.y_chart] = self._panel(i, img, cache)
+        frame[self.y_panels : self.y_panels + SIZE, :SIZE] = self._panel(i, img, cache)
         border = bool(col.before[i] or (j == self.fs and col.t["reached"][i]))
-        frame[HEADER : self.y_panels] = self._title(i, border)
-        h = self.y_chart - self.y_panels
+        frame[HEADER : self.y_panels, :SIZE] = self._title(i, border)
         if self.a.goal and border:
-            _box(frame, self.y_panels, 0, h, SIZE, GREEN)
+            _box(frame, self.y_panels, 0, SIZE, SIZE, GREEN)
         if j < self.fs and col.kicked(i, j):
-            _box(frame, self.y_panels, 0, h, SIZE, RED)
+            _box(frame, self.y_panels, 0, SIZE, SIZE, RED)
+        if col.eval and self.a.goal and col.t["success"][col.t["episode"][i]]:  # the badge
+            m, side = BADGE
+            frame[m : m + side, SIZE - m - side : SIZE - m] = GREEN
         for p in plots:
-            p.cursor(frame[self.y_chart : self.y_legend], x, 0)
+            p.cursor(frame[self.y_chart : self.y_legend], x, self.x_chart)
         return frame
 
     def frames(self, lo, hi):
@@ -910,19 +920,31 @@ class _Video:
         i0 = int(np.searchsorted(col.t["step"], L0))  # the row of L0
         if not np.array_equal(col.t["step"][i0 : i0 + L1 - L0 + 1], np.arange(L0, L1 + 1)):
             raise ValueError(f"the run lacks a loop step of {L0}-{L1}")
-        base, plots = self.base.copy(), []
+        base, plots, drawn = self.base.copy(), [], 0  # drawn: the states the chart's curve is to
         if self.a.chart == "contact":
-            n = len(self.objects)
-            ph = CHART_PH[n]
-            plots = [_Plot(TOP + k * (ph + GAP), ph, (L0, L1 + 1), (0, 1)) for k in range(n)]
-            base[self.y_chart : self.y_legend] = self._contact_chart(i0, i0 + L1 - L0, plots)
+            ph = self.ph
+            plots = [_Plot(TOP + k * (ph + GAP), ph, (0, col.steps), (0, 1))
+                     for k in range(len(self.objects))]
+            chart = self._contact_chart(plots)
+            curves_ = _contact_curves(col, 0, len(col.t["step"]) - 1, fs * self.a.window)
+            x = np.append((col.t["step"][:, None] - 1 + np.arange(fs) / fs).ravel(),
+                          col.t["step"][-1])  # each state's loop steps done
+            colour = _rgb(CATEGORICAL[ORDER.index(col.policy)]) if col.policy in ORDER else INK
+            base[self.y_chart : self.y_legend, self.x_chart :] = chart
         cache = {}  # the row's layers
         for f in range(lo, hi):
             L, j = divmod(f, fs)
-            if i0 + L not in cache:
+            i = i0 + L
+            if plots and drawn < fs * i + j:  # the curve on to the frame's state, a segment a call
+                for e in range(drawn, fs * i + j):
+                    for p, c in zip(plots, curves_):
+                        p.line(chart, x[e : e + 2], c[e : e + 2], colour)
+                drawn = fs * i + j
+                base[self.y_chart : self.y_legend, self.x_chart :] = chart
+            if i not in cache:
                 cache = {}
             header = col.env_cfg.name, f"loop step {L0 + L}, env step {j + 1}/{fs}"
-            yield self._frame(base, header, i0 + L, j, L0 + L + j / fs, plots, cache)
+            yield self._frame(base, header, i, j, x[fs * i + j] if plots else 0, plots, cache)
 
     def _eval_frames(self, lo, hi):
         col, fs, S = self.col, self.fs, self.S
