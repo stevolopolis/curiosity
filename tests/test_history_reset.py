@@ -88,7 +88,7 @@ def test_a_jump_drops_the_transition_in_progress(cls):
 @pytest.mark.parametrize("put_back", [False, True])
 def test_a_put_back_drops_the_transition_across_it(cls, put_back):
     policy = _explorer(cls)  # the chunk just executed started at "frame", with "action"
-    policy.device, policy._contact, recorded = "cpu", [], []
+    policy.device, policy._contact, policy._stats, recorded = "cpu", [], None, []
     policy.wm = SimpleNamespace(num_hist=3, encode_obs=lambda obs: {"visual": obs["visual"]})
     policy._score = lambda z, a: torch.zeros(())  # disagree's stats on a joined chunk
     policy._add_frame = lambda obs: policy._frames.append(obs)

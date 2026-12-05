@@ -1,0 +1,130 @@
+"""PredErrorPolicy's observe returns, once per training at a chunk start, its head's mean loss
+and, on the transition just recorded, the current model's log one-step prediction error and the
+head's estimate of it before that training's Adam steps. Taking them draws from no RNG and feeds
+nothing back: the actions match, bit for bit, those of the code before them, whose training kept
+no stats. The run starts with random draws and plans with the release's CEM once the replay
+holds MIN_REPLAY transitions. The world model is a tiny VWorldModel on the CPU: the release's
+proprio and action embeddings, a linear encoder and a frame-causal predictor with dropout, in
+eval mode as the loop runs it.
+
+usage (repo root, ts env, CPU): python -m pytest tests
+"""
+
+import copy
+import math
+
+import numpy as np
+import pytest
+import torch
+import torch.nn as nn
+
+from datasets.pusht_dset import ACTION_MEAN, ACTION_STD, PROPRIO_MEAN, PROPRIO_STD
+from models.proprio import ProprioceptiveEmbedding
+from models.visual_world_model import VWorldModel
+from online.curiosity import PredErrorPolicy, _CuriosityPolicy
+from preprocessor import Preprocessor
+
+FRAMESKIP, SIDE, EMB = 5, 8, 8  # env steps per chunk; image side, px; visual token dims
+CHUNKS, MIN_REPLAY = 8, 3  # chunks 2-3 draw at random, 4-8 plan with CEM
+KEYS = {"policy/head_loss", "policy/pred_error", "policy/pred_error_head"}
+
+
+class _Encoder(nn.Module):
+    """One visual token per frame, linear in its pixels."""
+
+    name, emb_dim = "linear", EMB
+
+    def __init__(self):
+        super().__init__()
+        self.net = nn.Linear(3 * SIDE * SIDE, EMB)
+
+    def forward(self, x):
+        return self.net(x.flatten(1))[:, None]
+
+
+class _Predictor(nn.Module):
+    """Frame-causal, as ViTPredictor's mask makes it with one token per frame: each output reads
+    the mean of the tokens up to its own. ViTPredictor builds its mask on CUDA."""
+
+    def __init__(self, dim):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(dim, dim), nn.Dropout(0.1))
+
+    def forward(self, x):
+        mean = x.cumsum(dim=1) / torch.arange(1, x.shape[1] + 1)[:, None]
+        return self.net(mean)
+
+
+class _StatsFree(PredErrorPolicy):
+    """PredErrorPolicy's training as it was before its stats."""
+
+    def _train(self):
+        self._tokens = self._encode_store()
+        _CuriosityPolicy._train(self)
+        self._tokens = None
+
+
+def _wm():
+    """A VWorldModel as online_train.py leaves it: eval mode, no gradients."""
+    wm = VWorldModel(
+        image_size=SIDE, num_hist=3, num_pred=1, encoder=_Encoder(),
+        proprio_encoder=ProprioceptiveEmbedding(num_frames=1, in_chans=4, emb_dim=10),
+        action_encoder=ProprioceptiveEmbedding(num_frames=1, in_chans=2 * FRAMESKIP, emb_dim=10),
+        decoder=None, predictor=_Predictor(EMB + 20), proprio_dim=10, action_dim=10,
+        concat_dim=1, num_action_repeat=1, num_proprio_repeat=1,
+    )
+    wm.eval()
+    return wm.requires_grad_(False)
+
+
+def _obs(pos):
+    """The agent at pos (px, in [0, 512)): its pixel lit, its position as proprio."""
+    visual = np.zeros((SIDE, SIDE, 3), np.uint8)
+    visual[int(pos[1]) * SIDE // 512, int(pos[0]) * SIDE // 512] = 255
+    return {"visual": visual, "proprio": np.array([*pos, 0.0, 0.0], np.float32)}
+
+
+def _expected(policy, head):
+    """The newest transition's log error under the current model, and head's estimate of it."""
+    policy._tokens = policy._encode_store()
+    x, error = policy._batch(policy._end.new_tensor([len(policy._end) - 1]))
+    policy._tokens = None
+    with torch.no_grad():
+        return float(error), float(head(x))
+
+
+def _run(cls, read_stats):
+    """CHUNKS chunks of cls, each env action moving the agent 100 px per unit: the env actions,
+    and per chunk with stats, observe's and their expected error and estimate."""
+    torch.manual_seed(0)  # the world model's init and CEM's draws
+    policy = cls(
+        wm=_wm(),
+        preprocessor=Preprocessor(ACTION_MEAN, ACTION_STD, None, None, PROPRIO_MEAN,
+                                  PROPRIO_STD, lambda x: x),
+        frameskip=FRAMESKIP, action_dim=2 * FRAMESKIP, seed=0,
+        plan_cfg="adajepa_plan_cem_pushobj.yaml", hidden=16, replay_size=2000,
+        min_replay=MIN_REPLAY, train_steps=4, batch_size=256, lr=1e-3, warmup=0,
+        contact={"_target_": "types.SimpleNamespace"},  # no warm-up: never plays
+    )
+    pos = np.array([256.0, 256.0])
+    actions, rows = [], []
+    for _ in range(CHUNKS):
+        head = copy.deepcopy(policy.heads[0])  # before the training at this chunk start
+        for _ in range(FRAMESKIP):
+            actions.append(policy.act(None, _obs(pos)))  # no arena clip nor cap: no env read
+            pos = np.clip(pos + 100 * actions[-1], 0, 511)
+        stats = policy.observe([None], [None])  # a non-empty buffer: no put-back
+        if read_stats and stats:
+            rows.append((stats, *_expected(policy, head)))
+    return np.stack(actions), rows
+
+
+def test_prederror_logs_its_head_and_acts_as_before():
+    actions, rows = _run(PredErrorPolicy, read_stats=True)
+    before, _ = _run(_StatsFree, read_stats=False)
+    assert np.array_equal(actions, before)  # bit for bit
+    assert len(rows) == CHUNKS - 1  # a training at every chunk start past the first
+    for stats, error, estimate in rows:
+        assert set(stats) == KEYS and all(math.isfinite(v) for v in stats.values())
+        assert stats["policy/pred_error"] == pytest.approx(error, rel=1e-6)
+        assert stats["policy/pred_error_head"] == pytest.approx(estimate, rel=1e-6)
