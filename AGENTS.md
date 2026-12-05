@@ -114,7 +114,10 @@ and merged like any other change.
   `heldout_eval_hanqi.py`: a checkpoint's held-out terms on any held-out file of an
   environment, to `<out>/<file stem>.npz` in the held-out format.
 - `analysis/readout.py`: the readouts of runs, evals and the oracle, from their npz files
-  through `online/trajectory.py`'s loader, a subcommand each (its docstring has the details):
+  through `online/trajectory.py`'s loader, a subcommand each (its docstring has the details).
+  Its outputs go under `results/` (gitignored): figures in `results/figures/`, videos in
+  `results/videos/<experiment>/train/<env>/<policy>/` (with their grids) and
+  `results/videos/<experiment>/eval/<env>/step<k>/`.
   - `figure`: the environment suite's figure, a column per environment and a curve per policy
     (`<policy>:<env>=<run dir> ...`), in six rows, each point on its step's stage. Per
     checkpoint: MPC success, beside the released model's level and the oracle's success per
@@ -149,8 +152,8 @@ and merged like any other change.
 - `datasets/`: dataset loaders, one per env.
 - `tests/`: CPU tests, `python -m pytest tests` from the repo root: every environment meets the
   standard.
-- Checkpoints go in `checkpoints/`, data in `data/`, outputs in `eval_outputs/`; all are
-  gitignored. `README.md` links the downloads.
+- Checkpoints go in `checkpoints/`, data in `data/`, outputs in `eval_outputs/`, readouts in
+  `results/`; all are gitignored. `README.md` links the downloads.
 
 ## Running
 
