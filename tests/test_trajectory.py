@@ -109,9 +109,9 @@ PREDERROR = ["policy=prederror", "environment=square", "steps=8", "chunks_per_ta
              "policy.min_replay=3", "policy.hidden=16", "max_action=50", "eval.every=4"]
 CONTACT = ["policy=contact", "steps=40", "chunks_per_target=10", "eval.every=null"]
 ALTERNATING = ["policy=prederror_contact", "environment=square", "steps=12",
-               "chunks_per_target=4", "policy.min_replay=3", "policy.hidden=16", "max_action=50",
+               "chunks_per_target=3", "policy.min_replay=3", "policy.hidden=16", "max_action=50",
                "eval.every=null", "policy.explore_chunks=2", "policy.contact_chunks=2",
-               "policy.head_contact_only=true"]
+               "policy.head_contact_only=true"]  # targets start at chunks 3 and 6, in contact
 RUNS = {  # online_train.py's overrides, past ckpt_base_path and the run dir
     "prederror": PREDERROR,
     "prederror_plain": PREDERROR + ["record_trajectory=false"],

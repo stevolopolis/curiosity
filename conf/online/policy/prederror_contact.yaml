@@ -10,3 +10,4 @@ contact_chunks: 25            # then chunks of contact play; counted across targ
 head_contact_only: false      # true: the head's Adam steps only at contact chunks' starts, on its
                               # replay of both phases; the world model trains in both either way
 warmup: 0                     # the alternation replaces the warm-up
+# contact play ignores max_action, as prederror's warm-up does: the cap binds explore chunks alone

@@ -384,13 +384,17 @@ class PredErrorPolicy(_CuriosityPolicy):
     estimate, the same transition's realized log error under the same model, the head's
     training target (policy/prederror/realized_log_z_loss), and its visual and proprio parts'
     (realized_log_z_visual_loss, realized_log_z_proprio_loss: the log of the mean squared error
-    over each part's dims): on that chunk's row too, NaN where the estimate is. On this chunk's
+    over each part's dims): on that chunk's row too, NaN where the estimate is. The model has
+    then already taken the update at that chunk's end, on a batch that may hold the transition:
+    an in-sample error, not the one CEM's plan faced. On this chunk's
     row: the head's Adam steps at its start (policy/prederror/head_steps) and whether it was
     contact play (policy/prederror/contact_play). _head_trains gates the steps; the estimate
     and the realized error are taken either way."""
 
     def __init__(self, **kwargs):
         super().__init__(n_heads=1, out_dim=1, **kwargs)
+        if self.wm.concat_dim != 1 or self.wm.proprio_dim < 1:  # one visual token per frame,
+            raise ValueError("prederror needs concat_dim 1 and proprio dims")  # proprio dims last
         self._head_steps = 0  # the head's Adam steps at this chunk's start
         self._store = {}  # the chunk-start frames: visual (uint8), proprio, action executed
         self._end = torch.zeros(0, dtype=torch.long, device=self.device)  # windows' last frames
@@ -525,8 +529,10 @@ class ContactPredErrorPolicy(PredErrorPolicy):
     phase starts a new push from where the agent stands. Both phases' transitions join the head's
     replay, and the loop's buffer, so the world model trains on both. With head_contact_only, the
     head takes its Adam steps only at contact chunks' starts, on that same replay of both
-    phases; the estimate and the realized error of every transition are still taken. It needs
-    warmup 0: the alternation replaces the warm-up."""
+    phases; the estimate and the realized error of every transition are still taken. So the last
+    contact transition, recorded at the next explore chunk's start, first trains the head at the
+    next contact phase. Contact play ignores max_action, as the warm-up does: the cap binds the
+    explore phases alone. It needs warmup 0: the alternation replaces the warm-up."""
 
     def __init__(self, explore_chunks, contact_chunks, head_contact_only=False, **kwargs):
         if explore_chunks < 1 or contact_chunks < 1:

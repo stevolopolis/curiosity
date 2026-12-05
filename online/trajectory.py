@@ -43,7 +43,7 @@ objects; the shapes are a row's):
   prediction error of the row's transition; NaN where it made none. Training, prederror only;
 - policy/prederror/realized_log_z_loss, realized_log_z_visual_loss, realized_log_z_proprio_loss
   () float32: that transition's realized log one-step prediction error under the model the
-  estimate saw (the head's target), and the log of its visual and its proprio dims' mean
+  estimate saw (the head's target; that model has trained on the transition's chunk once), and the log of its visual and its proprio dims' mean
   squared error; NaN where the estimate is. Training, prederror only;
 - policy/prederror/head_steps () int32: the Adam steps prederror's head took at the row's start
   (0 where it did not train, or head_contact_only gated it). Training, prederror only;

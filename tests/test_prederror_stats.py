@@ -2,8 +2,9 @@
 training's Adam steps (none without steps), the head's estimate, before the steps, of the log
 one-step prediction error of the transition just recorded, and that transition's realized log
 error, the head's target; the estimate and the realized errors NaN where no training ran. Every
-chunk it returns the head's steps at its start and that it was not contact play. Taking them draws from no RNG and feeds nothing back: the actions match, bit for
-bit, those of the code before them, its training loop included. The run starts with random draws
+chunk it returns the head's steps at its start and that it was not contact play. Taking them
+draws from no RNG and feeds nothing back: the actions match, bit for bit, those of the code
+before them, its training loop included. The run starts with random draws
 and plans with the release's CEM once the replay holds MIN_REPLAY transitions. The world model is
 a tiny VWorldModel on the CPU: the release's proprio and action embeddings, a linear encoder and
 a frame-causal predictor with dropout, in eval mode as the loop runs it.

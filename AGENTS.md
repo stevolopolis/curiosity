@@ -72,7 +72,10 @@ and merged like any other change.
     `online_train.py` passes each chunk to a policy's `observe`, and each update's batch to its
     `update`, and logs what they return (the disagreement, the progress, the members' loss;
     prederror's head loss, and the log error of the transition recorded at the chunk's start
-    beside the head's estimate of it before training on it).
+    beside the head's estimate of it before training on it). `ContactPredErrorPolicy`
+    (`prederror_contact`) alternates prederror's play with contact play; `head_contact_only`
+    trains its head at contact chunks alone. prederror's rows hold each transition's realized
+    log error beside the estimate, the head's steps and whether the row was contact play.
     Their CEM, novelty's and empowerment's (`_ScoreCEM` and its subclasses) replay each rollout
     from a CUDA graph on a GPU, captured once per input shape (`_rollout`).
   - `infogain.py`: `InfoGainPolicy`, CEM maximizing the information gain of a linear-Gaussian
