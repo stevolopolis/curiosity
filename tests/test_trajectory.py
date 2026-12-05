@@ -30,7 +30,6 @@ import copy
 import json
 import os
 import runpy
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -153,28 +152,6 @@ def _plan_path(env, plan_, state, clip):
     a = torch.from_numpy(plan_).reshape(-1, 2).double() * ACTION_STD.double() + ACTION_MEAN
     start = torch.from_numpy(state[:2]).double(), torch.from_numpy(state[-2:]).double()
     return _agent_path(env, a, start=start, clip=clip)[1].numpy().astype(np.float32)
-
-
-@pytest.fixture(scope="module")
-def runs(tmp_path_factory):
-    """Each of RUNS in turn, on the CPU (the tiny model ignores the device): its run dir and
-    its probe."""
-    tmp = tmp_path_factory.mktemp("runs")
-    (tmp / "model").mkdir()
-    OmegaConf.save(OmegaConf.create(MODEL_CFG), tmp / "model" / "hydra.yaml")
-    out = {}
-    for name, overrides in RUNS.items():
-        env = {**os.environ, "WANDB_MODE": "disabled", "PYTHONPATH": str(ROOT),
-               "CUDA_VISIBLE_DEVICES": "", "PROBE": str(tmp / f"{name}.probe.json")}
-        with open(tmp / f"{name}.log", "w") as log:
-            rc = subprocess.run(
-                [sys.executable, __file__, f"ckpt_base_path={tmp / 'model'}",
-                 f"hydra.run.dir={tmp / name}", *overrides],
-                cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
-            ).returncode
-        assert rc == 0, (tmp / f"{name}.log").read_text()[-3000:]
-        out[name] = (tmp / name, json.loads((tmp / f"{name}.probe.json").read_text()))
-    return out
 
 
 def _eval(pairs, record):

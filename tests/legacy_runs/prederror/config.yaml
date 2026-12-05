@@ -1,0 +1,62 @@
+policy:
+  contact:
+    _target_: online.policies.ContactPolicy
+    name: contact
+    approach_speed: 35
+    push_speed: 20
+    push_len:
+    - 40
+    - 120
+    lateral: 20
+    wall_margin: 80
+  _target_: online.curiosity.PredErrorPolicy
+  _recursive_: false
+  name: prederror
+  plan_cfg: adajepa_plan_cem_pushobj.yaml
+  hidden: 16
+  replay_size: 2000
+  min_replay: 3
+  train_steps: 4
+  batch_size: 256
+  lr: 0.001
+  warmup: 0
+environment:
+  name: square
+  setup:
+    objects:
+    - shape: square
+  curriculum: []
+  collector: contact
+  goals: square.goals.json
+  heldout: square.heldout.json
+buffer:
+  _target_: online.buffer_hanqi.StreamReplayBuffer
+  replay_buffer: recent66
+  windows: 64
+  window: 4
+  seed: ${seed}
+updater:
+  _target_: online.updaters.FullFinetuner
+  predictor_lr: 5.0e-06
+  encoder_lr: 1.0e-07
+  action_encoder_lr: 5.0e-06
+  steps: 1
+  persistent_optimizer: true
+  ckpt_path: null
+ckpt_base_path: model
+model_epoch: latest
+seed: 0
+steps: 8
+chunks_per_target: 4
+update_every: 1
+reset: never
+max_action: 50
+record_trajectory: false
+eval:
+  every: 4
+video:
+  every: 100000
+wandb:
+  project: curiosity
+  entity: null
+  group: online
