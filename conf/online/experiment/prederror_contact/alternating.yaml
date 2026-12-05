@@ -1,0 +1,20 @@
+# @package _global_
+# Does regular contact collection calibrate the error head and improve its own exploration?
+# Keep the original 20k seed-0 square run's WM update rates and whole-stream replay.
+defaults:
+  - /experiment/anti_collapse/lr_div10_stream_replay
+  - override /policy: prederror_contact
+  - override /environment: square
+  - _self_
+
+seed: 0
+steps: 5000
+reset: never
+policy:
+  planning_steps: 25
+  contact_steps: 25
+  warmup: 0
+eval:
+  every: 250
+wandb:
+  group: prederror-contact-5k
