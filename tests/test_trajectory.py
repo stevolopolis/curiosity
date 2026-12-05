@@ -42,6 +42,7 @@ import runpy
 import subprocess
 import sys
 from pathlib import Path
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import gym
@@ -63,7 +64,7 @@ from online.environment import ENV_DIR, stage_world
 from online.evals import heldout_losses, wm_losses
 from online.policies import _agent_path, put_back
 from online.stream import probe_segments
-from online.success import make_workspace, success_eval
+from online.success import make_workspace, replay_goal_latent_dist, success_eval
 from online.trajectory import (
     CHUNK_STATS,
     COLUMNS,
@@ -74,6 +75,7 @@ from online.trajectory import (
     CALIBRATION,
     TRANSITION_STATS,
     CEMRecorder,
+    add_columns,
     heldout_means,
     load,
     load_steps,
@@ -199,9 +201,10 @@ def runs(tmp_path_factory):
     return out
 
 
-def _eval(pairs, record):
-    """success_eval over the pairs in the square world: frozen MPC, MAX_ITER replans, CEM's draws
-    from seed 100, as online_eval.py builds it."""
+@contextmanager
+def _workspace(pairs):
+    """The eval's workspace over the pairs in the square world, as online_eval.py builds it:
+    frozen MPC, MAX_ITER replans, CEM's draws from seed 100; the tiny model from seed 0."""
     plan_ = OmegaConf.merge(OmegaConf.load(CONF / "adajepa_plan_cem_pushobj.yaml"),
                             {"planner": OmegaConf.load(CONF / "online" / "eval.yaml").planner},
                             {"planner": {"max_iter": MAX_ITER}})
@@ -215,10 +218,15 @@ def _eval(pairs, record):
     model_cfg = SimpleNamespace(env=SimpleNamespace(name="pusht"), frameskip=FRAMESKIP)
     envs = SubprocVectorEnv([lambda: PushTWrapper(with_velocity=True) for _ in pairs])
     try:
-        ws = make_workspace(plan_dict, _wm(), dset, envs, model_cfg, pairs, WORLD, seed=100)
-        return success_eval(ws, 100, record)
+        yield make_workspace(plan_dict, _wm(), dset, envs, model_cfg, pairs, WORLD, seed=100)
     finally:
         envs.close()
+
+
+def _eval(pairs, record):
+    """success_eval over the pairs (_workspace's)."""
+    with _workspace(pairs) as ws:
+        return success_eval(ws, 100, record)
 
 
 @pytest.fixture(scope="module")
@@ -584,6 +592,36 @@ def test_a_recorded_eval_scores_as_the_unrecorded_one(evals, tmp_path):
     assert saved["success"].tolist() == successes and saved["ckpt_step"] == 400
     assert saved["gpu"] == "cpu" and saved["cem_objective"].dtype.kind == "U"
     assert all(np.array_equal(saved[k], v) for k, v in table.items())
+
+
+def test_each_state_holds_its_latent_distance_to_the_goal(evals, tmp_path):
+    """goal_latent_dist: per state, the planner's last objective (plan_cfg's alpha) between the
+    model's encoding of the state's frame and of the goal's; a goal's first state is prepare's
+    frame. Back-filled into the eval's file written without it, from a replay of its rows, it is
+    the same within float32 round-off (rtol 1e-5), and every other field stays."""
+    pairs, (result, rows), _ = evals
+    table = stack(rows)
+    dist = table["goal_latent_dist"]
+    assert dist.shape == (len(rows), FRAMESKIP + 1) and dist.dtype == np.float32
+    same = table["episode"][1:] == table["episode"][:-1]
+    assert np.array_equal(dist[1:][same, 0], dist[:-1][same, -1])  # a row starts at the last's end
+    bare = [{**{k: v for k, v in row.items() if k != "goal_latent_dist"}, "stage": 0}
+            for row in rows]
+    path = save_success(tmp_path / "step0.npz", result["success"], bare, margin=result["margin"],
+                        ckpt_step=0, ckpt_stage=0)
+    before = load(path)
+    with _workspace(pairs) as ws:
+        pre, alpha = ws.data_preprocessor, ws.cfg_dict["objective"]["alpha"]
+        z0, zg = (ws.wm.encode_obs(pre.transform_obs(o)) for o in (ws.obs_0, ws.obs_g))
+        want = (((z0["visual"] - zg["visual"]) ** 2).mean((1, 2, 3))
+                + alpha * ((z0["proprio"] - zg["proprio"]) ** 2).mean((1, 2))).numpy()
+        first = table["step"] == 0
+        assert np.allclose(dist[first, 0], want[table["episode"][first]], rtol=1e-5, atol=0)
+        add_columns(path, goal_latent_dist=replay_goal_latent_dist(ws, before))
+    back = load(path)
+    assert np.allclose(back.pop("goal_latent_dist"), dist, rtol=1e-5, atol=0)
+    assert sorted(back) == sorted(before)
+    assert all(np.array_equal(back[k], v) for k, v in before.items())
 
 
 def test_the_default_dir_takes_the_default_settings_alone():
