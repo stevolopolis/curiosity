@@ -173,7 +173,8 @@ for each frame:
     env = the state placed in its row's stage's world  # no physics step; the fixed target hidden
     --cem: the row's CEM candidates' paths by score percentile; the plan's marks
            (a row CEM did not plan: the agent's executed path over the next 25 env steps)
-    --goal: the goal's outlines; a green border from the reaching row's end to the episode's end
+    --goal: the goal's outlines; a green border from the reaching row's end to the episode's end;
+            a green square at the header's top right in all of a successful goal's frames
     a red border for 25 env steps after a kick
     --chart contact: right of the env, as tall: per object, the share of touching env steps
             over the trailing --window, x from 0 to the run's configured steps, drawn up to

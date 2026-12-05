@@ -64,7 +64,8 @@ load and load_steps. Four groups, a subcommand each.
    contact, the left column; the chart and the legend fill a column as tall on its right, the
    frame 2 SIZE x (HEADER + TITLE + SIZE)):
    - the header: the env (an eval's checkpoint step beside it), then the loop step and env step,
-     or the goal and env step;
+     or the goal and env step; with --goal, a green square at its top right in every frame of a
+     goal the eval's success field counts, from the goal's first frame;
    - the title: <policy>, seed <s>; with --goal, <policy> (<reached> / <episodes>) over the
      episodes so far, the seed on the right. <path>=<title> puts the title for the policy;
    - the env: with --cem, the row's CEM candidates (its cem_* fields) drawn in ascending score
@@ -157,6 +158,7 @@ PW = SIZE - LEFT - RIGHT  # px, a plot's width
 PH_DIST, PH_ANGLE, PH_LATENT = 80, 44, 60  # px, the distance, angle and latent plots' heights
 INK, MUTED, HALO, ORANGE = (11, 11, 11), (82, 81, 78), (255, 255, 255), (235, 104, 52)
 GREEN, RED, BORDER = (0, 160, 60), (220, 30, 30), 4  # the reached goal's, a kick's border; px
+BADGE = 4, 20  # px, the success badge's margin from the frame's top right, its side
 LINES = {"agent": "#2a78d6", 0: "#e34948", 1: "#6250d6"}  # the distance lines, by object
 RAMP = np.array([[253, 226, 207], [248, 172, 128], [244, 114, 48], [196, 74, 14],
                  [122, 40, 4]], np.float64)  # the candidates' one-hue ramp, light to dark (RGB)
@@ -913,6 +915,9 @@ class _Video:
             _box(frame, self.y_panels, 0, SIZE, SIZE, GREEN)
         if j < self.fs and col.kicked(i, j):
             _box(frame, self.y_panels, 0, SIZE, SIZE, RED)
+        if col.eval and self.a.goal and col.t["success"][col.t["episode"][i]]:  # the badge
+            m, side = BADGE
+            frame[m : m + side, SIZE - m - side : SIZE - m] = GREEN
         for p in plots:
             p.cursor(frame[self.y_chart : self.y_legend], x, self.x_chart)
         return frame

@@ -18,7 +18,8 @@
    steps after a kick; with --cem one env panel: a planned row's candidates' paths in ascending
    score rank, the best on top, one not finite skipped, and the plan's marks; a contact run's
    chart stands right of the env, as tall, x over the configured steps, its curve drawn to the
-   frame's step alone, so parts rendered apart match the whole's frames bit for bit;
+   frame's step alone, so parts rendered apart match the whole's frames bit for bit; a goal the
+   eval counts as success shows the badge in all its frames, a failed one in none;
 3. the distance to the goal: the env's success check's own; an eval's latent distance to its
    goal on a third plot, per state of the goal's slot;
 4. --scale's frames keep even sides.
@@ -488,6 +489,19 @@ def test_a_contact_charts_x_spans_the_runs_configured_steps(tmp_path, monkeypatc
                         "--stride", str(FS)])
     list(video.frames(0, video.n))
     assert spans == [(0, 200)] and ticks == [[0, 100, 200]]
+
+
+def test_a_succeeded_goal_shows_the_badge_from_its_first_frame(tmp_path):
+    """With --goal, every frame of a goal the eval counts as success has the green badge at the
+    header's top right, from the goal's first frame; a failed goal's never."""
+    table = _table(6, 3, reached=[1], eval_=True)  # goal 0 reached at its second replan
+    video, _ = R.video(["x.mp4", str(_video_run(tmp_path / "a", table, eval_=True, max_iter=4)),
+                        "--goal"])
+    m, side = R.BADGE
+    badge = [(f[m : m + side, R.SIZE - m - side : R.SIZE - m] == R.GREEN).all(-1)
+             for f in video.frames(0, video.n)]
+    assert len(badge) == 2 * 21
+    assert all(b.all() for b in badge[:21]) and not any(b.any() for b in badge[21:])
 
 
 def test_candidates_go_in_ascending_score_and_unfinite_ones_are_skipped():

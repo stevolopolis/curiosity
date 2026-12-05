@@ -130,7 +130,8 @@ and merged like any other change.
     the object.
   - `video`: one run's or one eval's video (a policy in an environment), a frame per
     `--stride` env steps: the env (placed states, the fixed target hidden), with `--cem` each
-    row's CEM candidates and plan, with `--goal` the goal and its reach, kicks in red,
+    row's CEM candidates and plan, with `--goal` the goal and its reach (a green square in
+    every frame of a goal the eval counts as success), kicks in red,
     `--chart contact` right of the env (x over the run's configured steps, the curve drawn up
     to the frame alone) and `--chart distance` below; `--part k/n` renders a part, for
     parallel jobs, and a run's parts join into one video. An eval gives each goal a fixed slot,
