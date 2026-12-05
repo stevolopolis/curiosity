@@ -59,8 +59,9 @@ class ContactPredErrorPolicy(PredErrorPolicy):
             "policy/cem_active": int(not self._using_contact
                                      and self._replay_len() >= self.min_replay),
             "policy/replay_size": self._replay_len(),
+            "policy/history_valid": int(len(obs_buffer) >= self._history_length > 0),
         }
-        if not obs_buffer:  # An intervention invalidated the chunk's dynamics target.
+        if not stats["policy/history_valid"]:  # Exclude windows crossing a put-back intervention.
             return stats
         n = self._history_length
         frame = {k: v[-n:][None] for k, v in self._store.items()}
