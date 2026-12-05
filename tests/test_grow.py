@@ -7,7 +7,8 @@ import numpy as np
 import pymunk
 import pytest
 from omegaconf import OmegaConf
-from shapely.geometry import Point, Polygon
+from shapely.affinity import rotate, translate
+from shapely.geometry import Point, Polygon, box
 from shapely.ops import unary_union
 
 from env.pusht.pusht_wrapper import PushTWrapper
@@ -107,20 +108,34 @@ def test_same_seed_same_sequence():
                                                ((396, 256), (-0.3, 0), 2),  # the right one
                                                ((256, 116), (0, 0.3), 3),  # the top one (y down)
                                                ((256, 326), (0, -0.3), 0)])  # the square's base
-def test_contact_names_the_part(agent, push, part):
-    """The agent pushing on a part of the stage-3 block, posed at (256, 256, 0), touches it
-    alone, by PushTEnv's step info."""
-    env = _env(_grown_square(3), (*agent, 256, 256, 0, 0, 0))
-    touched = [np.flatnonzero(env.step(np.array(push))[3]["touched"]).tolist() for _ in range(6)]
-    assert touched[0] == [] and touched[1:] == [[part]] * 5
+def test_contact_lies_on_the_part(agent, push, part):
+    """The agent pushing on a part of the stage-3 block, posed at (256, 256, 0), touches the block
+    on that part alone: by PushTEnv's step info, the contact's location lies on the part's
+    outline and off the others'."""
+    square = _grown_square(3)
+    env = _env(square, (*agent, 256, 256, 0, 0, 0))
+    parts = [box(-SIDE / 2, -SIDE / 2, SIDE / 2, SIDE / 2)] + [Polygon(t) for t in square["grown"]]
+    pose = np.array([256, 256, 0.0])
+    for t in range(6):
+        info = env.step(np.array(push))[3]
+        xy, last, pose = info["contacts"][0, 1], pose, info["state"][2:5]  # agent and block
+        if t == 0:
+            assert np.isnan(xy).all()
+            continue
+        x, y = (last[:2] + pose[:2]) / 2  # the block moves in the step: its mean pose
+        angle = np.unwrap([last[2], pose[2]]).mean()  # the state's angle wraps at 2 pi
+        posed = [translate(rotate(p, angle, (0, 0), use_radians=True), x, y) for p in parts]
+        gaps = [p.exterior.distance(Point(xy)) for p in posed]
+        assert gaps[part] < 1 and min(g for k, g in enumerate(gaps) if k != part) > 1, gaps
 
 
 def test_steps_into_contact_stack():
     """step_multiple (rollouts, MPC) stacks the infos of steps with and without contact: the agent
-    runs into the stage-1 block's triangle, part 1."""
+    runs into the stage-1 block's triangle."""
     env = _env(_grown_square(1), (100, 256, 256, 256, 0, 0, 0))
-    touched = env.step_multiple(np.array([[0.3, 0]] * 10))[3]["touched"]
-    assert touched.shape == (10, 2) and not touched[0].any() and touched[-1].tolist() == [0, 1]
+    contacts = env.step_multiple(np.array([[0.3, 0]] * 10))[3]["contacts"]
+    assert contacts.shape == (10, 3, 3, 2)
+    assert np.isnan(contacts[0, 0, 1]).all() and not np.isnan(contacts[-1, 0, 1]).any()
 
 
 @pytest.mark.parametrize("pose, agent, shift, moved", [

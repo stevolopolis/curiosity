@@ -1,25 +1,33 @@
-"""The trajectory (record_trajectory, online/trajectory.py) leaves the run alone, holds what CEM
-scored and returned and what the env did, and replays bit for bit.
-- Training: online_train.py on the CPU with a tiny world model (this file run as a script):
+"""The run's logs (online/trajectory.py) hold what the run did, leave it alone and replay bit for
+bit.
+- Training: online_train.py on the CPU with a tiny world model (this file run as a script), each
+  run probed (PROBE): its wandb rows, put_back's shifts and prederror's estimates as they came:
   - prederror in a never-reset square world under the sweep's 50 px cap, recorded or not: the
-    stream, update and held-out rows are equal; each planned row's plan path starts from its
-    states[0], and its first model step is the path the agent took;
-  - contact play in square_circle_kick (kicks; never reset, and per task) and in square_growing
-    (three grows): the loader's stream.jsonl conversion equals the rows written.
+    rows but cem_*, the held-out files and the checkpoints are equal; each planned row's plan
+    path starts from its states[0], and its first model step is the path the agent took; the
+    head's estimate of a transition sits on its own row; wandb holds the SPEC's keys alone;
+  - contact play in square_circle_kick (kicks; never reset, where it puts the circle back once,
+    and per task) and in square_growing (three grows): every column in its dtype and shape;
+    put_backs are put_back's shifts.
 - The CEM log: the scores are minus the losses CEM ranked, the plan the one it returned, and each
   candidate's positions its own agent's, per goal, with the goals split over two rollout batches
   and one goal not planned, as the eval replans.
-- The eval: a recorded eval scores every goal as the unrecorded one does, bit for bit; each
-  goal's rows stop at its success replan, where reached agrees with its success; each row's plan
-  path starts from its states[0], the first replan's after prepare's physics step (the starts
-  move).
-- Each training run and the eval replay from their starts, prepare(seed, start), bit for bit.
+- The eval: a recorded eval scores every goal as the unrecorded one does, bit for bit, with the
+  same rows but cem_*; each goal's rows stop at its success replan, where reached agrees with its
+  success; each row's plan path starts from its states[0], the first replan's after prepare's
+  physics step (the starts move); the success file holds it all.
+- Each training run and the eval replay from their starts, prepare(seed, start), bit for bit:
+  states, contacts, kicks and put_backs.
 The world model is a tiny VWorldModel on the CPU (a linear encoder of the frame pooled to 8 x 8,
-a frame-causal linear predictor), in eval mode as the loop runs it.
+a frame-causal linear predictor, the release's straightening term), in eval mode as the loop
+runs it.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
 
+import atexit
+import copy
+import json
 import os
 import runpy
 import subprocess
@@ -41,11 +49,26 @@ from env.pusht.pusht_wrapper import PushTWrapper
 from env.venv import SubprocVectorEnv
 from models.proprio import ProprioceptiveEmbedding
 from models.visual_world_model import VWorldModel
-from online.environment import stage_world
+from online.environment import ENV_DIR, stage_world
+from online.evals import heldout_losses, wm_losses
 from online.policies import _agent_path, put_back
+from online.stream import probe_segments
 from online.success import make_workspace, success_eval
-from online.trajectory import CEMRecorder, _from_stream, load, stack
+from online.trajectory import (
+    COLUMNS,
+    HELDOUT_TERMS,
+    LOG_Z_LOSS,
+    CEMRecorder,
+    load,
+    load_steps,
+    save_config,
+    save_success,
+    stack,
+    success_path,
+)
+from online.updaters import FullFinetuner, wm_windows
 from online_train import _change
+from plan import segments_dset
 from planning.cem import CEMPlanner
 from preprocessor import Preprocessor
 
@@ -67,15 +90,19 @@ MODEL_CFG = {  # the released model's hydra.yaml, the part online_train.py reads
     },
 }
 PREDERROR = ["policy=prederror", "environment=square", "steps=8", "chunks_per_target=4",
-             "policy.min_replay=3", "policy.hidden=16", "max_action=50"]
-CONTACT = ["policy=contact", "steps=40", "chunks_per_target=10"]
-RUNS = {  # online_train.py's overrides, past ckpt_base_path, the run dir and eval/video off
+             "policy.min_replay=3", "policy.hidden=16", "max_action=50", "eval.every=4"]
+CONTACT = ["policy=contact", "steps=40", "chunks_per_target=10", "eval.every=null"]
+RUNS = {  # online_train.py's overrides, past ckpt_base_path and the run dir
     "prederror": PREDERROR,
     "prederror_plain": PREDERROR + ["record_trajectory=false"],
-    "kick": CONTACT + ["environment=square_circle_kick"],
+    "kick": ["policy=contact", "environment=square_circle_kick", "steps=100",
+             "chunks_per_target=25", "eval.every=null"],  # puts the circle back at env step 241
     "kick_per_task": CONTACT + ["environment=square_circle_kick", "reset=per_task"],
     "growing": CONTACT + ["environment=square_growing"],
 }
+TRAIN_KEYS = {"step", "train/loss", "train/z_loss", "train/z_visual_loss", "train/z_proprio_loss",
+              "train/curvature_loss_used_for_training", "train/grad_norm/predictor",
+              "train/grad_norm/encoder", "train/weight_drift"}  # the SPEC's, per update
 
 
 class _Encoder(nn.Module):
@@ -110,7 +137,7 @@ def _wm(*args, **kwargs):
         proprio_encoder=ProprioceptiveEmbedding(num_frames=1, in_chans=4, emb_dim=10),
         action_encoder=ProprioceptiveEmbedding(num_frames=1, in_chans=2 * FRAMESKIP, emb_dim=10),
         decoder=None, predictor=_Predictor(EMB + 20), proprio_dim=10, action_dim=10,
-        concat_dim=1, num_action_repeat=1, num_proprio_repeat=1,
+        concat_dim=1, num_action_repeat=1, num_proprio_repeat=1, straighten="cos1e-2",
     )
     wm.eval()
     return wm.requires_grad_(False)
@@ -130,22 +157,24 @@ def _plan_path(env, plan_, state, clip):
 
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory):
-    """Each of RUNS in turn, on the CPU (the tiny model ignores the device): its run dir."""
+    """Each of RUNS in turn, on the CPU (the tiny model ignores the device): its run dir and
+    its probe."""
     tmp = tmp_path_factory.mktemp("runs")
     (tmp / "model").mkdir()
     OmegaConf.save(OmegaConf.create(MODEL_CFG), tmp / "model" / "hydra.yaml")
-    env = {**os.environ, "WANDB_MODE": "disabled", "PYTHONPATH": str(ROOT),
-           "CUDA_VISIBLE_DEVICES": ""}
+    out = {}
     for name, overrides in RUNS.items():
+        env = {**os.environ, "WANDB_MODE": "disabled", "PYTHONPATH": str(ROOT),
+               "CUDA_VISIBLE_DEVICES": "", "PROBE": str(tmp / f"{name}.probe.json")}
         with open(tmp / f"{name}.log", "w") as log:
             rc = subprocess.run(
                 [sys.executable, __file__, f"ckpt_base_path={tmp / 'model'}",
-                 f"hydra.run.dir={tmp / name}", "eval.every=null", "video.every=100000",
-                 *overrides],
+                 f"hydra.run.dir={tmp / name}", *overrides],
                 cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
             ).returncode
         assert rc == 0, (tmp / f"{name}.log").read_text()[-3000:]
-    return {name: tmp / name for name in RUNS}
+        out[name] = (tmp / name, json.loads((tmp / f"{name}.probe.json").read_text()))
+    return out
 
 
 def _eval(pairs, record):
@@ -183,7 +212,8 @@ def evals():
 def _replay(rows, env, worlds, per_task, curriculum=()):
     """Replay the rows in env: prepare(seed, start) at the first row and, per task, at each
     episode's; each row's actions, with put_back after each env step in a never-reset world; a
-    curriculum change at its stage's first row (online_train._change). Checks every state."""
+    curriculum change at its stage's first row (online_train._change). Checks every state and,
+    where the rows hold them, each env step's contacts, kicks and put-backs."""
     for k, stage in enumerate(rows["stage"].tolist()):
         new = k == 0 or rows["episode"][k] != rows["episode"][k - 1]
         if new and (per_task or k == 0):
@@ -191,29 +221,178 @@ def _replay(rows, env, worlds, per_task, curriculum=()):
             env.prepare(int(rows["seed"][k]), rows["start"][k])
         elif new and stage != rows["stage"][k - 1]:  # the change lands at its task's start
             change = curriculum[stage - 1]
-            _change(env, change, worlds[stage]["objects"][change.object], 0)
+            _change(env, change, worlds[stage]["objects"][change.object])
         assert np.array_equal(env._get_obs(), rows["states"][k, 0]), k
-        for action, state in zip(rows["actions"][k], rows["states"][k, 1:]):
-            env.step(action)
-            if not per_task:
-                put_back(env)
+        for e, (action, state) in enumerate(zip(rows["actions"][k], rows["states"][k, 1:])):
+            info = env.step(action)[3]
+            moved = np.zeros((len(env.blocks), 2), np.float32)
+            for i, shift in [] if per_task else put_back(env):
+                moved[i] += shift
             assert np.array_equal(env._get_obs(), state), k
+            if "contacts" in rows:
+                assert np.array_equal(info["contacts"], rows["contacts"][k, e], equal_nan=True), k
+                assert np.array_equal(info["kicks"].astype(np.float32), rows["kicks"][k, e]), k
+                assert np.array_equal(moved, rows["put_backs"][k, e]), k
+
+
+def _normalized(actions):
+    """Env actions (frameskip, 2) -> the model action, (frameskip * 2,), as model_segment makes
+    it."""
+    return ((torch.from_numpy(actions) - ACTION_MEAN) / ACTION_STD).flatten().numpy()
 
 
 def test_recording_leaves_training_alone(runs):
-    rec, plain = runs["prederror"], runs["prederror_plain"]
-    for name in ("stream.jsonl", "updates.jsonl", "heldout.jsonl"):
-        assert (rec / name).read_text() == (plain / name).read_text(), name
-    assert not (plain / "trajectory").exists()
-    log = load(rec)
+    (rec, _), (plain, _) = runs["prederror"], runs["prederror_plain"]
+    log, bare = load(rec), load(plain)
+    assert sorted(bare) == sorted(k for k in log if not k.startswith("cem_"))
+    for key, value in bare.items():
+        assert np.array_equal(value, log[key], equal_nan=True), key
+    for step in (0, 4, 8):
+        for key, value in load(plain / "heldout" / f"step{step}.npz").items():
+            assert np.array_equal(value, load(rec / "heldout" / f"step{step}.npz")[key],
+                                  equal_nan=True), (step, key)
+        weights = [torch.load(run / "checkpoints" / f"model_step{step}.pth", weights_only=False)
+                   for run in (rec, plain)]
+        for module in ("encoder", "predictor", "action_encoder", "proprio_encoder"):
+            a, b = (w[module].state_dict() for w in weights)
+            assert all(torch.equal(a[k], b[k]) for k in a), (step, module)
     assert log["step"].tolist() == list(range(1, 9))
     assert log["planned"].tolist() == [False] * 3 + [True] * 5  # min_replay draws, then CEM
     assert log["cem_pos"].shape == (5, 10, 200, 5, 2)
+    assert set(log["cem_objective"].tolist()) == {"policy/prederror"}
     env = PushTWrapper()
     for j, k in enumerate(np.flatnonzero(log["planned"])):
         path = log["cem_plan_path"][j]
         assert np.array_equal(path, _plan_path(env, log["cem_plan"][j], log["states"][k, 0], True))
         assert np.abs(path[:FRAMESKIP] - log["states"][k, 1:, :2]).max() < TOL  # as executed
+
+
+def test_the_head_estimate_sits_on_its_own_row(runs):
+    """Each estimate prederror's head made is on the row whose action its transition took; the
+    first row, and the last, whose transition no training reached, hold NaN."""
+    run, probe = runs["prederror"]
+    log = load(run)
+    estimates = log[LOG_Z_LOSS]
+    made = np.flatnonzero(np.isfinite(estimates))
+    assert made.tolist() == list(range(7)) and np.isnan(estimates[7])
+    assert len(probe["estimates"]) == len(made)  # a training at every chunk start past the first
+    for k, (action, estimate) in zip(made, probe["estimates"]):
+        assert estimates[k] == np.float32(estimate), k
+        assert np.allclose(action, _normalized(log["actions"][k]), atol=1e-6), k
+
+
+def test_wandb_logs_the_spec_keys_alone(runs):
+    """Per update, the train/* terms and prederror's head loss; per held-out file, each term and
+    the latents' statistics of the stage."""
+    _, probe = runs["prederror"]
+    held = {"step"} | {f"heldout/stage0/{k}" for k in
+                       ("z_loss", "z_visual_loss", "z_proprio_loss",
+                        "curvature_loss_used_for_training", "loss", "latent_std",
+                        "latent_erank")}
+    rows = [set(keys) for keys in probe["wandb"]]
+    assert rows.count(held) == 3  # steps 0, 4 and 8
+    trained = [r for r in rows if r != held]
+    assert all(r <= TRAIN_KEYS | {"policy/prederror/head_loss"} for r in trained)
+    assert sum(TRAIN_KEYS <= r for r in trained) >= 4  # updates, once the buffer holds a window
+    assert sum("policy/prederror/head_loss" in r for r in trained) == 7  # each training's
+    _, probe = runs["kick"]  # contact: no policy keys
+    assert all(set(r) <= TRAIN_KEYS for r in probe["wandb"][1:])
+
+
+@pytest.mark.parametrize("name", ["prederror", "kick", "kick_per_task", "growing"])
+def test_every_column_in_its_dtype_and_shape(runs, name):
+    run, _ = runs[name]
+    log = load(run)
+    n = len(log["step"])
+    objects = len(OmegaConf.load(run / ".hydra" / "config.yaml").environment.setup.objects)
+    d = 4 + 3 * objects
+    shapes = {"episode": (), "step": (), "stage": (), "states": (FRAMESKIP + 1, d),
+              "actions": (FRAMESKIP, 2), "goal": (d,), "start": (d,), "seed": (), "pair": (),
+              "reached": (), "planned": (), "contacts": (FRAMESKIP, objects + 2, objects + 2, 2),
+              "kicks": (FRAMESKIP, objects, 2), "put_backs": (FRAMESKIP, objects, 2)}
+    if name == "prederror":
+        shapes[LOG_Z_LOSS] = ()
+    assert sorted(k for k in log if not k.startswith("cem_")) == sorted(shapes)
+    for key, shape in shapes.items():
+        assert log[key].shape == (n, *shape) and log[key].dtype == COLUMNS["trajectory"][key], key
+    contacts = log["contacts"]
+    assert np.array_equal(contacts, contacts.swapaxes(2, 3), equal_nan=True)  # symmetric
+    assert np.isnan(contacts[:, :, range(objects + 2), range(objects + 2)]).all()  # diagonal
+    assert [f.name for f in sorted((run / "trajectory").iterdir())] == [f"steps1-{n}.npz"]
+    held = load(run / "heldout" / "step0.npz")
+    stages = sorted(set(held["stage"].tolist()))
+    assert held["latent_std"].shape == held["latent_erank"].shape == (len(stages),)
+    assert held["states"].shape[1:] == (FRAMESKIP + 1, d)
+    assert np.isnan(held["z_loss"][held["step"] < 2]).all()  # no window ends there
+    assert np.isfinite(held["z_loss"][held["step"] >= 2]).all()
+
+
+def test_put_backs_are_the_shifts_put_back_gave(runs):
+    """The kick run puts the circle back: each env step's put_backs are the shifts put_back
+    returned at that env step, summed per object."""
+    run, probe = runs["kick"]
+    put_backs = load(run)["put_backs"].reshape(-1, 2, 2)  # per env step
+    shifts = np.zeros_like(put_backs)
+    assert len(probe["put_back"]) == len(put_backs)  # a call per env step
+    for e, moved in enumerate(probe["put_back"]):
+        for i, shift in moved:
+            shifts[e, i] += shift
+    assert np.abs(shifts).max() > 0  # put back at least once
+    assert np.array_equal(put_backs, shifts)
+
+
+@pytest.fixture(scope="module")
+def segments():
+    """square's first 3 held-out segments, replayed as online_train.py replays them
+    (probe_segments' stage0)."""
+    dset = segments_dset(OmegaConf.create(MODEL_CFG))
+    preprocessor = Preprocessor(dset.action_mean, dset.action_std, dset.state_mean,
+                                dset.state_std, dset.proprio_mean, dset.proprio_std,
+                                dset.transform)
+    held = json.loads((ENV_DIR / "square.heldout.json").read_text())
+    held = {"stages": [{"segments": held["stages"][0]["segments"][:3]}]}
+    return probe_segments(PushTWrapper(with_velocity=True), preprocessor, FRAMESKIP, held,
+                          [WORLD])
+
+
+def test_a_heldout_row_holds_its_windows_terms(segments):
+    """Each held-out row holds wm_losses' terms on its own window, the num_hist + num_pred = 4
+    frames that end at its end frame; a segment's first two rows, which end before a window fits,
+    NaN; a segment's rows' mean of a term is wm_losses' on the whole segment, its windows batched,
+    the value the run's held-out record held before."""
+    torch.manual_seed(0)  # the world model's init
+    trainer = FullFinetuner(_wm(), predictor_lr=0, encoder_lr=0, action_encoder_lr=0)
+    table = stack(heldout_losses(trainer, segments)[0])
+    obs_seqs, act_seqs, _, _ = segments["stage0"]
+    for i, (obs, act) in enumerate(zip(obs_seqs, act_seqs)):
+        k = np.flatnonzero(table["episode"] == i)
+        assert table["step"][k].tolist() == list(range(act.shape[1]))
+        whole = wm_losses(trainer, obs, act)
+        assert sorted(whole) == sorted(HELDOUT_TERMS)
+        for term, value in whole.items():
+            assert np.isnan(table[term][k[:2]]).all(), term
+            assert np.isclose(np.mean(table[term][k[2:]], dtype=np.float64), value, rtol=1e-5)
+        for j in k[2:]:  # frames step - 2 to step + 1, and the 3 actions between them
+            t = table["step"][j]
+            window = wm_losses(trainer, {key: v[:, t - 2 : t + 2] for key, v in obs.items()},
+                               act[:, t - 2 : t + 1])
+            assert all(table[term][j] == np.float32(window[term]) for term in whole), j
+
+
+def test_an_update_returns_its_forwards_terms(segments):
+    """finetune returns, per step, the terms of the forward its optimizers step on (train mode),
+    each the mean over the batch's segments, as the loss the optimizers take is (train/*)."""
+    torch.manual_seed(0)  # the world model's init
+    trainer = FullFinetuner(_wm(), predictor_lr=1e-2, encoder_lr=1e-2, action_encoder_lr=1e-2,
+                            steps=2)
+    obs_seqs, act_seqs = segments["stage0"][:2]
+    model = copy.deepcopy(trainer.wm)
+    model.train()  # as finetune's first forward finds it
+    parts = [model(*wm_windows(trainer, o, a))[4] for o, a in zip(obs_seqs, act_seqs)]
+    first = {k: float(torch.stack([p[k] for p in parts]).mean()) for k in parts[0]}
+    steps = trainer.finetune(obs_seqs, act_seqs, merge=False)  # the segments are apart
+    assert sorted(first) == sorted(HELDOUT_TERMS) and steps[0] == pytest.approx(first, rel=1e-6)
+    assert steps[1]["loss"] != steps[0]["loss"]  # the second step's forward, after the first
 
 
 class _WM(nn.Module):
@@ -272,50 +451,60 @@ def test_the_log_holds_what_cem_scored_and_returned():
         assert np.array_equal(log["cem_pos"][k], path[..., ends, :].numpy().astype(np.float16))
 
 
-def test_a_recorded_eval_scores_as_the_unrecorded_one(evals):
-    pairs, (result, rows), (plain, none) = evals
-    assert result == plain and none is None
-    successes = result["successes"]
+def test_a_recorded_eval_scores_as_the_unrecorded_one(evals, tmp_path):
+    pairs, (result, rows), (plain, bare) = evals
+    assert result == plain
+    table, bare = stack(rows), stack(bare)
+    assert sorted(bare) == sorted(k for k in table if not k.startswith("cem_"))
+    assert all(np.array_equal(v, table[k]) for k, v in bare.items())
+    successes = result["success"]
     assert any(successes) and not all(successes)
-    assert rows["planned"].all()
+    assert table["planned"].all() and len(table["cem_pos"]) == len(table["step"])
+    staged = ["eval/last"] * 5 + ["eval/all"]  # the rollout's 6 frames: last while replan < 5
+    assert table["cem_objective"].tolist() == [staged[r] for r in table["step"]]
     env = PushTWrapper()
     for g, pair in enumerate(pairs):
-        k = np.flatnonzero(rows["episode"] == g)
-        assert rows["step"][k].tolist() == list(range(len(k)))  # its replans, in order
-        assert rows["reached"][k].tolist() == [False] * (len(k) - 1) + [successes[g]]
+        k = np.flatnonzero(table["episode"] == g)
+        assert table["step"][k].tolist() == list(range(len(k)))  # its replans, in order
+        assert table["reached"][k].tolist() == [False] * (len(k) - 1) + [successes[g]]
         assert successes[g] or len(k) == MAX_ITER  # a failure plans every replan
-        assert np.array_equal(rows["states"][k[-1], -1], np.float32(result["final_states"][g]))
-        assert (rows["start"][k] == np.float32(pair["start"])).all()
-        assert (rows["seed"][k] == 100 * g + 1).all()  # plan.py's eval seeds
+        final = env.eval_state(table["goal"][k[-1]], table["states"][k[-1], -1])
+        assert final["success"] == successes[g]
+        assert np.isclose(final["margin"], result["margin"][g])  # the last row's end is scored
+        assert (table["start"][k] == np.float32(pair["start"])).all()
+        assert (table["seed"][k] == 100 * g + 1).all()  # plan.py's eval seeds
         for i in k:  # the plan path from the agent in states[0], as executed
-            path = rows["cem_plan_path"][i]
-            assert np.array_equal(path, _plan_path(env, rows["cem_plan"][i], rows["states"][i, 0],
-                                                   False))
-            assert np.abs(path[:FRAMESKIP] - rows["states"][i, 1:, :2]).max() < TOL
+            path = table["cem_plan_path"][i]
+            assert np.array_equal(path, _plan_path(env, table["cem_plan"][i],
+                                                   table["states"][i, 0], False))
+            assert np.abs(path[:FRAMESKIP] - table["states"][i, 1:, :2]).max() < TOL
+    path = save_success(success_path(tmp_path, 400), successes,
+                        [{**row, "stage": 0} for row in rows], margin=result["margin"], gpu="cpu",
+                        t_eval_s=1.5, ckpt_step=400, ckpt_stage=0)
+    saved = load_steps(path.parent)[400]
+    assert saved["success"].tolist() == successes and saved["ckpt_step"] == 400
+    assert saved["gpu"] == "cpu" and saved["cem_objective"].dtype.kind == "U"
+    assert all(np.array_equal(saved[k], v) for k, v in table.items())
 
 
-@pytest.mark.parametrize("name", ["kick", "kick_per_task", "growing"])
-def test_the_stream_converts_to_the_rows_written(runs, name):
-    written, converted = load(runs[name]), _from_stream(runs[name])
-    assert not written["planned"].any()  # contact play: no cem_*
-    assert sorted(converted) == sorted(set(written) - {"planned"})
-    for key, value in converted.items():
-        assert value.dtype == written[key].dtype and np.array_equal(value, written[key]), key
-    assert written["contacts"].any()
-    if name.startswith("kick"):
-        assert (written["kicks"][..., 1] > 0).any()
-    else:
-        assert set(written["stage"].tolist()) == {0, 1, 2, 3}
+def test_a_dir_keeps_one_config(tmp_path):
+    """An eval variant's or the oracle's settings: written, accepted again, others refused."""
+    config = {"seed": 100, "planner": {"max_iter": MAX_ITER}, "world": {0: WORLD, 1: WORLD}}
+    save_config(tmp_path / "config.yaml", config)
+    save_config(tmp_path / "config.yaml", config)
+    with pytest.raises(ValueError):
+        save_config(tmp_path / "config.yaml", {**config, "seed": 101})
+    assert OmegaConf.to_container(OmegaConf.load(tmp_path / "config.yaml")) == config
 
 
 @pytest.mark.parametrize("name", ["kick", "kick_per_task", "growing", "prederror", "eval"])
 def test_a_trajectory_replays_from_its_starts(request, name):
     if name == "eval":
         _, (_, rows), _ = request.getfixturevalue("evals")
-        rows = {**rows, "stage": np.zeros(len(rows["step"]), int)}  # online_eval.py adds it
+        rows = {**stack(rows), "stage": np.zeros(len(rows), int)}  # online_eval.py adds it
         _replay(rows, PushTWrapper(with_velocity=True), [WORLD], per_task=True)
         return
-    run = request.getfixturevalue("runs")[name]
+    run, _ = request.getfixturevalue("runs")[name]
     model_cfg = OmegaConf.load(run / "hydra.yaml")
     cfg = OmegaConf.load(run / ".hydra" / "config.yaml")
     env = gym.make(model_cfg.env.name, *model_cfg.env.args, **model_cfg.env.kwargs).unwrapped
@@ -323,7 +512,42 @@ def test_a_trajectory_replays_from_its_starts(request, name):
     _replay(load(run), env, worlds, cfg.reset == "per_task", cfg.environment.curriculum)
 
 
+def _probe(path):
+    """Keep, until the run exits, what the run logged to wandb, put_back's shifts at each call
+    and, per prederror training, the newest transition's action and the head's estimate of it,
+    as JSON at path."""
+    import wandb
+
+    import online.policies
+    from online.curiosity import PredErrorPolicy
+
+    probe = {"wandb": [], "put_back": [], "estimates": []}
+    atexit.register(lambda: Path(path).write_text(json.dumps(probe)))
+    real_init, real_train = wandb.init, PredErrorPolicy._train
+    real_put_back = online.policies.put_back
+
+    def init(*args, **kwargs):
+        run = real_init(*args, **kwargs)
+        wandb.log = lambda row, *args, **kwargs: probe["wandb"].append(sorted(row))  # init sets it
+        return run
+
+    def put_back_(env):
+        shifts = real_put_back(env)
+        probe["put_back"].append([(i, shift.tolist()) for i, shift in shifts])
+        return shifts
+
+    def train(self):
+        action = self._store["action"][int(self._end[-1]) - 1].tolist()  # the newest's
+        real_train(self)
+        probe["estimates"].append((action, float(self._stats[LOG_Z_LOSS])))
+
+    wandb.init, online.policies.put_back, PredErrorPolicy._train = init, put_back_, train
+
+
 if __name__ == "__main__":  # online_train.py with the tiny world model, as the runs fixture runs it
-    plan.load_model = _wm
+    from tests.test_trajectory import _wm as wm  # its modules pickle into the checkpoints by name
+
+    plan.load_model = wm
+    _probe(os.environ["PROBE"])
     sys.argv[0] = str(ROOT / "online_train.py")
     runpy.run_path(sys.argv[0], run_name="__main__")

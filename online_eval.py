@@ -5,17 +5,20 @@ online/environment.py, which checks it first) for the stage current at the step;
 at a change's step is scored on the new stage, before any training in its world. MPC from each
 pair's start state to its goal state, the goal frame rendered from the goal state. CEM's draws
 restart from `seed`, so every step plans with the same draws. The result goes to
-<run_dir>/success/step<step>.json; a step whose file exists is skipped, so one SLURM array task per
-step can be requeued. A new result is also logged into the training's wandb run, while it trains
-or after: the success rate on the stage's goals (success/stage<k>), at its step, as one more
-writer in wandb's shared mode. Not when WANDB_MODE is disabled or offline, or the run did not log
-online. Each row also keeps every goal's final env state and log margin (< 0 iff success; the
-env's eval_state). Then it prints the run's table: per step, successes, the mean margin and the
-paired sign test against step 0. With step=null it prints the table alone. With step=watch it
-scores each checkpoint as it appears, polling the run dir, until <run_dir>/done marks the run's
-end and every checkpoint is scored. With record_trajectory, a new result also writes its
-trajectory, a row per goal and replan that ran (online/trajectory.py), to
-<run_dir>/success/step<step>.trajectory.npz, before the row.
+<run_dir>/success/step<step>.npz (online/trajectory.py's format): per goal its success and log
+margin (< 0 iff success; the env's eval_state), and a row per goal and replan that ran, each
+goal's up to its success; with record_trajectory the rows also hold CEM's candidates. A step whose
+file exists is skipped, so one SLURM array task per step can be requeued. An eval variant
+(`variant`: a name for settings other than the defaults, e.g. a CEM budget) writes under
+<run_dir>/success/<variant>/, beside its config.yaml, the settings it ran (seed, plan_cfg,
+planner, record_trajectory); a variant whose config.yaml holds other settings fails. A new result of
+the default settings is also logged into the training's wandb run, while it trains or after: the
+success rate on the stage's goals (success/stage<k>), at its step, as one more writer in wandb's
+shared mode. Not when WANDB_MODE is disabled or offline, or the run did not log online. Then it
+prints the run's table: per step, successes, the mean margin and the paired sign test against
+step 0. With step=null it prints the table alone. With step=watch it scores each checkpoint as
+it appears, polling the run dir, until <run_dir>/done marks the run's end and every checkpoint
+is scored.
 
 usage (worktree root, ts env, GPU):
   python online_eval.py run_dir=<run dir> step=<step | watch>
@@ -29,25 +32,26 @@ from pathlib import Path
 
 import gym
 import hydra
-import numpy as np
 import torch
 import wandb
 from omegaconf import OmegaConf
 
 from env.venv import SubprocVectorEnv
 from online.environment import load, stage, stage_world, validate
-from online.success import compare_to_step0, make_workspace, read_successes, success_eval
+from online.success import compare_to_step0, make_workspace, success_eval
+from online.trajectory import load_steps, save_config, save_success, success_path
 from plan import load_model, segments_dset
 
 log = logging.getLogger(__name__)
 POLL_S = 30  # watch: seconds between looks at the run dir
+VARIANT_KEYS = ("seed", "plan_cfg", "planner", "record_trajectory")  # a variant's config.yaml
 
 
 def _evaluate(cfg, run_dir, run_cfg, step):
-    out = run_dir / "success" / f"step{step}.json"
+    out = success_path(run_dir, step, cfg.variant)
     if out.exists():
         log.info(f"{out} exists, skipped")
-        return False
+        return None
     ckpt = run_dir / "checkpoints" / f"model_step{step}.pth"
     if not ckpt.exists():
         raise FileNotFoundError(ckpt)
@@ -73,31 +77,16 @@ def _evaluate(cfg, run_dir, run_cfg, step):
         world = stage_world(env_cfg, s)
         ws = make_workspace(plan_dict, wm, dset, envs, model_cfg, pairs, world, cfg.seed)
         t0 = time.perf_counter()
-        result, trajectory = success_eval(ws, cfg.seed, cfg.record_trajectory)
+        result, rows = success_eval(ws, cfg.seed, cfg.record_trajectory)
         t_eval = time.perf_counter() - t0
     finally:
         envs.close()  # stop the workers, else the exit hangs
-    row = {
-        "step": step,
-        "stage": s,
-        **result,  # per goal: successes, final_states, margin
-        "gpu": torch.cuda.get_device_name() if device == "cuda" else "cpu",
-        "t_eval_s": t_eval,
-    }
-    out.parent.mkdir(exist_ok=True)
-    if trajectory is not None:  # before the row, which marks the step done
-        trajectory["stage"] = np.full(len(trajectory["step"]), s)  # its rows' stage
-        path = out.with_name(f"step{step}.trajectory.npz")
-        tmp = out.with_name(f"step{step}.trajectory.tmp")
-        with open(tmp, "wb") as f:
-            np.savez(f, **trajectory)
-        os.replace(tmp, path)
-        log.info(f"Wrote {path} ({len(trajectory['step'])} rows)")
-    tmp = out.with_suffix(".tmp")
-    tmp.write_text(json.dumps(row) + "\n")
-    os.replace(tmp, out)  # a killed job leaves no partial file to skip
-    log.info(f"Wrote {out} ({t_eval:.1f}s, {row['gpu']})")
-    return True
+    gpu = torch.cuda.get_device_name() if device == "cuda" else "cpu"
+    rows = [{**row, "stage": s} for row in rows]
+    save_success(out, result["success"], rows, margin=result["margin"], gpu=gpu,
+                 t_eval_s=t_eval, ckpt_step=step, ckpt_stage=s)  # in one go: no partial file
+    log.info(f"Wrote {out} ({len(rows)} rows, {t_eval:.1f}s, {gpu})")
+    return result["success"], s
 
 
 def _attach(run_dir, run_cfg, run_id, step, finish):
@@ -135,7 +124,7 @@ def _summary(latest, done, row):
     }
 
 
-def _log_success(run_dir, run_cfg, step, result):
+def _log_success(run_dir, run_cfg, step, success, stage):
     """Log the step's success rate into the training's wandb run, beside its other writers. Any
     writer's attach shows the run as running, and one that exits without finishing it leaves it
     so, then crashed. So an eval finishes the run once training is done: by online_train.py's done
@@ -155,8 +144,7 @@ def _log_success(run_dir, run_cfg, step, result):
     _attach(run_dir, run_cfg, run_id, step, finished)
     wandb.define_metric("step", summary="none")  # leave the run's summary step to training
     wandb.define_metric("*", step_metric="step")  # plot on the logged step; shared drops step=
-    succ = result["successes"]
-    row = {"step": step, f"success/stage{result['stage']}": sum(succ) / len(succ)}
+    row = {"step": step, f"success/stage{stage}": sum(success) / len(success)}
     wandb.log(row)
     wandb.summary.update(_summary(latest, done, row))
     wandb.finish()
@@ -167,9 +155,11 @@ def _log_success(run_dir, run_cfg, step, result):
 
 
 def _score(cfg, run_dir, run_cfg, step):
-    """Evaluate the step, unless its file exists, and log a new result into the training's run."""
-    if _evaluate(cfg, run_dir, run_cfg, step):
-        _log_success(run_dir, run_cfg, step, read_successes(run_dir)[step])
+    """Evaluate the step, unless its file exists, and log a new result of the default settings
+    into the training's run."""
+    scored = _evaluate(cfg, run_dir, run_cfg, step)  # None if skipped
+    if scored is not None and cfg.variant is None:
+        _log_success(run_dir, run_cfg, step, *scored)
 
 
 def _watch(cfg, run_dir, run_cfg):
@@ -177,7 +167,7 @@ def _watch(cfg, run_dir, run_cfg):
     while True:
         done = (run_dir / "done").exists()  # before the listing: done follows the last save
         saved = sorted(int(p.stem[10:]) for p in (run_dir / "checkpoints").glob("model_step*.pth"))
-        todo = [s for s in saved if not (run_dir / "success" / f"step{s}.json").exists()]
+        todo = [s for s in saved if not success_path(run_dir, s, cfg.variant).exists()]
         for step in todo:
             _score(cfg, run_dir, run_cfg, step)
         if done and not todo:
@@ -191,14 +181,16 @@ def main(cfg: OmegaConf):
     run_dir = Path(cfg.run_dir)
     run_cfg = OmegaConf.load(run_dir / ".hydra" / "config.yaml")
     validate(run_cfg.environment, run_cfg.steps, run_cfg.chunks_per_target)
+    out = success_path(run_dir, 0, cfg.variant).parent
+    if cfg.variant is not None:  # its settings, or a check against those its dir holds
+        save_config(out / "config.yaml", {k: cfg[k] for k in VARIANT_KEYS})
     if cfg.step == "watch":
         _watch(cfg, run_dir, run_cfg)
     elif cfg.step is not None:
         _score(cfg, run_dir, run_cfg, cfg.step)
-    for row in compare_to_step0(read_successes(run_dir)):
+    for row in compare_to_step0(load_steps(out)):
         line = f"step={row['step']} stage{row['stage']}={row['successes']}/{row['n']}"
-        if row["margin"] is not None:
-            line += f" margin={row['margin']:.3f}"
+        line += f" margin={row['margin']:.3f}"
         if row["p"] is not None:
             line += f" (lost {row['lost']}, gained {row['gained']}, p={row['p']:.2g})"
         log.info(line)

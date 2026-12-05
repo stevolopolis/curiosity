@@ -1,58 +1,116 @@
-"""A run's trajectory (record_trajectory): a row per model step, the frameskip env steps one CEM
-call plans. With the run's config it replays the env bit for bit from an episode's start.
+"""A run's logs: npz files of rows, a row per model step (the frameskip env steps one CEM call
+plans), with the run's config enough to replay the env bit for bit from an episode's start.
 
-online_train.py writes trajectory/steps<first>-<last>.npz; online_eval.py writes
-success/step<k>.trajectory.npz. Per row (D: the state's width, 7 for one object, 10 for two):
-- episode: in training the task (its stream.jsonl line); in the eval the goal;
-- step: in training the loop step; in the eval the replan;
-- stage: the curriculum stage;
-- goal (D,) float32: the episode's goal state;
-- start (D,) float32 and seed: the state and seed prepare(seed, start) took at the episode's
-  start. With reset=never only the first task is prepared: a later task's start is the last
-  one's end, its states[0];
+A run dir holds, beside its yaml files, online_train.log, done, wandb/ and checkpoints/:
+- trajectory/steps<first>-<last>.npz: the training's rows, TRAJECTORY_STEPS_PER_FILE loop steps
+  a file (online_train.py);
+- heldout/step<k>.npz: the held-out losses of checkpoint k, a row per segment model step
+  (online_train.py);
+- success/step<k>.npz: the eval of checkpoint k (online_eval.py); success/<variant>/step<k>.npz
+  under an eval variant, whose settings are success/<variant>/config.yaml.
+The oracle's dir (oracle_eval_hanqi.py), per environment, holds config.yaml, its settings, and
+success/stage<k>.npz, the oracle's success on stage k's eval goals; under a variant (e.g.
+kicks-unknown), success/<variant>/config.yaml and success/<variant>/stage<k>.npz.
+
+Per row (D: the state's width, 2 + 3 per object + 2: 7 for one object, 10 for two; N: the
+objects; the shapes are a row's):
+- episode () int32: the task in training; the goal in the eval; the segment (its index in the
+  stage's) in the held-out file;
+- step () int32: the loop step in training; the replan in the eval; the model step in the
+  segment in the held-out file;
+- stage () int32: the curriculum stage;
 - states (frameskip + 1, D) float32: the state before the step's first action, then after each
   of its actions (and put_back);
 - actions (frameskip, 2) float32: the env actions env.step took, after the arena clip;
-- reached: the goal is met at the step's end, by the env's own check (eval_state);
-- contacts (frameskip, objects) int32: per env step, the agent's contact count with each object
-  (PushTEnv's agent_contacts). In training only;
-- kicks (frameskip, objects, 2) float32: per env step, each object's kick, its direction (rad)
-  and speed (px/s); (0, 0) for none. In training only, beside contacts;
-- planned: CEM planned the step (not contact play, a warm-up or a random draw);
+- goal (D,) float32: the episode's goal state. Training and eval;
+- start (D,) float32 and seed () int64: the state and seed prepare(seed, start) took at the
+  episode's start. With reset=never only the first task is prepared: a later task's start is the
+  last one's end, its states[0]. Training and eval;
+- pair () int32: the task's index in its stage's train pairs. Training;
+- reached () bool: the goal is met at the row's end, by the env's own check (eval_state).
+  Training and eval;
+- planned () bool: CEM planned the row (not contact play, a warm-up or a random draw). Training
+  and eval;
+- contacts (frameskip, N + 2, N + 2, 2) float32 px: per env step and pair of entities (the
+  agent, the objects in env order, the walls), the mean location of the contact points pymunk
+  reported for the pair in the step's physics substeps (PushTEnv's info); NaN where the pair did
+  not touch; symmetric, its diagonal NaN. Training;
+- kicks (frameskip, N, 2) float32: per env step, each object's kick, its direction (rad) and
+  speed (px/s); (0, 0) for none. Training;
+- put_backs (frameskip, N, 2) float32 px: per env step, the shift put_back gave each object;
+  (0, 0) for none. Training;
+- policy/prederror/log_z_loss () float32: prederror's head estimate of the log one-step
+  prediction error of the row's transition; NaN where it made none. Training, prederror only;
+- z_loss, z_visual_loss, z_proprio_loss, curvature_loss_used_for_training, loss () float32: the
+  world model's loss terms (online/evals.py's wm_losses, in eval mode) on the window of
+  num_hist + num_pred frames that ends at the row's end frame; NaN for the segment's first rows,
+  which have none. The held-out file;
+- cem_objective () str: the objective CEM planned on, policy/<policy> in training, eval/last or
+  eval/all in the eval (the staged objective: last while the replan < the rollout's frames - 1);
 - cem_pos (iters, samples, T, 2) float16 px: each candidate's agent position at the end of each
   model step (_agent_path, from the agent in states[0]);
 - cem_score (iters, samples) float32: minus the loss CEM ranked;
 - cem_plan (T, frameskip * 2) float32: the plan returned, normalized;
 - cem_plan_path (T * frameskip, 2) float32 px: its agent position after each env step.
 The cem_* fields hold the planned rows alone, in order: cem_*[j] is row flatnonzero(planned)[j]'s.
+Training records them unless record_trajectory is off; the eval only with record_trajectory.
 A file without a planned row (contact) has none.
+
+File fields:
+- held-out: latent_std and latent_erank (stages,) float32, per stage (online/evals.py's
+  latent_stats);
+- success: success (goals,) bool and margin (goals,) float32, per goal (eval_state); gpu () str;
+  t_eval_s () float32; ckpt_step and ckpt_stage () int32: the checkpoint's step and the stage
+  whose goals it scored. A file converted from an old eval has no rows, and final_state
+  (goals, D) float32 instead; a new eval's is each goal's last row's states[-1]. The oracle's
+  holds success and ckpt_stage alone.
+
 A replay starts only where prepare ran, at an episode's start: the state lacks the blocks'
 velocities, the kick RNG's position and pymunk's contact state.
 Recording copies tensors off CEM's path and runs the env's success check: it draws from no RNG,
 steps no env and runs no model.
 """
 
-import json
+import os
 from pathlib import Path
 
-import gym
 import numpy as np
 import torch
 from einops import rearrange
 from omegaconf import OmegaConf
 
-from online.environment import stage_world
 from online.policies import _agent_path
+
+TRAJECTORY_STEPS_PER_FILE = 500  # loop steps per trajectory file, ~24 MB with CEM
+LOG_Z_LOSS = "policy/prederror/log_z_loss"
+HELDOUT_TERMS = ("z_loss", "z_visual_loss", "z_proprio_loss",
+                 "curvature_loss_used_for_training", "loss")
+CEM = {"cem_objective": str, "cem_pos": np.float16, "cem_score": np.float32,
+       "cem_plan": np.float32, "cem_plan_path": np.float32}
+ROW = {"episode": np.int32, "step": np.int32, "stage": np.int32, "states": np.float32,
+       "actions": np.float32}  # the columns of every file
+EPISODE = {"goal": np.float32, "start": np.float32, "seed": np.int64, "reached": np.bool_,
+           "planned": np.bool_}  # the columns of training and the eval
+COLUMNS = {  # each file's columns, by kind, and their dtypes
+    "trajectory": {**ROW, **EPISODE, "pair": np.int32, "contacts": np.float32,
+                   "kicks": np.float32, "put_backs": np.float32, LOG_Z_LOSS: np.float32, **CEM},
+    "heldout": {**ROW, **{t: np.float32 for t in HELDOUT_TERMS}},
+    "success": {**ROW, **EPISODE, **CEM},
+}
+SUCCESS = {"success": np.bool_, "margin": np.float32, "final_state": np.float32, "gpu": str,
+           "t_eval_s": np.float32, "ckpt_step": np.int32, "ckpt_stage": np.int32}  # file fields
 
 
 class CEMRecorder:
     """Records a CEMPlanner's calls (cem.recorder). env gives the PD constants _agent_path reads;
     where() gives the call's step and every goal's proprio as the env runs from it, (goals, 4):
     the agent's position and velocity, as in its row's states[0]; clip: whether the env's actions
-    are clipped into the arena (_agent_path)."""
+    are clipped into the arena (_agent_path); fields: whether to keep the cem_* fields, or only
+    which goals each call planned."""
 
-    def __init__(self, env, preprocessor, frameskip, where, clip):
+    def __init__(self, env, preprocessor, frameskip, where, clip, fields=True):
         self.env, self.frameskip, self.where, self.clip = env, frameskip, where, clip
+        self.fields = fields
         self.mean = torch.as_tensor(preprocessor.action_mean, dtype=torch.float64)
         self.std = torch.as_tensor(preprocessor.action_std, dtype=torch.float64)
         self._calls = []
@@ -61,12 +119,16 @@ class CEMRecorder:
     def record(self, goals, action, loss):
         """Keep a scored batch: goals (g,), their candidates (g, samples, T, action dim) and
         losses (g, samples)."""
-        self._scored.append((goals, action.detach().clone(), loss.detach().clone()))
+        if self.fields:
+            self._scored.append((goals, action.detach().clone(), loss.detach().clone()))
 
     def planned(self, plan, goals):
         """Close the call: a call per goal planned (goals), from the batches kept since the last,
         which cover the goals in order once per iteration, and plan (all goals')."""
         step, proprio = self.where()
+        if not self.fields:
+            self._calls += [{"step": step, "goal": int(g)} for g in goals.cpu().numpy()]
+            return
         g = torch.cat([s[0] for s in self._scored])
         iters = len(g) // len(goals)
         assert torch.equal(g, goals.repeat(iters)), "the batches do not cover the goals in order"
@@ -92,8 +154,8 @@ class CEMRecorder:
                                 **{k: v[j] for k, v in arrays.items()}})
 
     def pop(self):
-        """The calls since the last pop, one per goal planned (step, goal and the cem_* fields),
-        and forget them."""
+        """The calls since the last pop, one per goal planned (step, goal and, with fields, the
+        cem_* fields but cem_objective, which the caller knows), and forget them."""
         calls, self._calls = self._calls, []
         return calls
 
@@ -112,10 +174,59 @@ def stack(rows):
     return {k: np.stack([row[k] for row in rows if k in row]) for k in keys}
 
 
+def save_trajectory(run_dir, rows):
+    """Write training rows (dicts, a loop step each, in step order) to
+    trajectory/steps<first>-<last>.npz. Returns the path."""
+    path = Path(run_dir) / "trajectory" / f"steps{rows[0]['step']}-{rows[-1]['step']}.npz"
+    _save(path, _table(rows, "trajectory"))
+    return path
+
+
+def save_heldout(path, rows, latent_std, latent_erank):
+    """Write a checkpoint's held-out rows (dicts, by stage, segment, then model step) and its
+    latents' statistics per stage to path (a run's heldout/step<k>.npz). Returns the path."""
+    path = Path(path)
+    latents = {"latent_std": latent_std, "latent_erank": latent_erank}
+    _save(path, {**_table(rows, "heldout"),
+                 **{k: np.asarray(v, np.float32) for k, v in latents.items()}})
+    return path
+
+
+def save_success(path, success, rows=(), **fields):
+    """Write an eval to path (success_path's, or the oracle's success/[<variant>/]stage<k>.npz):
+    per goal success, the rows (dicts, by goal, then replan) and the file fields given, of
+    SUCCESS's (an eval's: margin, gpu, t_eval_s, ckpt_step, ckpt_stage; final_state in a file
+    converted from an old eval alone; the oracle's: ckpt_stage). Returns the path."""
+    path, fields = Path(path), {"success": success, **fields}
+    unknown = set(fields) - set(SUCCESS)
+    if unknown:
+        raise KeyError(f"not success file fields: {sorted(unknown)}")
+    _save(path, {**_table(rows, "success"),
+                 **{k: np.asarray(v, SUCCESS[k]) for k, v in fields.items()}})
+    return path
+
+
+def save_config(path, config):
+    """Write an eval's settings (a dict) to path as yaml, or check them against the file there:
+    other settings raise ValueError, so one dir's results share one config."""
+    path, config = Path(path), OmegaConf.create(config)
+    if path.exists():
+        if OmegaConf.load(path) != config:
+            raise ValueError(f"{path} holds other settings than these")
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    OmegaConf.save(config, path)
+
+
+def success_path(run_dir, step, variant=None):
+    """success/step<step>.npz, or success/<variant>/step<step>.npz under an eval variant."""
+    out = Path(run_dir) / "success"
+    return (out if variant is None else out / variant) / f"step{step}.npz"
+
+
 def load(path):
-    """One table, field -> stacked rows: from an eval's success/step<k>.trajectory.npz; from a
-    training run dir's trajectory/ files, in step order; or, for a run dir without them, from its
-    stream.jsonl: every field but planned and cem_*, which it lacks."""
+    """One table of rows, field -> stacked array: of an npz file, or of a training run dir's
+    trajectory/ files, in step order."""
     path = Path(path)
     if path.is_file():
         with np.load(path) as f:
@@ -123,51 +234,33 @@ def load(path):
     files = sorted((path / "trajectory").glob("steps*.npz"),
                    key=lambda f: int(f.stem[len("steps"):].split("-")[0]))
     if not files:
-        return _from_stream(path)
-    tables = []
-    for file in files:
-        with np.load(file) as f:
-            tables.append(dict(f))
+        raise FileNotFoundError(f"{path}: no trajectory/steps*.npz")
+    tables = [load(f) for f in files]
     keys = dict.fromkeys(k for t in tables for k in t)
     return {k: np.concatenate([t[k] for t in tables if k in t]) for k in keys}
 
 
-def _from_stream(run_dir):
-    """The rows from a run's stream.jsonl and config: reached by the env's eval_state, in the
-    stage's world; the kicks, which the stream lists by env step, made dense."""
-    model_cfg = OmegaConf.load(run_dir / "hydra.yaml")
-    cfg = OmegaConf.load(run_dir / ".hydra" / "config.yaml")
-    env = gym.make(model_cfg.env.name, *model_cfg.env.args, **model_cfg.env.kwargs).unwrapped
-    fs = model_cfg.frameskip
-    rows = []
-    with open(run_dir / "stream.jsonl") as f:
-        for episode, line in enumerate(f):
-            task = json.loads(line)
-            world = stage_world(cfg.environment, task["stage"])
-            env.update_env(world)  # its objects: eval_state's shapes
-            states = np.asarray(task["states"], np.float32)
-            actions = np.asarray(task["actions"], np.float32)
-            goal = np.asarray(task["goal_state"], np.float32)
-            start = np.asarray(task.get("init_state", task.get("start_state")), np.float32)
-            kicks = np.zeros((len(actions), len(world["objects"]), 2), np.float32)
-            before = (task["steps"][0] - 1) * fs  # the run's env steps before the task's
-            for k in task["kicks"]:
-                kicks[k["env_step"] - 1 - before, k["object"]] = k["direction"], k["speed"]
-            for c, step in enumerate(range(task["steps"][0], task["steps"][1] + 1)):
-                e = c * fs
-                row = {
-                    "episode": episode,
-                    "step": step,
-                    "stage": task["stage"],
-                    "goal": goal,
-                    "start": start,
-                    "seed": cfg.seed,
-                    "states": states[e : e + fs + 1],
-                    "actions": actions[e : e + fs],
-                    "reached": bool(env.eval_state(goal, states[e + fs])["success"]),
-                }
-                if None not in task["agent_contacts"]:  # PushTEnv's
-                    row["contacts"] = np.asarray(task["agent_contacts"][e : e + fs], np.int32)
-                    row["kicks"] = kicks[e : e + fs]
-                rows.append(row)
-    return stack(rows)
+def load_steps(path, name="step"):
+    """The <name><k>.npz files of a dir (a run's heldout/, success/ or success/<variant>/; the
+    oracle's success/ with name stage), in k order: {k: its table}."""
+    files = Path(path).glob(f"{name}*.npz")
+    return {int(f.stem[len(name):]): load(f)
+            for f in sorted(files, key=lambda f: int(f.stem[len(name):]))}
+
+
+def _table(rows, kind):
+    """The rows stacked, each column of the kind's in its dtype; another column raises."""
+    table = stack(rows)
+    unknown = set(table) - set(COLUMNS[kind])
+    if unknown:
+        raise KeyError(f"not {kind} columns: {sorted(unknown)}")
+    return {k: np.asarray(v, COLUMNS[kind][k]) for k, v in table.items()}
+
+
+def _save(path, arrays):
+    """Save the arrays to path in one go, without pickles: readers never see a partial file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    with open(tmp, "wb") as f:
+        np.savez(f, **arrays)
+    os.replace(tmp, path)

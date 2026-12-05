@@ -60,8 +60,9 @@ from shapely.geometry import Polygon
 from shapely.ops import unary_union
 
 from online.collect import SEGMENT_STEPS, _episodes
-from online.environment import ENV_DIR, EPISODE_SEED, load, stage_world, validate, write
-from online.video import block_polygons
+from online.environment import (
+    ENV_DIR, EPISODE_SEED, block_polygons, load, stage_world, validate, write,
+)
 from plan import segments_dset
 from planning.oracle_hanqi import ANGLE_TOL, POS_TOL, OracleMPC, position_index
 from preprocessor import Preprocessor
@@ -149,7 +150,7 @@ def _moves(env, world, segments):
         touched = np.zeros(n, dtype=int)
         for a in np.asarray(seg["actions"], np.float32):
             _, _, _, info = env.step(a)
-            touched += np.asarray(info["agent_contacts"]) > 0
+            touched += ~np.isnan(info["contacts"][0, 1:-1, 0])  # the agent's with each object
         moves.append(np.linalg.norm(xy(info["state"]) - xy(start), axis=-1))
         touches.append(touched)
         ends.append(info["state"])

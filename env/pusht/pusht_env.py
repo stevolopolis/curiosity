@@ -463,7 +463,7 @@ class PushTEnv(gym.Env):
                 state += [0, 0]  # set random velocity to 0
             state = np.array(state)
         self._set_state(state)
-        self._touching = [n > 0 for n in self.n_agent_contact_points]  # the start's contacts
+        self._touching = (self._n_points[0, 1:-1] > 0).tolist()  # the start's contacts
         self._kick_rng = np.random.default_rng(  # kicks replay given the seed and the state
             [int(self._seed), *np.asarray(state, np.float64).view(np.uint64).tolist()]
         )
@@ -482,10 +482,7 @@ class PushTEnv(gym.Env):
 
     def step(self, action):
         dt = 1.0 / self.sim_hz
-        self.n_contact_points = 0
-        self.n_agent_contact_points = [0] * len(self.blocks)
-        self.n_block_contact_points = 0
-        self.touched = set()
+        self._clear_contacts()
         self.kicks = np.zeros((len(self.blocks), 2))
         n_steps = self.sim_hz // self.control_hz
         if action is not None:
@@ -506,7 +503,7 @@ class PushTEnv(gym.Env):
 
                 # Step physics.
                 self.space.step(dt)
-            self._touching = [n > 0 for n in self.n_agent_contact_points]  # keep for the next draw
+            self._touching = (self._n_points[0, 1:-1] > 0).tolist()  # keep for the next draw
 
         # compute reward: the blocks' mean coverage of their goals
         goal_body = self._get_goal_pose_body(self.goal_pose)
@@ -579,21 +576,15 @@ class PushTEnv(gym.Env):
         return body
 
     def _get_info(self):
-        n_steps = self.sim_hz // self.control_hz
-        parts = [(i, k) for i, o in enumerate(self.objects)  # built shape 0, then growths k
-                 for k in range(1 + len(o.get("grown", [])))]
-        n_contact_points_per_step = int(np.ceil(self.n_contact_points / n_steps))
+        n = self._n_points[..., None]
         info = {
             "pos_agent": np.array(self.agent.position),
             "vel_agent": np.array(self.agent.velocity),
             "block_pose": np.array([v for b in self.blocks for v in (*b.position, b.angle)]),
             "goal_pose": self.goal_pose,
-            "n_contacts": n_contact_points_per_step,  # of every pair: agent, blocks, walls
-            "agent_contacts": [  # the agent's with each block, as n_contacts counts
-                int(np.ceil(n / n_steps)) for n in self.n_agent_contact_points
-            ],
-            "block_contacts": int(np.ceil(self.n_block_contact_points / n_steps)),  # between blocks
-            "touched": np.array([p in self.touched for p in parts]),  # per part of each block
+            "contacts": np.where(  # per pair, its points' mean location; NaN for no contact
+                n > 0, self._point_sum / np.maximum(n, 1), np.nan
+            ).astype(np.float32),
         }
         return info
 
@@ -670,19 +661,29 @@ class PushTEnv(gym.Env):
         self.random_state = np.random.RandomState(seed)
 
     def _handle_collision(self, arbiter, space, data):
-        n = len(arbiter.contact_point_set.points)
-        self.n_contact_points += n
-        bodies = [shape.body for shape in arbiter.shapes]
-        blocks = [i for i, block in enumerate(self.blocks) if block in bodies]
-        if self.agent in bodies:
-            for i in blocks:
-                self.n_agent_contact_points[i] += n
-            for shape in arbiter.shapes:  # the block part the agent touches
-                if shape.body in self.blocks:
-                    i = self.blocks.index(shape.body)
-                    self.touched.add((i, getattr(shape, "part", 0)))  # 0: built; k: growth k
-        elif len(blocks) == 2:
-            self.n_block_contact_points += n
+        """Count each contact point pymunk reports for the pair of entities whose shapes touch
+        and sum its location, the midpoint of its two points, both ways round: logging only."""
+        i, j = (self._entity(shape.body) for shape in arbiter.shapes)
+        for point in arbiter.contact_point_set.points:
+            mid = (point.point_a + point.point_b) / 2
+            self._n_points[[i, j], [j, i]] += 1
+            self._point_sum[[i, j], [j, i]] += tuple(mid)
+
+    def _entity(self, body):
+        """The body's index among the contacts' entities: the agent 0, block k k + 1, the walls
+        (the static body) last."""
+        if body is self.agent:
+            return 0
+        if body is self.space.static_body:
+            return len(self.blocks) + 1
+        return self.blocks.index(body) + 1
+
+    def _clear_contacts(self):
+        """Zero the contact record of the steps since the last call: per pair of entities (the
+        agent, the blocks in order, the walls), the contact points and their locations' sum."""
+        n = len(self.blocks) + 2
+        self._n_points = np.zeros((n, n), np.int64)
+        self._point_sum = np.zeros((n, n, 2))
 
     def _draw_kicks(self, n_steps):
         """At an env step's start, draw a kick for each block whose object has a kick, {p,
@@ -786,8 +787,8 @@ class PushTEnv(gym.Env):
         self.blocks = []
         for o in self.objects:
             block = self.add_shape(o["shape"], (256, 300), 0, color=self.color, scale=40)
-            for k, vertices in enumerate(o.get("grown", []), 1):
-                self._attach(block, vertices, k)
+            for vertices in o.get("grown", []):
+                self._attach(block, vertices)
             self.blocks.append(block)
         self.block = self.blocks[0]  # the first block, for code of one-block worlds
         if getattr(self, "goal_color_override", None) is not None:
@@ -801,10 +802,7 @@ class PushTEnv(gym.Env):
         # Add collision handling
         self.collision_handeler = self.space.add_collision_handler(0, 0)
         self.collision_handeler.post_solve = self._handle_collision
-        self.n_contact_points = 0
-        self.n_agent_contact_points = [0] * len(self.blocks)
-        self.n_block_contact_points = 0
-        self.touched = set()
+        self._clear_contacts()
 
         self.max_score = 50 * 100
         self.success_threshold = 0.95  # 95% coverage.
@@ -813,7 +811,7 @@ class PushTEnv(gym.Env):
         """Grow block i in place by a convex polygon (body frame, px), kept at later resets."""
         obj = self.objects[i]
         obj["grown"] = [*obj.get("grown", []), vertices]
-        self._attach(self.blocks[i], vertices, len(obj["grown"]))
+        self._attach(self.blocks[i], vertices)
 
     def reshape(self, i, shape):
         """Rebuild block i in place as `shape` at angle 0, kept at later resets: the body keeps its
@@ -826,15 +824,15 @@ class PushTEnv(gym.Env):
         self.blocks[i], self.objects[i] = block, {"shape": shape}
         self.block = self.blocks[0]
 
-    def _attach(self, block, vertices, k):
-        """Attach a convex polygon (body frame, px) to the block as its part k at the block's
+    def _attach(self, block, vertices):
+        """Attach a convex polygon (body frame, px) to the block as one more part at the block's
         density: its mass, centre of gravity and moment become the union's (parallel axes). The
         body frame stays, so the state's pose and every old part stay where they are in the
         world."""
         area = math.fsum(s.area for s in block.shapes)  # the old parts; fsum: in any set order
         old = next(iter(block.shapes))
         part = pymunk.Poly(block, vertices)
-        part.color, part.filter, part.part = old.color, old.filter, k
+        part.color, part.filter = old.color, old.filter
         m0, c0 = block.mass, block.center_of_gravity
         m1 = m0 * part.area / area
         cog = (m0 * c0 + m1 * part.center_of_gravity) / (m0 + m1)
