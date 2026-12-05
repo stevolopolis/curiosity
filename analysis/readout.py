@@ -71,9 +71,9 @@ load and load_steps. Four groups, a subcommand each.
      executed model step thick, the rest thin, a ring at its end). A row CEM did not plan shows
      the agent's path over the next frameskip ** 2 env steps instead, drawn as a plan, labelled
      in a run that planned elsewhere with why: no call yet (before the run's first), contact
-     play (prederror_contact's contact phases, policy/prederror/contact_play), or no call. A table without cem_* (record_trajectory off, or a run
-     converted without planned) has no CEM to draw: every row shows its executed path, and
-     nothing says whether CEM planned it. Without --cem, one panel: the env;
+     play (prederror_contact's contact phases, policy/prederror/contact_play), or no call.
+     A table without cem_* (record_trajectory off, or a run converted without planned) has no
+     CEM to draw: every row shows its executed path, and nothing says whether CEM planned it. Without --cem, one panel: the env;
    - with --goal, the goal in each panel (orange outlines and agent ring), and a green border
      from the end of the episode's first row that reached it to the episode's end;
    - a red border for KICK_STEPS env steps after each kick (a run's kicks);
