@@ -88,7 +88,7 @@ class _EmpowermentCEM(_PredictionScoreCEM):
         z_0, act = self._start(z_obs_0, action, g)
         m = z_0["visual"].shape[1] - 1  # the real frames before the current one
         with torch.no_grad():
-            _, z = self.wm.rollout(obs_0=None, act=act, z_obs_0=z_0)
+            z = self._rollout(act, z_0)
             e = sum(  # frame m + h carries a_h; its window predicts z_hat_{h+1}
                 self._empowerment(z[:, max(t + 1 - self.wm.num_hist, 0) : t + 1], act[:, t])
                 for t in range(m, m + self.horizon)

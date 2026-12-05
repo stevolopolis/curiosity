@@ -11,18 +11,24 @@ from planning.adajepa import AdaJEPATrainer
 @torch.no_grad()
 def wm_losses(trainer, obs, act):
     """The world model's own loss terms, averaged over the segment's (num_hist + num_pred)-frame
-    windows, less the frozen decoder's decoder_* terms; loss still adds decoder_loss_reconstructed.
-    The dummy last action that finetune pads enters no term."""
+    windows, less the frozen decoder's decoder_* terms; with wm.train_decoder on, loss still adds
+    decoder_loss_reconstructed. The dummy last action that finetune pads enters no term."""
     losses = trainer.wm(*wm_windows(trainer, obs, act))[-1]  # windows batched: equal sizes
     return {k: float(v) for k, v in losses.items() if not k.startswith("decoder_")}
 
 
 def buffer_losses(trainer, obs_seqs, act_seqs):
-    """wm_losses on the merged buffer; empty until the buffer holds one full window."""
+    """wm_losses on the merged buffer with the decoder's forward skipped, as the update skips it:
+    its loss lacks decoder_loss_reconstructed, the other terms are wm_losses'. Empty until the
+    buffer holds one full window."""
     (obs,), (act,) = AdaJEPATrainer._merge_segments(obs_seqs, act_seqs)
-    if act.shape[1] + 1 < trainer.wm.num_hist + trainer.wm.num_pred:
+    wm = trainer.wm
+    if act.shape[1] + 1 < wm.num_hist + wm.num_pred:
         return {}
-    return wm_losses(trainer, obs, act)
+    train_decoder, wm.train_decoder = wm.train_decoder, False  # skip the frozen decoder
+    losses = wm_losses(trainer, obs, act)
+    wm.train_decoder = train_decoder  # the held-out terms keep the decoder's
+    return losses
 
 
 def latent_stats(z):

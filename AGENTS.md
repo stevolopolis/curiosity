@@ -59,6 +59,8 @@ and merged like any other change.
     architecture, which train after each update on its batch, with its loss and optimizer.
     `online_train.py` passes each chunk to a policy's `observe`, and each update's batch to its
     `update`, and logs what they return (the disagreement, the progress, the members' loss).
+    Their CEM, novelty's and empowerment's (`_ScoreCEM` and its subclasses) replay each rollout
+    from a CUDA graph on a GPU, captured once per input shape (`_rollout`).
   - `infogain.py`: `InfoGainPolicy`, CEM maximizing the information gain of a linear-Gaussian
     belief over the input of the predictor's last feed-forward layer (the layer AdaJEPA adapts),
     less an action prior (`action_prior`), after contact play. The belief assumes a frozen
@@ -75,14 +77,16 @@ and merged like any other change.
     `full_layers`: the same on the whole predictor and encoder; `full` (`FullFinetuner`, the
     default): every module pretraining trained, on the world model's own loss, with
     `train.py`'s optimizers started fresh at a hundredth of its lrs, on 64 windows drawn from the
-    whole stream per update (`buffer/stream_replay_hanqi.yaml`; #45). The decoder never trains.
+    whole stream per update (`buffer/stream_replay_hanqi.yaml`, its frames kept on the GPU;
+    #45). The decoder never trains.
   - `environment.py`: the environment standard: reads an environment's goal and held-out files,
     and `validate`, which `online_train.py` and `online_eval.py` run first.
   - `collect.py`: writes an environment's goal and held-out files from its collector's play.
   - `stream.py`: the stream's targets, drawn from the environment's train goals, and the
     held-out segments' replay.
-  - `evals.py`: the world model's loss terms on the update buffer and held-out segments, and the
-    held-out latents' std and effective rank.
+  - `evals.py`: the world model's loss terms on the update buffer (without the frozen decoder's
+    forward, as the update skips it) and on held-out segments, and the held-out latents' std and
+    effective rank.
   - `video.py`: the stream's clips, with the task's goal drawn in.
   - `success.py`: the success eval's workspace on (start, goal) state pairs; per goal, success,
     the final state and the log margin; and the paired sign test against step 0.
