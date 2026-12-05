@@ -3,14 +3,16 @@
 A policy gets each target as its task (set_task: the goal frame obs_g) and returns one env
 action (env units, float32) per env step (act). online_train.py instantiates the class in
 conf/online/policy/ with the runtime objects as keyword arguments (wm, preprocessor, frameskip,
-action_dim, seed, arena_clip); each policy takes the ones it needs and drops the rest through
-**kwargs.
+action_dim, seed, arena_clip, max_action); each policy takes the ones it needs and drops the rest
+through **kwargs.
 
 In a world that never resets, the online loop also keeps the agent and the objects in the arena:
 clip_to_arena clips any policy's action, and put_back moves each escaped object back
 (escape_shift).
 There (arena_clip), a planning policy plans only actions the env executes: arena_projection
 maps each sampled plan to the one the clip turns it into, so the clip leaves its actions alone.
+With max_action (px), a planning policy's plans and random draws are capped first: cap_projection
+scales each env action whose PD-target displacement is longer than max_action onto that circle.
 """
 
 from pathlib import Path
@@ -34,13 +36,15 @@ MAX_PHASE_STEPS = 30  # give up an approach or a push after this many env steps
 
 class _ChunkPolicy:
     """Picks one model step (frameskip env actions) at each chunk start and returns them in
-    turn. Subclasses implement _plan(obs) -> (1, 1, frameskip * action dim), normalized. With
-    arena_clip, self._project is the chunk start's arena_projection while _plan runs."""
+    turn. Subclasses implement _plan(obs) -> (1, 1, frameskip * action dim), normalized. While
+    _plan runs, self._project is the chunk start's map to the actions the env executes: with
+    max_action, cap_projection; with arena_clip, arena_projection; with both, the cap first."""
 
-    def __init__(self, preprocessor, frameskip, arena_clip=False):
+    def __init__(self, preprocessor, frameskip, arena_clip=False, max_action=None):
         self.preprocessor = preprocessor
         self.frameskip = frameskip
         self.arena_clip = arena_clip
+        self.max_action = max_action
         self._queue = []
         self._project = None
 
@@ -49,11 +53,23 @@ class _ChunkPolicy:
 
     def act(self, env, obs):
         if not self._queue:
-            if self.arena_clip:
-                self._project = arena_projection(env, self.preprocessor, self.frameskip)
+            self._project = self._projection(env)
             planned = rearrange(self._plan(obs), "b t (f d) -> (b t f) d", f=self.frameskip)
             self._queue = list(self.preprocessor.denormalize_actions(planned).numpy())
         return self._queue.pop(0).astype(np.float32)  # one dtype: saved actions replay
+
+    def _projection(self, env):
+        """The cap, then the arena clip, each if set; None for neither. The clip keeps a capped
+        action within the cap while the agent stands inside ARENA; from outside, its pull back
+        toward ARENA can lengthen it."""
+        cap = arena = None
+        if self.max_action is not None:
+            cap = cap_projection(env, self.preprocessor, self.frameskip, self.max_action)
+        if self.arena_clip:
+            arena = arena_projection(env, self.preprocessor, self.frameskip)
+        if cap is None or arena is None:
+            return cap or arena
+        return lambda action: arena(cap(action))
 
 
 class GoalPolicy(_ChunkPolicy):
@@ -62,9 +78,10 @@ class GoalPolicy(_ChunkPolicy):
     sub_planner, with its horizon in model steps."""
 
     def __init__(
-        self, wm, preprocessor, frameskip, action_dim, plan_cfg, arena_clip=False, **kwargs
+        self, wm, preprocessor, frameskip, action_dim, plan_cfg, arena_clip=False,
+        max_action=None, **kwargs
     ):
-        super().__init__(preprocessor, frameskip, arena_clip)
+        super().__init__(preprocessor, frameskip, arena_clip, max_action)
         path = Path(__file__).resolve().parents[1] / "conf" / plan_cfg
         plan = OmegaConf.to_container(OmegaConf.load(path))
         sub = plan["planner"]["sub_planner"]
@@ -226,6 +243,25 @@ def arena_projection(env, preprocessor, frameskip):
         env_a = a.double() * s + m  # denormalized, in float64
         executed, _ = _agent_path(env, env_a)
         out = torch.where(executed == env_a, a, ((executed - m) / s).to(a.dtype))
+        return rearrange(out, "... (t f) d -> ... t (f d)", f=frameskip)
+
+    return project
+
+
+def cap_projection(env, preprocessor, frameskip, max_action):
+    """The map from normalized model actions (..., T, frameskip * 2) to the same with each env
+    action's PD-target displacement (action x action_scale) capped at max_action px: a longer one
+    is scaled onto that circle, keeping its direction; a shorter one keeps its action."""
+    mean, std = (torch.as_tensor(x, dtype=torch.float64) for x in
+                 (preprocessor.action_mean, preprocessor.action_std))
+
+    def project(action):
+        a = rearrange(action, "... t (f d) -> ... (t f) d", f=frameskip)
+        m, s = mean.to(a.device), std.to(a.device)
+        env_a = a.double() * s + m  # denormalized, in float64
+        px = env_a.norm(dim=-1, keepdim=True) * env.action_scale
+        capped = env_a * (max_action / px).clamp(max=1.0)
+        out = torch.where(px > max_action, ((capped - m) / s).to(a.dtype), a)
         return rearrange(out, "... (t f) d -> ... t (f d)", f=frameskip)
 
     return project

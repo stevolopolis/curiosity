@@ -33,7 +33,8 @@ the loop executes, as the loop makes it (model_segment), so the heads learn from
 Then, until the replay holds min_replay transitions, the policy draws the random policy's
 actions.
 In a never-reset world (arena_clip) plans and draws alike are projected to the actions the env
-executes (arena_projection), so the heads learn from those.
+executes (arena_projection), so the heads learn from those. With max_action, they are capped
+first (cap_projection).
 The heads take nothing from the world model's gradients or RNG: they init and sample from their
 own seeded RNG.
 """
@@ -191,9 +192,10 @@ class _CuriosityPolicy(_ChunkPolicy):
         contact,
         arena_clip=False,
         in_dim=None,
+        max_action=None,
         **kwargs,
     ):
-        super().__init__(preprocessor, frameskip, arena_clip)
+        super().__init__(preprocessor, frameskip, arena_clip, max_action)
         self.cem, self.reuse_actions = _score_cem(
             self._cem_class, self._score, wm, preprocessor, frameskip, action_dim, plan_cfg
         )
@@ -650,9 +652,10 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
         warmup,
         contact,
         arena_clip=False,
+        max_action=None,
         **kwargs,
     ):
-        super().__init__(preprocessor, frameskip, arena_clip)
+        super().__init__(preprocessor, frameskip, arena_clip, max_action)
         self.cem, self.reuse_actions = _score_cem(
             _WindowScoreCEM, self._score, wm, preprocessor, frameskip, action_dim, plan_cfg
         )

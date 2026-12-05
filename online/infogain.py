@@ -92,9 +92,10 @@ class InfoGainPolicy(_ChunkPolicy):
         action_prior,
         contact,
         arena_clip=False,
+        max_action=None,
         **kwargs,
     ):
-        super().__init__(preprocessor, frameskip, arena_clip)
+        super().__init__(preprocessor, frameskip, arena_clip, max_action)
         path = Path(__file__).resolve().parents[1] / "conf" / plan_cfg
         plan = OmegaConf.load(path).planner
         sub = OmegaConf.to_container(plan.sub_planner)

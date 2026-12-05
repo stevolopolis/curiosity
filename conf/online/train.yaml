@@ -18,6 +18,9 @@ chunks_per_target: 20         # loop steps per target; a chunk is one model step
 update_every: 1               # loop steps per update; the buffer takes every chunk
 reset: never                  # never: one world, each target starting where the last ended;
                               # per_task: each target restarts the env at its start state
+max_action: null              # px: cap on each env action's PD-target displacement in the
+                              # planning policies' CEM samples, plans and random draws
+                              # (cap_projection); null: uncapped. The eval's MPC stays uncapped
 
 eval:                         # the held-out losses and the checkpoints
   every: 200                  # steps: held-out losses and a checkpoint at step 0, every k, the

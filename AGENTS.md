@@ -50,6 +50,8 @@ and merged like any other change.
     frame), `RandomPolicy`, `ContactPolicy` (scripted contact play: pick an object, go behind
     it, push it, repeat). In a never-reset world, `arena_projection` makes CEM plan only the
     actions the env executes, and `put_back` moves each object pushed out through a wall back.
+    `max_action` (px; null, the default, is off) caps each env action a planning policy samples,
+    plans or draws at random (`cap_projection`, before the arena clip); the eval stays uncapped.
   - `curiosity.py`: exploration policies, CEM on a learned intrinsic score (`PredErrorPolicy`,
     `DisagreePolicy`; `PredictionDisagreePolicy` and `ProgressPolicy`, whose heads read the
     predictor's predicted next token), after an optional contact-play warm-up (`warmup`).

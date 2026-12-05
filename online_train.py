@@ -180,6 +180,7 @@ def main(cfg: OmegaConf):
         action_dim=dset.action_dim * frameskip,
         seed=cfg.seed,
         arena_clip=not per_task,  # the loop clips each action into the arena (clip_to_arena)
+        max_action=cfg.max_action,  # px: the planning policies' cap (cap_projection)
     )
     video = StreamVideo(cfg.video.every, cfg.policy.name, cfg.environment.name)
 
