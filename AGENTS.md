@@ -60,7 +60,9 @@ and merged like any other change.
     (Plan2Explore) scores the variance of randomly initialized copies of the predictor's
     architecture, which train after each update on its batch, with its loss and optimizer.
     `online_train.py` passes each chunk to a policy's `observe`, and each update's batch to its
-    `update`, and logs what they return (the disagreement, the progress, the members' loss).
+    `update`, and logs what they return (the disagreement, the progress, the members' loss;
+    prederror's head loss, and the log error of the transition recorded at the chunk's start
+    beside the head's estimate of it before training on it).
     Their CEM, novelty's and empowerment's (`_ScoreCEM` and its subclasses) replay each rollout
     from a CUDA graph on a GPU, captured once per input shape (`_rollout`).
   - `infogain.py`: `InfoGainPolicy`, CEM maximizing the information gain of a linear-Gaussian

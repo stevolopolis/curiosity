@@ -27,6 +27,9 @@ summed over each imagined rollout from the current frame:
 The disagree policies' observe returns the ensemble's variance at the newest real transition,
 before the heads train on it; online_train.py logs it as policy/disagreement. Likewise
 progress's observe returns p of the transition scored at the chunk's start, as policy/progress.
+prederror's observe returns the loss of its head's training at the chunk's start and, on the
+transition recorded there, the log error and the head's estimate of it before that training
+(policy/head_loss, pred_error, pred_error_head).
 For the first `warmup` steps (none by default) the policy plays contact (contact.yaml's
 ContactPolicy, the same seed); each contact chunk's model action is made from the env actions
 the loop executes, as the loop makes it (model_segment), so the heads learn from the warm-up too.
@@ -326,13 +329,17 @@ class _CuriosityPolicy(_ChunkPolicy):
         return torch.cat([self._z[idx], self._a[idx]], dim=1), self._y[idx]
 
     def _train(self):
-        """train_steps Adam steps, each on a batch of the replay (all of it while smaller)."""
+        """train_steps Adam steps, each on a batch of the replay (all of it while smaller).
+        Returns their mean loss, a detached tensor on the heads' device: no sync."""
+        losses = []
         for _ in range(self.train_steps):
             idx = torch.randperm(self._replay_len(), generator=self._rng)[: self.batch_size]
             loss = self._loss(*self._batch(idx.to(self.device)))
             self.optimizer.zero_grad()
             loss.backward()
             self.optimizer.step()
+            losses.append(loss.detach())
+        return torch.stack(losses).mean()
 
     def _predict(self, z, n, predictor=None):
         """z_hat: visual_prop of the prediction at the last real frame of each window z,
@@ -351,7 +358,12 @@ class PredErrorPolicy(_CuriosityPolicy):
     chunk-start frames (images as uint8, each stored once for every window that holds it) and
     the actions executed from them. Each chunk's training encodes the store under the current
     model, which changes between chunks only, and each batch predicts from its windows'
-    tokens."""
+    tokens.
+    observe returns the stats of the training at the chunk's start, once: the mean loss of its
+    steps (policy/head_loss), and on the transition it recorded (the previous chunk's) the log
+    error under the current model (policy/pred_error) and the head's estimate of it before the
+    steps (policy/pred_error_head), held out from the head. The loop logs them on the chunk's
+    row: the pair is one row behind that row's contact count."""
 
     def __init__(self, **kwargs):
         super().__init__(n_heads=1, out_dim=1, **kwargs)
@@ -359,6 +371,21 @@ class PredErrorPolicy(_CuriosityPolicy):
         self._end = torch.zeros(0, dtype=torch.long, device=self.device)  # windows' last frames
         self._len = torch.zeros_like(self._end)  # the windows' frames before their last
         self._tokens = None  # the store encoded under the current model, while training
+        self._stats = None  # the last training's loss, error and estimate, until observe
+
+    def observe(self, obs_buffer, act_buffer):
+        """As the parent does; then the stats of the training at this chunk's start, if one ran
+        (none at the first chunk, nor at the next after a jump or a put-back)."""
+        super().observe(obs_buffer, act_buffer)
+        if self._stats is None:
+            return {}
+        head_loss, error, estimate = torch.stack(self._stats).tolist()  # one sync per training
+        self._stats = None
+        return {
+            "policy/head_loss": head_loss,
+            "policy/pred_error": error,
+            "policy/pred_error_head": estimate,
+        }
 
     def _drop_transition(self):
         """As the parent does; the frames past the newest window can join no window now, as
@@ -395,10 +422,16 @@ class PredErrorPolicy(_CuriosityPolicy):
         return len(self._end)
 
     def _train(self):
-        """Encode the store once for the chunk's batches, then train as the parent does."""
+        """Encode the store once for the chunk's batches; take the newest transition's log error
+        and the head's estimate of it; then train as the parent does. Keeps the three for
+        observe."""
         self._tokens = self._encode_store()
-        super()._train()
+        x, error = self._batch(self._end.new_tensor([len(self._end) - 1]))  # the newest
+        with torch.no_grad():
+            estimate = self.heads[0](x)  # before this call's steps: held out from the head
+        loss = super()._train()
         self._tokens = None  # stale after the next update
+        self._stats = (loss, error[0, 0], estimate[0, 0])
 
     @torch.no_grad()
     def _encode_store(self):
