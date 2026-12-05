@@ -136,7 +136,7 @@ and merged like any other change.
   - `stitch`: images or videos into one grid, `--cols` per row; a short video holds its last
     frame, a missing input is a blank cell.
 - `analysis/eval_latents.py`: an eval's latent MSE to its goal per env step, the current
-  observation's against the goal's (provisional meaning), both encoded by the checkpoint the eval
+  observation's against the goal's (Hanqi's definition), both encoded by the checkpoint the eval
   scored; it replays each goal from its rows and checks the states; for `readout.py --latents`.
 - `planning/`:
   - `adajepa.py`: `AdaJEPATrainer`, the test-time update. Each `finetune` call builds a fresh

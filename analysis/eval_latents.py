@@ -1,7 +1,7 @@
 """An eval's latent distance to its goal, per env step: the sidecar of the eval video's latent
 plots (readout.py video --latents).
 
-Provisional definition (2026-12-05, pending Hanqi's word): the current observation against the
+Definition (confirmed by Hanqi, 2026-12-05 18:08 EST): the current observation against the
 goal observation, both encoded by the checkpoint the eval scored, with the eval's preprocessing.
 Per env step s of a goal's replay, with z = wm.encode_obs(preprocessor.transform_obs(obs)):
 - visual_mse[s] = the mean over the visual latent's dims (patches x emb) of
@@ -48,7 +48,7 @@ from online.trajectory import load  # noqa: E402
 TOL = 1e-3  # px: a replayed state against the recorded one
 DEFINITION = ("current observation vs goal observation, frozen eval checkpoint encoder; "
               "mean over latent dims of the squared difference, visual and proprio apart "
-              "(provisional, 2026-12-05)")
+              "(confirmed by Hanqi, 2026-12-05)")
 
 
 def goal_rows(table, goal):

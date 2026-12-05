@@ -1089,7 +1089,7 @@ class _Video:
             if a.latents:
                 rows += [[(None, line)] for line in _wrap(
                     "latent MSE: current obs vs goal obs, both encoded by the eval's "
-                    "checkpoint; mean over latent dims (provisional meaning)")]
+                    "checkpoint; mean over latent dims")]
             rows += [[("agent", "agent"), *enumerate(self.objects)],
                      [(None, "distance to goal (angle: own plot)")]]
         if a.goal:
