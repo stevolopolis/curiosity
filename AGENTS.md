@@ -81,8 +81,9 @@ and merged like any other change.
   - `collect.py`: writes an environment's goal and held-out files from its collector's play.
   - `stream.py`: the stream's targets, drawn from the environment's train goals, and the
     held-out segments' replay.
-  - `evals.py`: the world model's loss terms on the update buffer and held-out segments, and the
-    held-out latents' std and effective rank.
+  - `evals.py`: the world model's loss terms on the update buffer (without the frozen decoder's
+    forward, as the update skips it) and on held-out segments, and the held-out latents' std and
+    effective rank.
   - `video.py`: the stream's clips, with the task's goal drawn in.
   - `success.py`: the success eval's workspace on (start, goal) state pairs; per goal, success,
     the final state and the log margin; and the paired sign test against step 0.
