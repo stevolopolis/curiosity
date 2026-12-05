@@ -86,11 +86,13 @@ def success_eval(ws, seed, record=False):
             prepare's physics step moved the agents."""
             return ws.planner.iter, ws.evaluator.obs_0["proprio"][:, 0]
 
-        cem.recorder = CEMRecorder(env, ws.data_preprocessor, ws.frameskip, where, clip=False)
+        recorder = CEMRecorder(env, ws.data_preprocessor, ws.frameskip, where, clip=False)
+        cem.recorder = recorder
     with torch.random.fork_rng():
         torch.manual_seed(seed)
         actions, action_len = ws.planner.plan(obs_0=ws.obs_0, obs_g=ws.obs_g)
-    recorder, cem.recorder = cem.recorder, None
+    if record:  # the planner outlives the eval; a GD sub-planner has no recorder
+        cem.recorder = None
     ev = ws.evaluator
     _, succ, _, e_states = ev.eval_actions(actions.detach(), action_len)
     final = ev._get_traj_last(e_states, action_len * ev.frameskip + 1)[:, 0]  # as eval_actions

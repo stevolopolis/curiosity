@@ -130,22 +130,21 @@ def _plan_path(env, plan_, state, clip):
 
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory):
-    """Each of RUNS, in parallel: its run dir."""
+    """Each of RUNS in turn, on the CPU (the tiny model ignores the device): its run dir."""
     tmp = tmp_path_factory.mktemp("runs")
     (tmp / "model").mkdir()
     OmegaConf.save(OmegaConf.create(MODEL_CFG), tmp / "model" / "hydra.yaml")
-    env = {**os.environ, "WANDB_MODE": "disabled", "PYTHONPATH": str(ROOT), "OMP_NUM_THREADS": "1"}
-    procs = {}
+    env = {**os.environ, "WANDB_MODE": "disabled", "PYTHONPATH": str(ROOT),
+           "CUDA_VISIBLE_DEVICES": ""}
     for name, overrides in RUNS.items():
         with open(tmp / f"{name}.log", "w") as log:
-            procs[name] = subprocess.Popen(
+            rc = subprocess.run(
                 [sys.executable, __file__, f"ckpt_base_path={tmp / 'model'}",
                  f"hydra.run.dir={tmp / name}", "eval.every=null", "video.every=100000",
                  *overrides],
                 cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
-            )
-    for name, proc in procs.items():
-        assert proc.wait() == 0, (tmp / f"{name}.log").read_text()[-3000:]
+            ).returncode
+        assert rc == 0, (tmp / f"{name}.log").read_text()[-3000:]
     return {name: tmp / name for name in RUNS}
 
 
