@@ -74,8 +74,9 @@ and merged like any other change.
     prederror's head loss, and the log error of the transition recorded at the chunk's start
     beside the head's estimate of it before training on it). `ContactPredErrorPolicy`
     (`prederror_contact`) alternates prederror's play with contact play; `head_contact_only`
-    trains its head at contact chunks alone. prederror's rows hold each transition's realized
-    log error beside the estimate, the head's steps and whether the row was contact play.
+    trains its head at contact chunks alone. prederror's rows also hold the head's steps,
+    whether the row was contact play, and its calibration as PR66 took it in `observe`, before
+    the update: the head's estimate and the realized log error of the row's own transition.
     Their CEM, novelty's and empowerment's (`_ScoreCEM` and its subclasses) replay each rollout
     from a CUDA graph on a GPU, captured once per input shape (`_rollout`).
   - `infogain.py`: `InfoGainPolicy`, CEM maximizing the information gain of a linear-Gaussian

@@ -1,13 +1,16 @@
 """PredErrorPolicy's observe returns, once per training at a chunk start, the mean loss of that
-training's Adam steps (none without steps), the head's estimate, before the steps, of the log
-one-step prediction error of the transition just recorded, and that transition's realized log
-error, the head's target; the estimate and the realized errors NaN where no training ran. Every
-chunk it returns the head's steps at its start and that it was not contact play. Taking them
-draws from no RNG and feeds nothing back: the actions match, bit for bit, those of the code
-before them, its training loop included. The run starts with random draws
-and plans with the release's CEM once the replay holds MIN_REPLAY transitions. The world model is
-a tiny VWorldModel on the CPU: the release's proprio and action embeddings, a linear encoder and
-a frame-causal predictor with dropout, in eval mode as the loop runs it.
+training's Adam steps (none without steps) and the head's estimate, before the steps, of the log
+one-step prediction error of the transition just recorded; the estimate NaN where no training
+ran. Every chunk it returns the head's steps at its start, that it was not contact play, and the
+chunk's calibration, PR66's: the head's estimate and the realized log error of the chunk's own
+transition, from the loop buffer's end frame, which, with a frozen model, are the next chunk's
+estimate and the head's target for that transition, through the replay's path; none where the
+window crosses a put-back. Taking them draws from no RNG and feeds nothing back: the actions
+match, bit for bit, those of the code before them, its training loop included. The run starts
+with random draws and plans with the release's CEM once the replay holds MIN_REPLAY
+transitions. The world model is a tiny VWorldModel on the CPU: the release's proprio and action
+embeddings, a linear encoder and a frame-causal predictor with dropout, in eval mode as the loop
+runs it.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -24,8 +27,11 @@ from datasets.pusht_dset import ACTION_MEAN, ACTION_STD, PROPRIO_MEAN, PROPRIO_S
 from models.proprio import ProprioceptiveEmbedding
 from models.visual_world_model import VWorldModel
 from online.curiosity import PredErrorPolicy
-from online.trajectory import CHUNK_STATS, CONTACT_PLAY, HEAD_STEPS, REALIZED, TRANSITION_STATS
+from online.stream import model_segment
+from online.trajectory import (CALIBRATION, CHUNK_STATS, CONTACT_PLAY, HEAD_STEPS,
+                               TRANSITION_STATS)
 from preprocessor import Preprocessor
+from utils import aggregate_dct
 
 FRAMESKIP, SIDE, EMB = 5, 8, 8  # env steps per chunk; image side, px; visual token dims
 CHUNKS, MIN_REPLAY = 8, 3  # chunks 2-3 draw at random, 4-8 plan with CEM
@@ -112,12 +118,9 @@ def _expected(policy, head):
         return float(head(x)), np.mean(policy.losses or [np.nan]), float(y)
 
 
-def _run(cls, train_steps):
-    """CHUNKS chunks of cls, each env action moving the agent 100 px per unit: the env actions,
-    the stats of chunks no training ran at, and per chunk a training ran at, observe's stats and
-    their expected values."""
+def _policy(cls, train_steps):
     torch.manual_seed(0)  # the world model's init and CEM's draws
-    policy = cls(
+    return cls(
         wm=_wm(),
         preprocessor=Preprocessor(ACTION_MEAN, ACTION_STD, None, None, PROPRIO_MEAN,
                                   PROPRIO_STD, lambda x: x),
@@ -126,36 +129,77 @@ def _run(cls, train_steps):
         min_replay=MIN_REPLAY, train_steps=train_steps, batch_size=256, lr=1e-3, warmup=0,
         contact={"_target_": "types.SimpleNamespace"},  # no warm-up: never plays
     )
-    pos = np.array([256.0, 256.0])
-    actions, rows, untrained = [], [], []
+
+
+def _chunk(policy, pos, buffer):
+    """Play a chunk from pos, each env action moving the agent 100 px per unit, and add it to
+    buffer, (obs_seqs, act_seqs), as the loop does: the env actions and the end position."""
+    frames, actions = [_obs(pos)], []
+    for _ in range(FRAMESKIP):
+        actions.append(policy.act(None, frames[-1]))  # no arena clip nor cap: no env read
+        pos = np.clip(pos + 100 * actions[-1], 0, 511)
+        frames.append(_obs(pos))
+    obs, act = model_segment(policy.preprocessor, aggregate_dct(frames), np.stack(actions),
+                             FRAMESKIP)
+    buffer[0].append(obs)
+    buffer[1].append(act)
+    return actions, pos
+
+
+def _run(cls, train_steps):
+    """CHUNKS chunks of cls: the env actions, and per chunk observe's stats and, where a
+    training ran, their expected values."""
+    policy = _policy(cls, train_steps)
+    pos, buffer = np.array([256.0, 256.0]), ([], [])
+    actions, rows = [], []
     for _ in range(CHUNKS):
         head, policy.losses = copy.deepcopy(policy.heads[0]), []  # before this chunk's training
-        for _ in range(FRAMESKIP):
-            actions.append(policy.act(None, _obs(pos)))  # no arena clip nor cap: no env read
-            pos = np.clip(pos + 100 * actions[-1], 0, 511)
-        stats = policy.observe([None], [None])  # a non-empty buffer: no put-back
-        if math.isnan(stats[ESTIMATE]):
-            untrained.append(stats)
-        else:
-            rows.append((stats, *_expected(policy, head)))
-    return np.stack(actions), untrained, rows
+        chunk, pos = _chunk(policy, pos, buffer)
+        actions += chunk
+        stats = policy.observe(*buffer)  # never cleared: no put-back
+        rows.append((stats, *(_expected(policy, head) if not math.isnan(stats[ESTIMATE])
+                              else (None, None, None))))
+    return np.stack(actions), rows
 
 
 @pytest.mark.parametrize("train_steps", [4, 0])
 def test_prederror_logs_its_head_and_acts_as_before(train_steps):
-    actions, untrained, rows = _run(_Recording, train_steps)
-    before, _, _ = _run(_StatsFree, train_steps)
+    actions, rows = _run(_Recording, train_steps)
+    before, _ = _run(_StatsFree, train_steps)
     assert np.array_equal(actions, before)  # bit for bit
-    assert len(untrained) == 1  # the first chunk's
-    assert set(untrained[0]) == {*TRANSITION_STATS, *CHUNK_STATS}
-    assert all(math.isnan(untrained[0][k]) for k in TRANSITION_STATS)
-    assert untrained[0][HEAD_STEPS] == 0 and untrained[0][CONTACT_PLAY] is False
-    assert len(rows) == CHUNKS - 1  # a training at every chunk start past the first
+    first = rows[0][0]  # no training at the first chunk start
+    assert set(first) == {*TRANSITION_STATS, *CHUNK_STATS} and math.isnan(first[ESTIMATE])
+    assert first[HEAD_STEPS] == 0 and first[CONTACT_PLAY] is False
     keys = {*TRANSITION_STATS, *CHUNK_STATS, *([LOSS] if train_steps else [])}  # no steps, no loss
-    for stats, estimate, loss, target in rows:
+    for k, (stats, estimate, loss, target) in enumerate(rows):
+        assert stats[CALIBRATION["frames"]] == min(3, k + 1)  # num_hist 3
+        assert all(math.isfinite(stats[c]) for c in CALIBRATION.values())
+        if k == 0:
+            continue
         assert set(stats) == keys and all(math.isfinite(v) for v in stats.values())
         assert stats[HEAD_STEPS] == train_steps and stats[CONTACT_PLAY] is False
         assert stats[ESTIMATE] == pytest.approx(estimate, rel=1e-6)
-        assert stats[REALIZED["z_loss"]] == pytest.approx(target, rel=1e-6)
         if train_steps:  # the mean of the steps' losses
             assert stats[LOSS] == pytest.approx(loss, rel=1e-6)
+        last = rows[k - 1][0]  # the last chunk's calibration: its transition, this one's record
+        assert last[CALIBRATION["z_loss"]] == pytest.approx(target, rel=1e-5)
+        assert last[CALIBRATION["estimate"]] == pytest.approx(stats[ESTIMATE], rel=1e-5)
+
+
+def test_calibration_skips_a_window_across_a_put_back():
+    """A chunk whose window holds more chunk starts than the loop's buffer (cleared by a
+    put-back within the window), or a chunk the put-back emptied the buffer at, has none."""
+    policy = _policy(_Recording, 4)
+    pos, buffer = np.array([256.0, 256.0]), ([], [])
+    for _ in range(4):
+        policy.losses = []
+        _, pos = _chunk(policy, pos, buffer)
+        stats = policy.observe(*buffer)
+    assert stats[CALIBRATION["frames"]] == 3
+    policy.losses = []
+    _, pos = _chunk(policy, pos, buffer)
+    stats = policy.observe([buffer[0][-1]], [buffer[1][-1]])  # 1 chunk since the last clear
+    assert stats[CALIBRATION["frames"]] == 0
+    assert all(math.isnan(stats[c]) for c in list(CALIBRATION.values())[:-1])
+    stats = policy.observe([], [])  # the put-back in this chunk
+    assert stats[CALIBRATION["frames"]] == 0 and math.isnan(stats[CALIBRATION["z_loss"]])

@@ -90,6 +90,7 @@ def test_a_put_back_drops_the_transition_across_it(cls, put_back):
     policy = _explorer(cls)  # the chunk just executed started at "frame", with "action"
     policy.device, policy._contact, policy._stats, recorded = "cpu", [], None, []
     policy._head_steps, policy._in_contact = 0, False  # prederror's chunk stats
+    policy._calibration = lambda *buffer: {}  # needs a world model
     policy.wm = SimpleNamespace(num_hist=3, encode_obs=lambda obs: {"visual": obs["visual"]})
     policy._add_frame = lambda obs: policy._frames.append(obs)
     policy._record = lambda: recorded.append(list(policy._frames))

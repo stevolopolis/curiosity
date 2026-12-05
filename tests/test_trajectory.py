@@ -5,8 +5,9 @@ bit.
   - prederror in a never-reset square world under the sweep's 50 px cap, recorded or not: the
     rows but cem_*, the held-out files and the checkpoints are equal; each planned row's plan
     path starts from its states[0], and its first model step is the path the agent took; the
-    head's estimate of a transition sits on its own row, its realized log error the mean of its
-    visual and proprio dims'; wandb holds the SPEC's keys alone;
+    head's estimate of a transition sits on its own row; each row's calibration (PR66's) is its
+    transition's realized error under the weights from before the row's update, not after, and
+    the mean of its visual and proprio dims'; wandb holds the SPEC's keys alone;
   - prederror_contact with head_contact_only, two chunks of each phase in turn: its rows
     alternate; the head's weights change only at contact chunks' starts, the world model's in
     updates of both phases;
@@ -70,7 +71,7 @@ from online.trajectory import (
     HEAD_STEPS,
     HELDOUT_TERMS,
     LOG_Z_LOSS,
-    REALIZED,
+    CALIBRATION,
     TRANSITION_STATS,
     CEMRecorder,
     heldout_means,
@@ -302,15 +303,33 @@ def test_the_head_estimate_sits_on_its_own_row(runs):
         assert np.allclose(action, _normalized(log["actions"][k]), atol=1e-6), k
 
 
+@pytest.mark.parametrize("name", ["prederror", "prederror_contact"])
+def test_the_calibration_is_taken_before_the_update(runs, name):
+    """Every row's calibration (no put-back here) holds its window's frames, min(num_hist, rows
+    so far), and its realized log error is the world model's error on the row's transition, as
+    the head's replay computes it, under the weights from before the row's update (PROBE's
+    pre-update copy), and not the error after it, where the update moved it."""
+    run, probe = runs[name]
+    log = load(run)
+    n = len(log["step"])
+    assert log[CALIBRATION["frames"]].tolist() == [min(3, k + 1) for k in range(n)]
+    realized = log[CALIBRATION["z_loss"]]
+    pre, post = np.array(probe["pre_update"], dtype=np.float64).T  # rows 0 to n - 2
+    assert len(pre) == n - 1
+    assert np.allclose(realized[:-1], pre, rtol=1e-5, atol=1e-6), (realized, pre)
+    moved = ~np.isclose(pre, post, rtol=1e-3, atol=0)
+    assert moved.sum() >= 3  # the updates moved the error: before and after differ
+    assert not np.allclose(realized[:-1][moved], post[moved], rtol=1e-4, atol=0)
+    assert np.isfinite(realized[-1])  # the last row's, which no later training reaches
+
+
 def test_the_realized_error_is_the_mean_of_its_parts(runs):
-    """Each realized log error is finite where the head's estimate is, and is the log of the mean
-    of its EMB visual dims' and its 10 proprio dims' squared errors, which its parts hold."""
+    """Each realized log error is the log of the mean of its EMB visual dims' and its 10 proprio
+    dims' squared errors, which its parts hold."""
     log = load(runs["prederror"][0])
-    made = np.isfinite(log[LOG_Z_LOSS])
-    for key in REALIZED.values():
-        assert np.array_equal(np.isfinite(log[key]), made), key
-    total, visual, proprio = (np.exp(log[REALIZED[t]][made].astype(np.float64))
+    total, visual, proprio = (np.exp(log[CALIBRATION[t]].astype(np.float64))
                               for t in ("z_loss", "z_visual_loss", "z_proprio_loss"))
+    assert np.isfinite(total).all()
     assert np.allclose(total * (EMB + 10), visual * EMB + proprio * 10, rtol=1e-4)
     assert not np.allclose(visual, proprio)  # the split is not a copy
 
@@ -618,14 +637,19 @@ def test_a_trajectory_replays_from_its_starts(request, name):
 def _probe(path):
     """Keep, until the run exits, what the run logged to wandb, put_back's shifts at each call,
     per prederror training the newest transition's action and the head's estimate of it, and at
-    each prederror observe a hash of the head's weights and of the world model's, as JSON at
-    path."""
+    each prederror observe a hash of the head's weights and of the world model's, and per
+    prederror training the newest transition's log error, as the head's replay computes it,
+    under the world model's weights from before the last update (copied as the update takes its
+    batch) and under the current ones, as JSON at path."""
     import wandb
 
+    import online.buffer
+    import online.buffer_hanqi
     import online.policies
     from online.curiosity import PredErrorPolicy
 
-    probe = {"wandb": [], "put_back": [], "estimates": [], "weights": []}
+    probe = {"wandb": [], "put_back": [], "estimates": [], "weights": [], "pre_update": []}
+    state = {"wm": None, "before": None}  # the world model; its weights as the update starts
     atexit.register(lambda: Path(path).write_text(json.dumps(probe)))
     real_init, real_train = wandb.init, PredErrorPolicy._train
     real_observe = PredErrorPolicy.observe
@@ -641,8 +665,21 @@ def _probe(path):
         probe["put_back"].append([(i, shift.tolist()) for i, shift in shifts])
         return shifts
 
+    def newest_error(policy, weights):
+        """The newest transition's log error under the weights, as _batch computes it."""
+        now = {k: v.clone() for k, v in policy.wm.state_dict().items()}
+        policy.wm.load_state_dict(weights)
+        policy._tokens = policy._encode_store()
+        _, y = policy._batch(policy._end.new_tensor([len(policy._end) - 1]))
+        policy._tokens = None
+        policy.wm.load_state_dict(now)
+        return float(y)
+
     def train(self):
         action = self._store["action"][int(self._end[-1]) - 1].tolist()  # the newest's
+        if state["before"] is not None:  # the update after the newest transition's chunk
+            probe["pre_update"].append((newest_error(self, state["before"]),
+                                        newest_error(self, self.wm.state_dict())))
         real_train(self)
         probe["estimates"].append((action, float(self._stats[LOG_Z_LOSS])))
 
@@ -653,11 +690,22 @@ def _probe(path):
         return h.hexdigest()
 
     def observe(self, *args):
+        state["wm"] = self.wm
         probe["weights"].append((digest(self.heads), digest(self.wm)))
         return real_observe(self, *args)
 
+    def batched(real_batch):
+        def batch(self):
+            if state["wm"] is not None:  # each loop step's update starts here
+                state["before"] = {k: v.clone() for k, v in state["wm"].state_dict().items()}
+            return real_batch(self)
+        return batch
+
     wandb.init, online.policies.put_back, PredErrorPolicy._train = init, put_back_, train
     PredErrorPolicy.observe = observe
+    classes = (online.buffer.UpdateBuffer, *vars(online.buffer_hanqi).values())
+    for cls in {c for c in classes if isinstance(c, type) and "batch" in vars(c)}:
+        cls.batch = batched(vars(cls)["batch"])
 
 
 if __name__ == "__main__":  # online_train.py with the tiny world model, as the runs fixture runs it

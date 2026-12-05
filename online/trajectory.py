@@ -41,10 +41,13 @@ objects; the shapes are a row's):
   (0, 0) for none. Training;
 - policy/prederror/log_z_loss () float32: prederror's head estimate of the log one-step
   prediction error of the row's transition; NaN where it made none. Training, prederror only;
-- policy/prederror/realized_log_z_loss, realized_log_z_visual_loss, realized_log_z_proprio_loss
-  () float32: that transition's realized log one-step prediction error under the model the
-  estimate saw (the head's target; that model has trained on the transition's chunk once), and the log of its visual and its proprio dims' mean
-  squared error; NaN where the estimate is. Training, prederror only;
+- policy/prederror/calibration/estimated_log_z_loss, realized_log_z_loss,
+  realized_log_z_visual_loss, realized_log_z_proprio_loss () float32: the row's own transition
+  scored in observe, as PR66 scored it: under the model before the update that follows the row
+  and the head as it trained at the row's start, the head's estimate, and the realized log
+  one-step prediction error (the head's target) and the log of its visual and its proprio
+  dims' mean squared error; history_frames () int32: the frames of its window before the end
+  frame. NaN and 0 where the window crosses a put-back. Training, prederror only;
 - policy/prederror/head_steps () int32: the Adam steps prederror's head took at the row's start
   (0 where it did not train, or head_contact_only gated it). Training, prederror only;
 - policy/prederror/contact_play () bool: the policy played contact in the row (a warm-up or a
@@ -94,12 +97,14 @@ from online.policies import _agent_path
 
 TRAJECTORY_STEPS_PER_FILE = 500  # loop steps per trajectory file, ~24 MB with CEM
 LOG_Z_LOSS = "policy/prederror/log_z_loss"  # the head's estimate of the row's transition's
-REALIZED = {t: f"policy/prederror/realized_log_{t}"  # that transition's realized log errors
-            for t in ("z_loss", "z_visual_loss", "z_proprio_loss")}
-TRANSITION_STATS = (LOG_Z_LOSS, *REALIZED.values())  # a policy's, of the last row's transition
+TRANSITION_STATS = (LOG_Z_LOSS,)  # a policy's, of the last row's transition
 HEAD_STEPS = "policy/prederror/head_steps"
 CONTACT_PLAY = "policy/prederror/contact_play"
-CHUNK_STATS = (HEAD_STEPS, CONTACT_PLAY)  # a policy's, of the row's own chunk
+CALIBRATION = {k: f"policy/prederror/calibration/{name}" for k, name in (  # PR66's, pre-update
+    ("estimate", "estimated_log_z_loss"), ("z_loss", "realized_log_z_loss"),
+    ("z_visual_loss", "realized_log_z_visual_loss"),
+    ("z_proprio_loss", "realized_log_z_proprio_loss"), ("frames", "history_frames"))}
+CHUNK_STATS = (HEAD_STEPS, CONTACT_PLAY, *CALIBRATION.values())  # a policy's, of the row's chunk
 HELDOUT_TERMS = ("z_loss", "z_visual_loss", "z_proprio_loss",
                  "curvature_loss_used_for_training", "loss")
 CEM = {"cem_objective": str, "cem_pos": np.float16, "cem_score": np.float32,
@@ -111,8 +116,9 @@ EPISODE = {"goal": np.float32, "start": np.float32, "seed": np.int64, "reached":
 COLUMNS = {  # each file's columns, by kind, and their dtypes
     "trajectory": {**ROW, **EPISODE, "pair": np.int32, "contacts": np.float32,
                    "kicks": np.float32, "put_backs": np.float32,
-                   **{k: np.float32 for k in TRANSITION_STATS}, HEAD_STEPS: np.int32,
-                   CONTACT_PLAY: np.bool_, **CEM},
+                   LOG_Z_LOSS: np.float32, HEAD_STEPS: np.int32, CONTACT_PLAY: np.bool_,
+                   **{k: np.float32 for k in CALIBRATION.values()},
+                   CALIBRATION["frames"]: np.int32, **CEM},
     "heldout": {**ROW, **{t: np.float32 for t in HELDOUT_TERMS}},
     "success": {**ROW, **EPISODE, **CEM},
 }
