@@ -24,7 +24,12 @@ Each checkpoint counts on the stage current at its step, so a curve breaks at ea
 (dashed, vertical). A window counts on the stage its last loop step plays in: the window that
 ends at a change played the old stage, while the checkpoint at the change scores the new one.
 The suite's changes (e.g. 2500, 5000, 7500 of 10,000 steps) fall on window ends, so no window
-plays two stages. Each curve's last value is labelled at its end.
+plays two stages. Each curve's last value is labelled at its end, in row 1 with its seed count n,
+e.g. 54 (n=3).
+
+Several dirs of one <policy>:<env> are seeds of one curve: the line is their mean, in a band
+from their min to their max (light, in the curve's colour; none for one seed), at each point of
+every row. The seeds must share their steps, so give only finished runs.
 
 A dotted line per stage marks the released model on that stage, from every run's step 0 (the
 held-out rows score every stage) and from `released:<env>=<dir>`: a run dir of the released
@@ -167,23 +172,27 @@ def _style(ax, steps):
 
 
 def _panel(ax, metric, runs, levels, cfg):
-    """One environment's panel of one row: its policies' curves and the levels per stage
-    ({"released"|"oracle": {stage: value}}), their values in a legend above it. Returns each
-    curve's end, (step, value, colour)."""
+    """One environment's panel of one row: its policies' curves, (policy, _seeds' curve, seeds),
+    and the levels per stage ({"released"|"oracle": {stage: value}}), their values in a legend
+    above it. Returns each curve's end, (step, value, label, colour)."""
     steps = cfg.steps
     changes = [(c.at * steps, c.change) for c in cfg.environment.curriculum]
     bounds = [0] + [at for at, _ in changes] + [steps]
     ends = []
-    for policy, points in runs:
+    for policy, points, n in runs:
         color, child = CATEGORICAL[ORDER.index(_parent(policy))], policy not in ORDER
         segments = sorted(points[metric].items())
-        for i, (s, (x, y)) in enumerate(segments):  # a line per stage
+        for i, (s, (x, y, lo, hi)) in enumerate(segments):  # a line per stage
             ax.plot(x, y, color=color, lw=1, ls="--" if child else "-", ms=4, mew=1.2,
                     marker="o" if len(x) == 1 else "None",  # lines alone, a lone point marked
                     mfc=SURFACE if child else color, mec=color if child else SURFACE,
                     label=policy if i == 0 else None)
+            if n > 1:  # the seeds' min to max
+                ax.fill_between(x, lo, hi, color=color, alpha=0.15, lw=0, zorder=1)
         if segments:
-            ends.append((segments[-1][1][0][-1], segments[-1][1][1][-1], color))
+            x, y = segments[-1][1][0][-1], segments[-1][1][1][-1]
+            text = FORMATS[metric].format(y) + (f" (n={n})" if metric == "success" else "")
+            ends.append((x, y, text, color))
     handles = []
     for kind, values in levels.items():
         label, style = LEVELS[kind]
@@ -203,7 +212,7 @@ def _panel(ax, metric, runs, levels, cfg):
                     textcoords="offset points", fontsize=7, color=MUTED)
     _style(ax, steps)
     if metric == "success" or metric.startswith("movement"):  # from 0, room for change labels
-        ys = [v for _, points in runs for _, y in points[metric].values() for v in y]
+        ys = [v for _, points, _ in runs for *_, hi in points[metric].values() for v in hi]
         ax.set_ylim(0, 1.15 * max(ys + [v for d in levels.values() for v in d.values()] + [1]))
     elif metric == "heldout":
         ax.margins(y=0.15)
@@ -222,18 +231,34 @@ def _parent(policy):
     return policy if policy in ORDER else policy.rsplit("_", 1)[0]
 
 
-def _label_ends(ax, ends, fmt):
-    """Label each curve's last value at its end: the labels 8 pt apart, nudged up from their
-    points, and the stack moved down if its top label would leave the panel."""
+def _seeds(seeds):
+    """A policy's curve from its seeds' points (curves' first output), which share their steps:
+    {metric: {stage: (steps, mean, min, max)}}."""
+    band = {}
+    for metric, stages in seeds[0].items():
+        assert all(p[metric].keys() == stages.keys() for p in seeds), "seeds with other stages"
+        band[metric] = {}
+        for s, (x, _) in stages.items():
+            assert all(p[metric][s][0] == x for p in seeds), f"seeds with other steps: {metric}"
+            y = np.array([p[metric][s][1] for p in seeds])  # (seeds, steps)
+            band[metric][s] = (x, y.mean(0), y.min(0), y.max(0))
+    return band
+
+
+def _label_ends(ax, ends):
+    """Label each curve's end (step, value, text, colour) with its text: the labels 8 pt apart,
+    nudged up from their points, and the stack moved down if its top label would leave the
+    panel."""
     dpi = ax.figure.dpi
-    ends = sorted((ax.transData.transform((x, y))[1], x, y, color) for x, y, color in ends)
+    ends = sorted((ax.transData.transform((x, y))[1], x, y, text, color)
+                  for x, y, text, color in ends)
     at = []  # each label's height, px
     for py, *_ in ends:
         at.append(max(py, at[-1] + 8 * dpi / 72) if at else py)
     top = ax.transAxes.transform((0, 1))[1] - 4 * dpi / 72  # half a label below the panel's top
     drop = max(0, at[-1] - top) if at else 0
-    for (py, x, y, color), label in zip(ends, at):
-        ax.annotate(fmt.format(y), (x, y), xytext=(5, (label - drop - py) * 72 / dpi),
+    for (py, x, y, text, color), label in zip(ends, at):
+        ax.annotate(text, (x, y), xytext=(5, (label - drop - py) * 72 / dpi),
                     textcoords="offset points", va="center", fontsize=7, color=color,
                     in_layout=False)
 
@@ -250,7 +275,7 @@ def main():
     for arg in sys.argv[2:]:
         key, _, value = arg.partition("=")
         kind, _, name = key.partition(":")
-        env = envs.setdefault(name, {"runs": [], "levels": {"success": {}, "heldout": {}},
+        env = envs.setdefault(name, {"runs": {}, "levels": {"success": {}, "heldout": {}},
                                      "oracle": {}, "cfg": None, "note": None})
         if kind == "pending":
             env["note"] = value
@@ -265,7 +290,7 @@ def main():
             levels = released(value)
         else:
             points, levels = curves(value)
-            env["runs"].append((kind, points))
+            env["runs"].setdefault(kind, []).append(points)  # a policy's seeds
         for metric, level in levels.items():
             env["levels"][metric] |= level
         cfg = OmegaConf.load(Path(value) / ".hydra" / "config.yaml")
@@ -290,6 +315,7 @@ def main():
         cfg, bottom = env["cfg"], None
         assert cfg is not None, f"{name}: no run or released dir to draw on"
         n_objects = len(cfg.environment.setup.objects)
+        runs = [(policy, _seeds(seeds), len(seeds)) for policy, seeds in env["runs"].items()]
         for ax, metric in zip(col, METRICS):
             if metric == "contact2" and n_objects < 2:
                 ax.set_axis_off()
@@ -299,7 +325,7 @@ def main():
             levels = {"released": env["levels"][metric]} if metric in env["levels"] else {}
             if metric == "success":
                 levels["oracle"] = env["oracle"]
-            ends.append((ax, metric, _panel(ax, metric, env["runs"], levels, cfg)))
+            ends.append((ax, metric, _panel(ax, metric, runs, levels, cfg)))
             if metric == "heldout" and cfg.environment.get("heldout"):
                 ax.set_title(f"on {cfg.environment.heldout}", color=MUTED, fontsize=7.5,
                              loc="left", pad=16)
@@ -322,7 +348,7 @@ def main():
         line.set_marker("None")
     fig.draw_without_rendering()  # lay the panels out, then place the end labels in points
     for ax, metric, curve_ends in ends:
-        _label_ends(ax, curve_ends, FORMATS[metric])
+        _label_ends(ax, curve_ends)
     fig.savefig(f"{out}.png", dpi=130, bbox_inches="tight")
     plt.close(fig)
     print(f"wrote {out}.png")
