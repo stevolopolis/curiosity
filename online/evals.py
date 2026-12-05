@@ -11,8 +11,8 @@ from planning.adajepa import AdaJEPATrainer
 @torch.no_grad()
 def wm_losses(trainer, obs, act):
     """The world model's own loss terms, averaged over the segment's (num_hist + num_pred)-frame
-    windows, less the frozen decoder's decoder_* terms; loss still adds decoder_loss_reconstructed.
-    The dummy last action that finetune pads enters no term."""
+    windows, less the frozen decoder's decoder_* terms; with wm.train_decoder on, loss still adds
+    decoder_loss_reconstructed. The dummy last action that finetune pads enters no term."""
     losses = trainer.wm(*wm_windows(trainer, obs, act))[-1]  # windows batched: equal sizes
     return {k: float(v) for k, v in losses.items() if not k.startswith("decoder_")}
 
