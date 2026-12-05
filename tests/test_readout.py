@@ -16,7 +16,10 @@
    slot-aligned grid; a row's executed path, stopping where the env restarts; the green border
    from the end of the row that reached the goal to its episode's end, the red one for 25 env
    steps after a kick; and the candidates in ascending score rank, the best on top, one off the
-   panel or not finite skipped;
+   panel or not finite skipped, one of a shorter horizon drawn to its last scored step; a record
+   with schema v2's elites drawn as one without; an eval's goals given alone, in their order; the
+   iteration view's frames, each iteration alone then pooled then the executed step; a contact
+   run's footer naming no exploration CEM and the playback rate;
 3. the distance to the goal: the env's success check's own;
 4. images and videos stitched into a grid, a short video holding its last frame, a missing input
    a blank cell.
@@ -272,15 +275,20 @@ def _table(n, episode_len, reached=(), kicks=(), x0=100, eval_=False):
     return table
 
 
-def _video_run(path, table, eval_=False, reset="never", max_iter=None):
-    """A square world's run dir: its config, and the table as its trajectory (as an eval's
-    success/step10.npz: that file's path; with max_iter, a variant's that sets it)."""
+def _video_run(path, table, eval_=False, reset="never", max_iter=None, policy=None):
+    """A square world's run dir: its config (policy: its policy block; contact's by default),
+    and the table as its trajectory (as an eval's success/step10.npz: that file's path; with
+    max_iter, a variant's that sets it)."""
     (path / ".hydra").mkdir(parents=True)
-    cfg = {"seed": 0, "policy": {"name": "contact"}, "environment": SQUARE, "reset": reset}
+    cfg = {"seed": 0, "policy": policy or {"name": "contact"}, "environment": SQUARE,
+           "reset": reset}
     (path / ".hydra" / "config.yaml").write_text(yaml.safe_dump(cfg))
     env = {"name": "pushobj", "args": [], "kwargs": {"with_velocity": True, "with_target": True}}
     (path / "hydra.yaml").write_text(yaml.safe_dump({"env": env, "frameskip": FS}))
-    rows = [{k: v[i] for k, v in table.items()} for i in range(len(table["step"]))]
+    n = len(table["step"])
+    cem = np.cumsum(table.get("planned", np.zeros(n, bool))) - 1  # a planned row's cem_* index
+    rows = [{k: v[cem[i]] if k.startswith("cem_") else v[i] for k, v in table.items()
+             if not k.startswith("cem_") or table["planned"][i]} for i in range(n)]
     if not eval_:
         save_trajectory(path, rows)
         return path
@@ -360,9 +368,9 @@ def test_a_run_without_cem_record_draws_every_rows_executed_path(tmp_path, monke
     run = _video_run(tmp_path / "run", table)
     paths, draw = [], R._draw
 
-    def record(frame, layer, path, agent, goal):
+    def record(frame, layer, path, agent, goal, **kw):
         paths.append(path)
-        return draw(frame, layer, path, agent, goal)
+        return draw(frame, layer, path, agent, goal, **kw)
 
     monkeypatch.setattr(R, "_draw", record)
     video, _ = R.video(["x.mp4", str(run), "--cem", "--stride", str(FS)])  # a frame per row
@@ -473,3 +481,113 @@ def _gif_frames(path):
     for k in range(img.n_frames):
         img.seek(k)
         yield img.copy()
+
+
+PREDERROR = {"name": "prederror", "plan_cfg": "adajepa_plan_cem_pushobj.yaml", "warmup": 0,
+             "min_replay": 32}
+ITERS, SAMPLES = 3, 40  # a recorded call's iterations and samples
+
+
+def _recorded(table, horizons=None, seed=0):
+    """table with every row from its second on planned, each call's candidates fanned out
+    from the agent (cem_pos), scores, plan and its path; horizons: the model steps per
+    iteration (NaN past them, cem_horizon), else 5 every iteration."""
+    rng = np.random.default_rng(seed)
+    n = len(table["step"])
+    table["planned"] = np.arange(n) >= 1
+    m = int(table["planned"].sum())
+    agent = table["states"][table["planned"], 0, :2]
+    steps = rng.normal(0, 12, (m, ITERS, SAMPLES, 1, 2)).cumsum(3).repeat(FS, 3).cumsum(3)
+    pos = (agent[:, None, None, None] + steps[..., :FS, :]).astype(np.float16)
+    if horizons is not None:
+        for i, h in enumerate(horizons):
+            pos[:, i, :, h:] = np.nan
+        table["cem_horizon"] = np.tile(np.array(horizons, np.int32), (m, 1))
+    table["cem_pos"] = pos
+    table["cem_score"] = rng.normal(size=(m, ITERS, SAMPLES)).astype(np.float32)
+    table["cem_plan"] = np.zeros((m, FS, 2 * FS), np.float32)
+    table["cem_plan_path"] = (agent[:, None] + 3.0 * np.arange(1, FS * FS + 1)[:, None]
+                              ).astype(np.float32)
+    table["cem_objective"] = np.array(["policy/prederror"] * m)
+    return table
+
+
+def test_a_shorter_horizon_draws_its_candidates_to_their_last_step():
+    pos = np.full((1, 2, 3, 2), np.nan, np.float16)
+    pos[0, 0] = [[200, 256], [240, 256], [280, 256]]  # three model steps
+    pos[0, 1, :1] = [[256, 100]]  # one model step, then NaN (a shorter iteration)
+    score = np.array([[0.0, 1.0]], np.float32)
+    dots = R._layer(pos, score, np.full(2, 256.0), "dots")
+    s = R.SIZE / R.ARENA_PX
+    for x, y in ((280, 256), (256, 100)):  # each candidate's dot at its last finite step
+        assert dots[round(y * s), round(x * s), 3] < 0.5
+    paths = R._layer(pos, score, np.full(2, 256.0), "paths")
+    assert paths[round(178 * s), round(256 * s), 3] < 1  # the short path, agent to its step
+    assert (dots[..., 3] < 1).sum() < 2 * R._stamp().size  # no dot at NaN or at (0, 0)
+    assert dots[0, 0, 3] == 1 and paths[0, 0, 3] == 1
+
+
+def test_a_record_with_elites_draws_as_the_one_without(tmp_path, monkeypatch):
+    """A standard call recorded with schema v2's extras (cem_elite) draws the pooled view
+    pixel for pixel as the same call without them (schema v1)."""
+    v1 = _recorded(_table(4, 4))
+    v2 = {**v1, "cem_elite": v1["cem_score"] > 0}
+    a = _video_run(tmp_path / "v1" / "run", v1, policy=PREDERROR)  # one name: one footer
+    b = _video_run(tmp_path / "v2" / "run", v2, policy=PREDERROR)
+    fa, _ = _render(monkeypatch, [str(a), "--cem", "--chart", "contact"])
+    fb, _ = _render(monkeypatch, [str(b), "--cem", "--chart", "contact"])
+    assert len(fa) == len(fb) == 4 * FS
+    assert all((x == y).all() for x, y in zip(fa, fb))
+    dropped = {**v1, "cem_score": v1["cem_score"][::-1].copy()}  # negative control
+    c = _video_run(tmp_path / "c" / "run", dropped, policy=PREDERROR)
+    fc, _ = _render(monkeypatch, [str(c), "--cem", "--chart", "contact"])
+    assert not all((x == y).all() for x, y in zip(fa[FS:], fc[FS:]))
+
+
+def test_an_evals_goals_play_alone_in_the_order_given(tmp_path, monkeypatch):
+    table = _table(9, 3, reached=[4], eval_=True)  # goals 0, 1, 2 of 3 replans each
+    run = _video_run(tmp_path / "a", table, eval_=True, max_iter=3)
+    _, every = _render(monkeypatch, [str(run), "--stride", "5"])
+    _, picked = _render(monkeypatch, [str(run), "--stride", "5", "--goals", "2,0"])
+    slot = 4  # states 0, 5, 10, 15
+    assert picked == every[2 * slot : 3 * slot] + every[:slot]
+    video, _ = R.video(["x.gif", str(run), "--goals", "1", "--goal"])
+    assert video.col.t["success"].tolist() == [True] and video.col.wins.tolist() == [0, 1]
+    with pytest.raises(ValueError, match="no goal"):
+        R.video(["x.gif", str(run), "--goals", "7"])
+
+
+def test_the_iteration_view_shows_each_iteration_then_the_executed_step(tmp_path, monkeypatch):
+    table = _recorded(_table(6, 6), horizons=(5, 3, 1))
+    run = _video_run(tmp_path / "run", table, policy=PREDERROR)
+    layers = []
+    real = R._layer
+
+    def record(pos, score, agent, kind, rank=None):
+        layers.append((pos.shape[0], kind))
+        return real(pos, score, agent, kind, rank)
+
+    monkeypatch.setattr(R, "_layer", record)
+    video, a = R.video(["x.gif", str(run), "--iterations", "--fps", "4", "--hold", "0.5"])
+    assert [int(video.col.t["step"][i]) for i in video.calls] == [2, 4, 6]  # first, mid, last
+    assert video.k == 30 and video.hold == 2  # top k from the plan config; 0.5 s at 4 fps
+    frames = list(video.frames(0, video.n))
+    assert len(frames) == 3 * ((ITERS + 1) * 2 + FS)
+    per_call = [(1, "dots"), (1, "paths")] * ITERS + [(ITERS, "dots"), (ITERS, "paths")]
+    assert layers == per_call * 3  # each iteration alone, then pooled, once per call
+    assert all(f.shape == frames[0].shape for f in frames)
+    assert not (frames[0] == frames[2]).all()  # iteration 1, then 2
+    assert (frames[0] == frames[1]).all()  # held
+    elite = video._elite(int(video.col.cem[video.calls[0]]))
+    assert elite.sum(1).tolist() == [min(30, SAMPLES)] * ITERS
+    labels = " ".join(label for row in video.rows for _, label in row)
+    assert "elite (top 30)" in labels and "standard CEM" in labels
+    assert "CEM from loop step 2; before: random actions until its replay holds 32" in labels
+
+
+def test_a_contact_run_says_it_plans_with_no_exploration_cem(tmp_path):
+    run = _video_run(tmp_path / "run", _table(4, 4))
+    video, _ = R.video(["x.gif", str(run), "--cem", "--source", "job 123"])
+    labels = [label for row in video.rows for _, label in row]
+    assert "planner: none, contact: no exploration CEM" in labels and "job 123" in labels
+    assert "playback: 5 frames/s, 1 env step a frame: 0.5x real time" in " ".join(labels)

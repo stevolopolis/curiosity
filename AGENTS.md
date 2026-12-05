@@ -125,7 +125,9 @@ and merged like any other change.
   - `video`: one run's or one eval's video (a policy in an environment), a frame per
     `--stride` env steps: the env (placed states, the fixed target hidden), with `--cem` each
     row's CEM candidates and plan, with `--goal` the goal and its reach, kicks in red, and
-    `--chart contact|distance` below; `--part k/n` renders a part, for parallel jobs. An eval
+    `--chart contact|distance` below; `--part k/n` renders a part, for parallel jobs;
+    `--iterations` shows CEM calls iteration by iteration; `--goals` picks an eval's goals; a
+    footer names the planner, the warm-up, the source and the playback rate (`--fps`, 5). An eval
     gives each goal a fixed slot, its replan limit's states, so evals rendered apart stay in
     sync.
   - `distance`: per eval goal, its final state's position and angle error to the goal, as the
