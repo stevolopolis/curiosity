@@ -1,8 +1,9 @@
 """analysis/behaviour_video.py draws each frame from its trajectory row: a run's loop steps a
 frame per env step, an eval's episodes back to back, a column whose rows stop early holding its
-last row's end; the green border from the end of the row that reached the goal to its episode's
-end, the red one for 25 env steps after a kick; and the candidates in ascending score rank, the
-best on top, one off the panel or not finite skipped."""
+last row's end; a row's executed path, stopping where the env restarts; the green border from
+the end of the row that reached the goal to its episode's end, the red one for 25 env steps
+after a kick; and the candidates in ascending score rank, the best on top, one off the panel or
+not finite skipped."""
 
 import numpy as np
 import yaml
@@ -32,11 +33,11 @@ def _table(n, episode_len, reached=(), kicks=(), x0=100, eval_=False):
             "contacts": np.zeros((n, FS, 1), np.int32), "kicks": k, "planned": np.zeros(n, bool)}
 
 
-def _run(path, table, eval_=False):
+def _run(path, table, eval_=False, reset="never"):
     """A square world's run dir: its config, and the table as its trajectory (as an eval's
     success/step10.trajectory.npz: that file's path)."""
     (path / ".hydra").mkdir(parents=True)
-    cfg = {"seed": 0, "policy": {"name": "contact"}, "environment": SQUARE}
+    cfg = {"seed": 0, "policy": {"name": "contact"}, "environment": SQUARE, "reset": reset}
     (path / ".hydra" / "config.yaml").write_text(yaml.safe_dump(cfg))
     env = {"name": "pushobj", "args": [], "kwargs": {"with_velocity": True, "with_target": True}}
     (path / "hydra.yaml").write_text(yaml.safe_dump({"env": env, "frameskip": FS}))
@@ -72,6 +73,16 @@ def test_frames_show_the_rows_states(tmp_path, monkeypatch):
     held = [520 + 2.0 * s for s in range(5)] + [530.0] * 6  # goal 2's one row, then its end
     assert shown[0].tolist() == list(500 + 2.0 * np.arange(11)) + held  # env steps 0-10 a goal
     assert shown[1].tolist() == list(100 + 2.0 * np.arange(11)) + list(120 + 2.0 * np.arange(11))
+
+
+def test_the_executed_path_stops_where_the_env_restarts(tmp_path):
+    table = _table(4, 2)
+    table["states"][2:, :, 0] += 1000  # the second episode restarts elsewhere
+    never = V._Column(str(_run(tmp_path / "never", table)))
+    per_task = V._Column(str(_run(tmp_path / "per_task", table, reset="per_task")))
+    assert never.executed(0)[:, 0].tolist() == [102 + 2.0 * e for e in range(9)] + [
+        1120 + 2.0 * e for e in range(11)] + [1140.0] * 5  # on into the next episode, then held
+    assert per_task.executed(0)[:, 0].tolist() == [102 + 2.0 * e for e in range(10)] + [120.0] * 15
 
 
 def _border(frame, video, colour):

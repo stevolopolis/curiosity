@@ -270,6 +270,7 @@ class _Column:
         self.fs = self.t["actions"].shape[1]
         cfg = OmegaConf.load(run / ".hydra" / "config.yaml")
         self.env_cfg, self.policy, self.seed = cfg.environment, cfg.policy.name, cfg.seed
+        self.resets = cfg.get("reset") == "per_task"  # each episode restarts the env
         self.title = title or self.policy
         self.checkpoint = path.name.split(".")[0][len("step"):] if self.eval else None
         n = len(self.t["step"])
@@ -332,10 +333,14 @@ class _Column:
 
     def executed(self, i):
         """The agent's path over the fs ** 2 env steps from row i's start, as the frames show
-        them (a curriculum change's state at its row's start), the last held past the table."""
-        st = self.t["states"]
-        shown = np.concatenate([st[i : i + self.fs + 1, : self.fs].reshape(-1, st.shape[-1]),
-                                st[-1:, self.fs]])
+        them (a curriculum change's state at its row's start), the last held past the table's
+        end, or past the episode's where each episode restarts the env."""
+        st, ep = self.t["states"], self.t["episode"]
+        last = min(i + self.fs + 1, len(st))  # past the rows the path crosses
+        if self.resets:  # stop at the next episode's first row
+            last = i + int(np.argmax(np.append(ep[i:last] != ep[i], True)))
+        shown = np.concatenate([st[i:last, : self.fs].reshape(-1, st.shape[-1]),
+                                st[last - 1 : last, self.fs]])
         path = shown[1 : self.fs**2 + 1, :2]
         return np.concatenate([path, np.repeat(path[-1:], self.fs**2 - len(path), 0)])
 
@@ -381,7 +386,9 @@ class _Video:
 
     def __init__(self, cols, args):
         self.cols, self.a, self.fs = cols, args, cols[0].fs
-        self.objects = [o["shape"] for o in stage_world(cols[0].env_cfg, 0)["objects"]]
+        first = 0 if cols[0].eval else int(np.searchsorted(cols[0].t["step"], args.steps[0]))
+        stage = int(cols[0].t["stage"][first])  # the shapes the charts name: the first frame's
+        self.objects = [o["shape"] for o in stage_world(cols[0].env_cfg, stage)["objects"]]
         self.y_panels = HEADER + TITLE
         self.y_chart = self.y_panels + (2 if args.cem else 1) * SIZE
         chart, n = 0, len(self.objects)
@@ -480,7 +487,8 @@ class _Video:
             plot.axes(img, label, (0, 0.5, 1))
             plot.line(img, x, curves[k], colour)
         span = L1 + 1 - L0
-        step = next(s for s in (100, 250, 500, 1000, 2500, 5000) if span / s <= 5)
+        steps = (s for e in range(2, 10) for s in (10**e, 25 * 10**e // 10, 5 * 10**e))
+        step = next(s for s in steps if span / s <= 5)  # 100, 250, 500, 1000, ... loop steps
         plots[-1].xticks(img, [L0] + [t for t in range(step, L1 + 2, step) if t - L0 > step / 2])
         return img
 
@@ -630,7 +638,11 @@ def _video(argv):
 def main(argv):
     video, a = _video(argv)
     k, n = (int(v) for v in a.part.split("/"))
+    if not 0 <= k < n:
+        sys.exit(f"--part {a.part}: k/n with 0 <= k < n")
     lo, hi = np.linspace(0, video.n, n + 1).round().astype(int)[k : k + 2]
+    if hi <= lo:
+        sys.exit(f"--part {a.part}: no frames, the video has {video.n}")
     if a.out.endswith(".gif"):
         imgs = [Image.fromarray(f).quantize(COLORS, Image.Quantize.MEDIANCUT)
                 for f in video.frames(lo, hi)]
