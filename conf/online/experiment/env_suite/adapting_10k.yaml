@@ -1,0 +1,18 @@
+# @package _global_
+# env_suite/adapting for 10000 steps under updater=full's defaults of 2026-12-04 (a hundredth of
+# train.py's lrs, windows drawn from the whole stream): a checkpoint and the held-out losses
+# every 500 steps, each checkpoint scored by online_eval.py. The held-out losses are on the
+# environment's oracle-played set (#47), not its contact-played one. At 10000 steps
+# square_growing's world changes at steps 2500, 5000 and 7500, square_circle_triangle's at 5000.
+# The policy and environment come from the command line: policy=<name> environment=<name>.
+defaults:
+  - /experiment/env_suite/adapting
+  - _self_
+
+environment:
+  heldout: ${environment.name}.oracle.heldout.json  # the oracle's play, 200 segments per stage
+steps: 10000
+eval:
+  every: 500
+wandb:
+  group: online-explorers-10k-replay-default
