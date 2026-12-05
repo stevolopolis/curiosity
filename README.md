@@ -26,8 +26,8 @@ python online_eval.py run_dir=$RUN step=watch
 # 3. the success table: per step, the mean log margin and against step 0 (paired sign test)
 python online_eval.py run_dir=$RUN step=null
 
-# 4. the whole stream as a GIF (its 10 clips of 1000 env steps), and the behaviour table
-python analysis/behaviour_gif.py contact.gif stream $RUN=contact
+# 4. the stream as a video, a frame per env step (its trajectory), and the behaviour table
+python analysis/behaviour_video.py contact.mp4 $RUN --chart contact
 python analysis/behaviour.py --table $RUN=contact
 ```
 
@@ -162,10 +162,12 @@ python analysis/behaviour.py --plot-loss | --plot-disagreement | --plot-novelty 
   | --plot-empowerment <out.png> --col=<title> ...           # a column of updates.jsonl
 # env: STEPS=<k> reads each run's first k steps; WINDOW=<k> sets the plots' window (50)
 
-# behaviour_gif.py: a GIF grid from each run's saved video clips (video/env_step<k>.mp4)
-python analysis/behaviour_gif.py <out.gif> <env_step> <run dir> [...]                # one clip
-python analysis/behaviour_gif.py <out.gif> stream <run dir>[@<first>][=<title>] [...] # streams
-# env: COLS (4), STREAM_STRIDE (5 env steps per frame), STREAM_FRAME_MS, STEPS
+# behaviour_video.py: a video from trajectories (online/trajectory.py), a column per argument
+python analysis/behaviour_video.py <out.mp4|.gif> <run dir>[=<title>] [...] [--cem] [--goal] \
+  [--chart contact] [--steps <first>-<last>] [--window <loop steps>]     # runs, in sync
+python analysis/behaviour_video.py <out.mp4|.gif> <run dir>/success/step<k>.trajectory.npz \
+  [...] [--cem] [--goal] [--chart distance]                # evals, their goals back to back
+# --part <k>/<n>: the k-th of n frame ranges alone, to render in parallel and join
 ```
 
 ```python
@@ -190,16 +192,19 @@ for run in runs:
          WINDOW-step windows, from stream.jsonl (|a|, block motion) or updates.jsonl (one-step
          loss, policy/disagreement, policy/novelty, policy/empowerment)
 
-# analysis/behaviour_gif.py
-for run in runs:
-    arm = the run dir's name up to its first '-'
-    label = "contact (heuristic)" for the first policy.warmup steps, else "<arm> (cem|heuristic)"
-    frames = env_step mode: clip env_step<k>.mp4, its first 400 frames, every 2nd
-             stream mode:   every clip in order from step <first>, every STREAM_STRIDE-th frame
-    tiles[run] = [frame x0.4, under its label (+ title, + "step k" in stream mode)]
-for each frame index:
-    grid = that frame's tile of every run, COLS per row
-save the grids as one looping GIF (64 colours)
+# analysis/behaviour_video.py
+cols = [online.trajectory.load(arg) for arg in args]  # a table, a row per model step
+frames = runs:  (L, j) for L in steps for j < frameskip   # row L's states[j]
+         evals: (g, s) for g in goals for s <= R * frameskip  # a column that stopped holds its end
+for each frame, for each column:
+    env = the state placed in its row's stage's world  # no physics step; the fixed target hidden
+    --cem: the row's CEM candidates by score percentile: end dots, paths; the plan's marks
+           (a row CEM did not plan: the agent's executed path over the next 25 env steps)
+    --goal: the goal's outlines; a green border from the reaching row's end to the episode's end
+    a red border for 25 env steps after a kick
+    --chart contact: per object, the share of touching env steps over the trailing --window
+            distance: the agent's and objects' distance and angle to the goal; a cursor
+write the frames as .mp4 (H.264, CRF 28) or .gif
 ```
 
 # AdaJEPA: An Adaptive Latent World Model

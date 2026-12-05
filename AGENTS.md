@@ -107,15 +107,17 @@ and merged like any other change.
     of the objects and the object-object contact steps per stage (`--parts`), and figures of
     sliding-window ‖a‖, block motion, the one-step prediction error and the disagreement
     (`updates.jsonl`) over the stream;
-  - `behaviour_gif.py`: an animated grid of the runs' streams from their video clips.
+  - `behaviour_video.py`: a video of runs or evals from their trajectories, a column each, a
+    frame per env step: the env (placed states, the fixed target hidden), with `--cem` each
+    row's CEM candidates and plan, with `--goal` the goal and its reach, kicks in red, and
+    `--chart contact|distance` below; `--part k/n` renders a part, for parallel jobs.
   - `suite_figures.py`: the environment suite's figures, a panel per environment and a curve per
     policy (`<policy>:<env>=<run dir> ...`): MPC success and the held-out visual prediction
     error per checkpoint, each on its step's stage, beside the released model's level per stage.
-  - Both read runs still training: `STEPS=<k>` limits every run to its first k steps.
+  - `behaviour.py` reads runs still training: `STEPS=<k>` limits every run to its first k
+    steps.
   - `curves.py`: the runs' success (`success/`) and held-out error (`heldout.jsonl`) at their
     checkpoints, a figure each, a panel per shape group;
-  - `states_gif.py`: an animated grid of the runs' streams, redrawn from `stream.jsonl`'s
-    states with the goal hidden, one frame per `STRIDE` steps.
 - `planning/`:
   - `adajepa.py`: `AdaJEPATrainer`, the test-time update. Each `finetune` call builds a fresh
     optimizer, unless `persistent_optimizer` keeps one across calls until `reset()`.
@@ -346,9 +348,9 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
   2. a few bullets of findings, in words;
   3. the experiment's key figures;
   4. a link to the wandb group and the `fig/` tag.
-- An exploration experiment's PR shows how its arms behave: a GIF grid of the arms' whole
-  streams, contact (the baseline) in the leftmost column (`analysis/behaviour_gif.py <gif>
-  stream ...`); under it a table of their behaviour (`behaviour.py --table ...`); a figure of
+- An exploration experiment's PR shows how its arms behave: a video of the arms' streams,
+  contact (the baseline) in the leftmost column (`analysis/behaviour_video.py <out> <run dir>
+  ... --cem --chart contact`); under it a table of their behaviour (`behaviour.py --table ...`); a figure of
   each arm's sliding-window mean ‖a‖ and block motion over the stream (`behaviour.py --plot
   ...`); and each arm's own signal over the stream: disagreement (`behaviour.py
   --plot-disagreement ...`), novelty (`--plot-novelty`), empowerment (`--plot-empowerment`).
