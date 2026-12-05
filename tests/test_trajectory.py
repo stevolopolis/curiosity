@@ -652,7 +652,7 @@ def _probe(path):
     state = {"wm": None, "before": None}  # the world model; its weights as the update starts
     atexit.register(lambda: Path(path).write_text(json.dumps(probe)))
     real_init, real_train = wandb.init, PredErrorPolicy._train
-    real_observe = PredErrorPolicy.observe
+    real_observe, real_init_policy = PredErrorPolicy.observe, PredErrorPolicy.__init__
     real_put_back = online.policies.put_back
 
     def init(*args, **kwargs):
@@ -689,8 +689,11 @@ def _probe(path):
             h.update(v.detach().cpu().numpy().tobytes())
         return h.hexdigest()
 
+    def init_policy(self, *args, **kwargs):
+        real_init_policy(self, *args, **kwargs)
+        state["wm"] = self.wm  # before any update, whatever the loop's order
+
     def observe(self, *args):
-        state["wm"] = self.wm
         probe["weights"].append((digest(self.heads), digest(self.wm)))
         return real_observe(self, *args)
 
@@ -702,7 +705,7 @@ def _probe(path):
         return batch
 
     wandb.init, online.policies.put_back, PredErrorPolicy._train = init, put_back_, train
-    PredErrorPolicy.observe = observe
+    PredErrorPolicy.observe, PredErrorPolicy.__init__ = observe, init_policy
     classes = (online.buffer.UpdateBuffer, *vars(online.buffer_hanqi).values())
     for cls in {c for c in classes if isinstance(c, type) and "batch" in vars(c)}:
         cls.batch = batched(vars(cls)["batch"])
