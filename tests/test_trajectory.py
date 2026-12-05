@@ -474,7 +474,7 @@ def test_a_heldout_files_stage_means_are_the_old_records(tmp_path):
                                   latent_erank=[1, 1], segment_z_loss=[[0.5, 1.5], [3.0, 5.0]],
                                   **stored))
     assert heldout_means(converted) == {t: {0: 1.0, 1: 4.0} for t in HELDOUT_TERMS}
-    with pytest.raises(KeyError):
+    with pytest.raises(KeyError, match="not held-out file fields"):
         save_heldout(tmp_path / "other.npz", rows, stage_z_visual=[1.0, 4.0])
 
 
