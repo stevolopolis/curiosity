@@ -174,7 +174,8 @@ for each frame:
     --goal: the goal's outlines; a green border from the reaching row's end to the episode's end
     a red border for 25 env steps after a kick
     --chart contact: per object, the share of touching env steps over the trailing --window
-            distance: the agent's and objects' distance and angle to the goal; a cursor
+            distance: the agent's and objects' distance and angle to the goal, and the
+            latent distance (goal_latent_dist) where the eval holds it; a cursor
 write the frames as .mp4 (H.264, CRF 28)
 ```
 

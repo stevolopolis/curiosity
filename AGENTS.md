@@ -49,8 +49,10 @@ and merged like any other change.
   `<run_dir>/success/step<k>.npz` and into the training's wandb run, while it trains or after;
   one job per step, or with `step=watch` one job that scores each checkpoint as it is saved
   until the run is done (Hydra; `conf/online/eval.yaml`). The file keeps every goal's success
-  and log margin, and the eval's rows, a row per replan; CEM's candidates only with
-  `record_trajectory=true`. `variant=<name>` scores settings other than the defaults (`seed`,
+  and log margin, and the eval's rows, a row per replan, each state's latent distance to the
+  goal as the planner scores it (`goal_latent_dist`); CEM's candidates only with
+  `record_trajectory=true`. `step=backfill` adds `goal_latent_dist` to the run's eval files
+  written without it, from a replay of their rows with their checkpoints. `variant=<name>` scores settings other than the defaults (`seed`,
   `plan_cfg`, `planner`, `record_trajectory`) into `success/<name>/step<k>.npz`, beside those
   settings (`config.yaml`); other settings under the same name are refused. With `step=null` it
   prints the run's table: successes and the mean margin per step, with a paired sign test
@@ -98,7 +100,8 @@ and merged like any other change.
     (`load`, `load_steps`) and the held-out means per stage (`heldout_means`). Its docstring is
     the format. With the run's config, a row's `start` and `seed` replay the env bit for bit.
   - `success.py`: the success eval's workspace on (start, goal) state pairs; per goal, success,
-    the final state and the log margin; and the paired sign test against step 0.
+    the final state and the log margin; each state's `goal_latent_dist`, live or from a replay
+    of an older eval's rows; and the paired sign test against step 0.
 - `oracle_eval_hanqi.py`: the oracle, the eval's MPC with the simulator as the model, per stage
   of an environment, to `<dir>/<env>/success/stage<k>.npz` beside its settings (`config.yaml`,
   the worlds keyed by stage); unknown future kicks go to the variant `success/kicks-unknown/`.
