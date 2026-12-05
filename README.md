@@ -41,7 +41,7 @@ python analysis/readout.py video contact.mp4 $RUN --chart contact
 # the online phase: one run = environment x policy x seed, into
 # eval_outputs/online/<wandb.group>/<policy>-<environment>_seed<seed>
 python online_train.py ckpt_base_path=<release>/checkpoints/pushobj_shape_shift \
-  environment=square policy=disagree +experiment=exploration/adapting steps=2000
+  environment=square policy=prederror +experiment=exploration/adapting steps=2000
 # beside it: each checkpoint's MPC success, as it is saved
 python online_eval.py run_dir=<run dir> step=watch
 ```
@@ -101,7 +101,7 @@ conf/online/train.yaml               root: steps, update_every, chunks_per_targe
 │                                    (<name>.heldout.json)
 ├─ buffer:   buffer/adajepa.yaml     buffer=<name>; _target_: online.buffer.UpdateBuffer;
 │                                    updater=full picks buffer/stream_replay_hanqi.yaml
-├─ updater:  updater/full.yaml       updater=<adajepa|full_layers|full>; online/updaters.py
+├─ updater:  updater/full.yaml       updater=<adajepa|full>; online/updaters.py
 └─ +experiment=exploration/<frozen|adapting>   @package _global_ overlay; adapting includes frozen
 <ckpt_base_path>/hydra.yaml          the released model's own config (env, frameskip, encoder);
                                      read at runtime, copied into the run dir

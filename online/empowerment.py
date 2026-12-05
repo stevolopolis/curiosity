@@ -17,10 +17,10 @@ water-filling on G's singular values s_i (_water_fill):
   warm-up's real transitions, fixed at the warm-up's end.
 - P = action_dim: unit power per normalized action dim, the scale of N(0, 1) actions.
 A plan's score is sum_h E_h: E_h from G_h = d z_hat_{h+1} / d a_h at the planned a_h, each step
-from its imagined window. As disagree_pred's, the rollouts start from the last num_hist real
-frames with their executed actions (_PredictionScoreCEM). In a never-reset world the plans are
-the actions the env executes (arena_projection), but G is not taken through that projection: it
-is the model's sensitivity, not the arena clip's.
+from its imagined window. The rollouts start from the last num_hist real frames with their
+executed actions (_PredictionScoreCEM). In a never-reset world the plans are the actions the env
+executes (arena_projection), but G is not taken through that projection: it is the model's
+sensitivity, not the arena clip's.
 No heads, no training, no replay: on a frozen model (updater.steps=0) the score is fixed; under
 adaptation G reads the live model, while sigma^2 stays the warm-up's.
 Until sigma^2 is fixed the policy plays contact (contact.yaml's ContactPolicy, the same seed)

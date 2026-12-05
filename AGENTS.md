@@ -42,7 +42,7 @@ and merged like any other change.
   loop clips each action into the arena and puts back a block pushed out through a wall.
   `per_task` restarts the env at each target's start state and empties the buffer.
   An experiment's settings are `conf/online/experiment/<experiment>/<name>.yaml`, run as
-  `+experiment=<experiment>/<name>`, e.g. `+experiment=exploration/frozen policy=infogain
+  `+experiment=<experiment>/<name>`, e.g. `+experiment=exploration/frozen policy=prederror
   environment=square`.
 - `online_eval.py`: frozen-MPC success of one checkpoint step of an online run on its
   environment's eval goals for the stage current at the step, to
@@ -62,23 +62,15 @@ and merged like any other change.
     actions the env executes, and `put_back` moves each object pushed out through a wall back.
     `max_action` (px; null, the default, is off) caps each env action a planning policy samples,
     plans or draws at random (`cap_projection`, before the arena clip); the eval stays uncapped.
-  - `curiosity.py`: exploration policies, CEM on a learned intrinsic score (`PredErrorPolicy`,
-    `DisagreePolicy`; `PredictionDisagreePolicy` and `ProgressPolicy`, whose heads read the
-    predictor's predicted next token), after an optional contact-play warm-up (`warmup`).
-    `ProgressPolicy` (gamma-Progress) regresses learning progress, the log error of an EMA of
-    the predictor less the current one's; it needs an adapting model. `EnsembleDisagreePolicy`
-    (Plan2Explore) scores the variance of randomly initialized copies of the predictor's
-    architecture, which train after each update on its batch, with its loss and optimizer.
-    `online_train.py` passes each chunk to a policy's `observe`, and each update's batch to its
-    `update`, and logs what they return (the disagreement, the progress, the members' loss;
-    prederror's head loss, and the log error of the transition recorded at the chunk's start
-    beside the head's estimate of it before training on it).
+  - `curiosity.py`: exploration policies, CEM on a learned intrinsic score (`PredErrorPolicy`),
+    after an optional contact-play warm-up (`warmup`). `EnsembleDisagreePolicy` (Plan2Explore)
+    scores the variance of randomly initialized copies of the predictor's architecture, which
+    train after each update on its batch, with its loss and optimizer. `online_train.py` passes
+    each chunk to a policy's `observe`, and each update's batch to its `update`, and logs what
+    they return (the members' loss; prederror's head loss, and the log error of the transition
+    recorded at the chunk's start beside the head's estimate of it before training on it).
     Their CEM, novelty's and empowerment's (`_ScoreCEM` and its subclasses) replay each rollout
     from a CUDA graph on a GPU, captured once per input shape (`_rollout`).
-  - `infogain.py`: `InfoGainPolicy`, CEM maximizing the information gain of a linear-Gaussian
-    belief over the input of the predictor's last feed-forward layer (the layer AdaJEPA adapts),
-    less an action prior (`action_prior`), after contact play. The belief assumes a frozen
-    model.
   - `empowerment.py`: `EmpowermentPolicy`, CEM maximizing the model's empowerment summed over
     the rollout: per step, the Gaussian-channel capacity from the action to the predicted next
     token, by water-filling on its exact Jacobian, under the warm-up's one-step error as noise;
@@ -88,11 +80,10 @@ and merged like any other change.
     under the current encoder each chunk. `observe` returns the newest real frame's novelty.
   - `buffer.py`: the update buffer, AdaJEPA's merged recent-N chunks (`buffer.replay_buffer`).
   - `updaters.py`: what each updater trains. `adajepa`: AdaJEPA's update (`AdaJEPATrainer`);
-    `full_layers`: the same on the whole predictor and encoder; `full` (`FullFinetuner`, the
-    default): every module pretraining trained, on the world model's own loss, with
-    `train.py`'s optimizers started fresh at a hundredth of its lrs, on 64 windows drawn from the
-    whole stream per update (`buffer/stream_replay_hanqi.yaml`, its frames kept on the GPU;
-    #45). The decoder never trains.
+    `full` (`FullFinetuner`, the default): every module pretraining trained, on the world
+    model's own loss, with `train.py`'s optimizers started fresh at a hundredth of its lrs, on 64
+    windows drawn from the whole stream per update (`buffer/stream_replay_hanqi.yaml`, its frames
+    kept on the GPU; #45). The decoder never trains.
   - `environment.py`: the environment standard: reads an environment's goal and held-out files,
     and `validate`, which `online_train.py` and `online_eval.py` run first.
   - `collect.py`: writes an environment's goal and held-out files from its collector's play.

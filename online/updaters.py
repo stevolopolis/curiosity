@@ -2,7 +2,6 @@
 - adajepa (planning/adajepa.py's AdaJEPATrainer): the predictor's last transformer layer and its
   final norm at lr, the encoder's last submodule at encoder_lr, on AdaJEPA's loss: the
   sliding-window one-step latent MSE on the obs tokens, targets detached;
-- full_layers (AdaJEPATrainer too): the same loss on the whole predictor and the whole encoder;
 - full (FullFinetuner, the default): every module pretraining trained, with train.py's optimizers,
   on pretraining's loss; its config starts them fresh at a hundredth of train.py's lrs, on windows
   drawn from the whole stream (stream_replay_hanqi; ckpt_path resumes a checkpoint's optimizer
