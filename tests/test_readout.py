@@ -16,7 +16,9 @@
    frame; a row's executed path, stopping where the env restarts; the green border
    from the end of the row that reached the goal to its episode's end, the red one for 25 env
    steps after a kick; with --cem one env panel: a planned row's candidates' paths in ascending
-   score rank, the best on top, one not finite skipped, and the plan's marks;
+   score rank, the best on top, one not finite skipped, and the plan's marks; a contact run's
+   chart stands right of the env, as tall, x over the configured steps, its curve drawn to the
+   frame's step alone, so parts rendered apart match the whole's frames bit for bit;
 3. the distance to the goal: the env's success check's own; an eval's latent distance to its
    goal on a third plot, per state of the goal's slot;
 4. --scale's frames keep even sides.
@@ -272,11 +274,12 @@ def _table(n, episode_len, reached=(), kicks=(), x0=100, eval_=False):
 
 
 def _video_run(path, table, eval_=False, reset="never", max_iter=None, cem=None):
-    """A square world's run dir: its config, and the table as its trajectory (as an eval's
-    success/step10.npz: that file's path; with max_iter, a variant's that sets it); cem: {row:
-    its cem_* fields}."""
+    """A square world's run dir of 200 loop steps configured: its config, and the table as its
+    trajectory (as an eval's success/step10.npz: that file's path; with max_iter, a variant's
+    that sets it); cem: {row: its cem_* fields}."""
     (path / ".hydra").mkdir(parents=True)
-    cfg = {"seed": 0, "policy": {"name": "contact"}, "environment": SQUARE, "reset": reset}
+    cfg = {"seed": 0, "steps": 200, "policy": {"name": "contact"}, "environment": SQUARE,
+           "reset": reset}
     (path / ".hydra" / "config.yaml").write_text(yaml.safe_dump(cfg))
     env = {"name": "pushobj", "args": [], "kwargs": {"with_velocity": True, "with_target": True}}
     (path / "hydra.yaml").write_text(yaml.safe_dump({"env": env, "frameskip": FS}))
@@ -388,9 +391,9 @@ def test_a_cem_frame_draws_the_candidates_paths_in_one_panel(tmp_path, monkeypat
     monkeypatch.setattr(R, "_draw", record)
     video, _ = R.video(["x.mp4", str(run), "--cem", "--stride", str(FS)])  # a frame per row
     frames = list(video.frames(0, video.n))
-    assert video.y_chart - video.y_panels == R.SIZE and len(calls) == len(frames) == 2
+    assert len(calls) == len(frames) == 2
     for frame, (_, img) in zip(frames, calls):
-        assert (frame[video.y_panels : video.y_chart] == img).all()
+        assert (frame[video.y_panels : video.y_panels + R.SIZE] == img).all()
     (_, layer, path, _, _), _ = calls[0]
     y, x = np.round(np.array([100, 250]) * R.SIZE / R.ARENA_PX).astype(int)
     assert layer[y, x, 3] < 1 and np.array_equal(path, cem["cem_plan_path"])  # a path's middle
@@ -401,7 +404,7 @@ def test_a_cem_frame_draws_the_candidates_paths_in_one_panel(tmp_path, monkeypat
 
 def _border(frame, video, colour):
     """The column's panel has a border of colour all round."""
-    box = frame[video.y_panels : video.y_chart, : R.SIZE]
+    box = frame[video.y_panels : video.y_panels + R.SIZE, : R.SIZE]
     edges = (box[: R.BORDER], box[-R.BORDER :], box[:, : R.BORDER], box[:, -R.BORDER :])
     return all((e == colour).all() for e in edges)
 
@@ -426,6 +429,65 @@ def test_the_contact_chart_is_the_share_of_env_steps_touching(tmp_path):
     with np.errstate(invalid="ignore"):
         assert np.allclose(curve, (touched[e] - touched[np.maximum(e - 10, 0)])
                            / (e - np.maximum(e - 10, 0)), equal_nan=True)
+
+
+def _contact_run(path):
+    """A 100-row run of 200 loop steps configured, the agent touching the square in rows 20-39
+    and 60-79."""
+    table = _table(100, 100)
+    for rows in (slice(20, 40), slice(60, 80)):
+        table["contacts"][rows, :, 0, 1, 0] = 10.0
+    return _video_run(path, table)
+
+
+def test_a_contact_runs_chart_stands_right_of_the_env(tmp_path):
+    """The frame: the header, the title and the env on the left, the chart and its legend on the
+    right, as tall: 2 SIZE x (HEADER + TITLE + SIZE), even, and half at --scale 0.5."""
+    run = _contact_run(tmp_path / "run")
+    video, _ = R.video(["x.mp4", str(run), "--chart", "contact", "--cem", "--steps", "1-2"])
+    frame = next(video.frames(0, 1))
+    assert frame.shape == (R.HEADER + R.TITLE + R.SIZE, 2 * R.SIZE, 3)
+    assert frame.shape[0] % 2 == 0 and video.y_legend < frame.shape[0]  # the legend under it
+    (half,) = R._scaled([frame], 0.5)
+    assert half.shape == (192, 320, 3)
+
+
+def test_a_contact_chart_draws_its_curve_to_the_frames_step_alone(tmp_path):
+    """The curve stops at the cursor, so loop steps 51-100 rendered alone are frames 51-100 of
+    1-100's, bit for bit, and right of the cursor each frame holds the first's pixels."""
+    run = _contact_run(tmp_path / "run")
+    argv = ["x.mp4", str(run), "--chart", "contact", "--window", "10", "--stride", str(FS)]
+    frames = {}
+    for steps in ("1-100", "51-100"):
+        video, _ = R.video([*argv, "--steps", steps])
+        frames[steps] = list(video.frames(0, video.n))
+    whole, part = frames["1-100"], frames["51-100"]
+    assert len(whole) == 100 and len(part) == 50
+    assert all(np.array_equal(a, b) for a, b in zip(whole[50:], part))
+    plot = R._Plot(R.TOP, video.ph, (0, 200), (0, 1))  # x: the loop steps done, frame f's f
+    rows, end = slice(plot.y0, plot.y0 + plot.ph), R.SIZE + R.LEFT + R.PW
+    for f, frame in enumerate(whole):
+        right = slice(R.SIZE + plot.col(f) + 4, end)  # past the AA line's end cap
+        assert np.array_equal(frame[rows, right], whole[0][rows, right])
+    left = slice(R.SIZE + R.LEFT, R.SIZE + plot.col(99) - 4)
+    assert not np.array_equal(whole[-1][rows, left], whole[0][rows, left])  # a curve drawn
+
+
+def test_a_contact_charts_x_spans_the_runs_configured_steps(tmp_path, monkeypatch):
+    """x runs from 0 to the config's steps (200), whatever --steps renders."""
+    run = _contact_run(tmp_path / "run")
+    spans, ticks, xticks = [], [], R._Plot.xticks
+
+    def record(plot, img, t):
+        spans.append(plot.xs)
+        ticks.append(list(t))
+        return xticks(plot, img, t)
+
+    monkeypatch.setattr(R._Plot, "xticks", record)
+    video, _ = R.video(["x.mp4", str(run), "--chart", "contact", "--steps", "51-60",
+                        "--stride", str(FS)])
+    list(video.frames(0, video.n))
+    assert spans == [(0, 200)] and ticks == [[0, 100, 200]]
 
 
 def test_candidates_go_in_ascending_score_and_unfinite_ones_are_skipped():

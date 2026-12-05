@@ -175,9 +175,11 @@ for each frame:
            (a row CEM did not plan: the agent's executed path over the next 25 env steps)
     --goal: the goal's outlines; a green border from the reaching row's end to the episode's end
     a red border for 25 env steps after a kick
-    --chart contact: per object, the share of touching env steps over the trailing --window
-            distance: the agent's and objects' distance and angle to the goal, and the
-            latent distance (goal_latent_dist) where the eval holds it; a cursor
+    --chart contact: right of the env, as tall: per object, the share of touching env steps
+            over the trailing --window, x from 0 to the run's configured steps, drawn up to
+            the frame's state alone (parts rendered apart join into one video)
+            distance: below the env: the agent's and objects' distance and angle to the goal,
+            and the latent distance (goal_latent_dist) where the eval holds it; a cursor
 write the frames as .mp4 (H.264, CRF 28) or .gif
 ```
 

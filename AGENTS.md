@@ -130,10 +130,11 @@ and merged like any other change.
     the object.
   - `video`: one run's or one eval's video (a policy in an environment), a frame per
     `--stride` env steps: the env (placed states, the fixed target hidden), with `--cem` each
-    row's CEM candidates and plan, with `--goal` the goal and its reach, kicks in red, and
-    `--chart contact|distance` below; `--part k/n` renders a part, for parallel jobs. An eval
-    gives each goal a fixed slot, its replan limit's states, so evals rendered apart stay in
-    sync.
+    row's CEM candidates and plan, with `--goal` the goal and its reach, kicks in red,
+    `--chart contact` right of the env (x over the run's configured steps, the curve drawn up
+    to the frame alone) and `--chart distance` below; `--part k/n` renders a part, for
+    parallel jobs, and a run's parts join into one video. An eval gives each goal a fixed slot,
+    its replan limit's states, so evals rendered apart stay in sync.
   - `distance`: per eval goal, its final state's position and angle error to the goal, as the
     env's success check measures them.
 - `planning/`:
