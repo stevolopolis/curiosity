@@ -1,0 +1,15 @@
+# @package _global_
+# Released DINO-WM PushT; frozen DINO backbone, fresh online optimizers. The same replay and
+# learning rates as our contact baseline. One seed per environment; no hyperparameter search.
+defaults:
+  - override /policy: contact
+  - _self_
+
+steps: 5000
+seed: 0
+eval:
+  every: 2500
+updater:
+  microbatch: 4
+wandb:
+  group: dino-wm-contact-5k
