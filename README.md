@@ -26,14 +26,12 @@ python online_eval.py run_dir=$RUN step=watch
 # 3. the success table: per step, the mean log margin and against step 0 (paired sign test)
 python online_eval.py run_dir=$RUN step=null
 
-# 4. the stream as a video, a frame per env step (its trajectory), and the behaviour table
-python analysis/behaviour_video.py contact.mp4 $RUN --chart contact
-python analysis/behaviour.py --table $RUN=contact
+# 4. the stream as a video, a frame per env step (its trajectory)
+python analysis/readout.py video contact.mp4 $RUN --chart contact
 ```
 
-- Success lands in `$RUN/success/step<k>.json` (per goal: success, final state, log margin) and
-  as `success/*` in the run's wandb page (group `contact-baseline`), beside
-  `explore/contact_steps` and `train/*`.
+- Success lands in `$RUN/success/step<k>.npz` (per goal: success, log margin; the eval's rows)
+  and as `success/*` in the run's wandb page (group `contact-baseline`), beside `train/*`.
 - Each checkpoint plans 150 goals, so the watcher keeps scoring after training ends.
 - `WANDB_MODE=disabled` runs without wandb.
 
@@ -59,30 +57,30 @@ policy = instantiate(cfg.policy, wm=wm)           # conf/online/policy/ -> onlin
 validate(cfg.environment)                         # online/environment.py
 targets = stream_targets(environment.goals)       # online/stream.py: its train pairs, shuffled
 obs = env.prepare(seed, targets[0].start)         # never reset: the world starts once
-log(heldout_losses())                             # online/evals.py
+write(heldout/step0.npz, heldout_losses())       # online/evals.py; its stage means to wandb
 save(checkpoints/model_step0.pth)                 # not with eval.every null
 for step in 1..steps:
     if a new target starts: policy.set_task(render(target.goal))  # every chunks_per_target
     for _ in range(frameskip):                    # one chunk = 5 env steps
         obs, info = env.step(clip_to_arena(policy.act(env, obs)))
-        record(info["n_contacts"], info["agent_contacts"], info["block_contacts"], info["kicks"])
         for each object that escaped: put it back # an intervention
     buffer.clear() if the chunk had an intervention else buffer.add(chunk)
     policy.observe(*buffer.chunks())              # the policy's newest transition
     if step % update_every == 0:
-        updater.finetune(*buffer.batch())         # AdaJEPA: adapt the world model
-    log(train/*, explore/contact_steps)           # updates.jsonl + wandb
+        terms = updater.finetune(*buffer.batch()) # AdaJEPA: adapt the world model
+        log(train/*, policy/*)                    # wandb: its forward's terms, the policy's losses
     if step % eval.every == 0 or step == steps:   # never with eval.every null
-        log(heldout_losses())
+        write(heldout/step<step>.npz, heldout_losses())
         save(checkpoints/model_step<step>.pth)
-    if the target ends: append its stream.jsonl row   # actions, states, contacts, kicks, ...
+    rows.append(the step's row)                   # states, actions, contacts, kicks, CEM's call
+    every 500 steps: write(trajectory/steps<first>-<last>.npz, rows)  # online/trajectory.py
 touch(done)
 
 # online_eval.py step=watch, beside it
 while not (done and every checkpoint scored):
     for each new checkpoints/model_step<k>.pth:
         success = frozen MPC on the eval goals    # online/success.py -> plan.py
-        write success/step<k>.json; log it into the training's wandb run
+        write success/step<k>.npz; log it into the training's wandb run
 ```
 
 Afterwards: [Analysis](#analysis).
@@ -150,53 +148,30 @@ python -m pytest tests
 
 ## Analysis
 
-Both scripts take run dirs and need no GPU.
+`analysis/readout.py` reads the npz logs (`online/trajectory.py`'s loader) and needs no GPU. Its
+docstring has each readout in full.
 
 ```bash
-# behaviour.py: numbers from each run's stream.jsonl (+ updates.jsonl for the loss plots)
-python analysis/behaviour.py [--window <tasks>] <run dir> [...]       # a JSON summary per run
-python analysis/behaviour.py --table <run dir>[=<title>] [...]        # a markdown table
-python analysis/behaviour.py --parts <run dir>[=<title>] [...]        # contacts per part, stage
-python analysis/behaviour.py --plot <out.png> --col=<title> <run dir>=<title> [...]
-python analysis/behaviour.py --plot-loss | --plot-disagreement | --plot-novelty \
-  | --plot-empowerment <out.png> --col=<title> ...           # a column of updates.jsonl
-# env: STEPS=<k> reads each run's first k steps; WINDOW=<k> sets the plots' window (50)
-
-# behaviour_video.py: a video from trajectories (online/trajectory.py), a column per argument
-python analysis/behaviour_video.py <out.mp4|.gif> <run dir>[=<title>] [...] [--cem] [--goal] \
-  [--chart contact] [--steps <first>-<last>] [--window <loop steps>]     # runs, in sync
-python analysis/behaviour_video.py <out.mp4|.gif> <run dir>/success/step<k>.trajectory.npz \
-  [...] [--cem] [--goal] [--chart distance]                # evals, their goals back to back
-# --part <k>/<n>: the k-th of n frame ranges alone, to render in parallel and join
+# the suite figure: a column per environment, a curve per policy, six rows
+python analysis/readout.py figure <out> <policy>:<env>=<run dir> [...] \
+  [released:<env>=<dir>] [oracle:<env>=<dir>] [pending:<env>=<note>]
+# one run's or one eval's video: a frame per --stride env steps, --scale of the full size
+python analysis/readout.py video <out.mp4|.gif> <run dir | success .npz>[=<title>] \
+  [--cem] [--goal] [--chart contact|distance] [--steps <first>-<last>] [--window <loop steps>] \
+  [--stride <env steps>] [--scale <x>] [--part <k>/<n>]
+# per eval goal, its final position and angle error, as the env's success check measures them
+python analysis/readout.py distance <run dir>/success/step<k>.npz
+# images or videos in one grid: a short video holds its last frame, a missing one is blank
+python analysis/readout.py stitch <out.png|.mp4|.gif> <in> [...] [--cols <n>]
 ```
 
 ```python
-# analysis/behaviour.py
-for run in runs:
-    rows = <run>/stream.jsonl                     # a row per target; STEPS=<k>: the first k steps
-    per env step, from the states (agent xy | per block: xy, angle | agent v) and actions:
-        block_moves = for any block, |Δ xy| > 0.5 px or |Δ angle| > 0.01 rad
-        at_wall, in_corner = a block (or the agent) within 60 px of one wall, of two
-        |a|, distance to the nearest block, PD target on the arena's edge
-        agent_contacts[i] > 0, block_contacts > 0 # the agent touches block i; two blocks touch
-    interventions = len(row["interventions"]) summed
-    kicks = per block, len(row["kicks"]) summed
-    arena coverage = per block, the share of a 10 x 10 grid's cells its centre enters
-    print(summary over the stream)                # default
-    print(a row per window of n tasks)            # --window n
---table: a row per run: mean |a|, mean |a| on steps 101-200, block-moves fraction,
-         wall pushes, the step from which the agent stays parked at a corner, contact steps
-         per block and between blocks, kicks of contact steps per block, each block's arena
-         coverage
---plot, --plot-loss, --plot-disagreement, --plot-novelty, --plot-empowerment: curves over
-         WINDOW-step windows, from stream.jsonl (|a|, block motion) or updates.jsonl (one-step
-         loss, policy/disagreement, policy/novelty, policy/empowerment)
-
-# analysis/behaviour_video.py
-cols = [online.trajectory.load(arg) for arg in args]  # a table, a row per model step
-frames = runs:  (L, j) for L in steps for j < frameskip   # row L's states[j]
-         evals: (g, s) for g in goals for s <= R * frameskip  # a column that stopped holds its end
-for each frame, for each column:
+# analysis/readout.py video
+t = online.trajectory.load(arg)                   # a table, a row per model step
+frames = run:  (L, j) for L in steps for j < frameskip      # row L's states[j]
+         eval: (g, s) for g in goals for s <= max_iter * frameskip  # a fixed slot per goal,
+                                                  # holding its last row's end after it
+for each frame:
     env = the state placed in its row's stage's world  # no physics step; the fixed target hidden
     --cem: the row's CEM candidates by score percentile: end dots, paths; the plan's marks
            (a row CEM did not plan: the agent's executed path over the next 25 env steps)

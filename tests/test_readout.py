@@ -328,12 +328,12 @@ def test_evals_rendered_apart_stitch_in_their_goals_slots(tmp_path, monkeypatch)
     run = [100 + 2.0 * s for s in range(21)]  # goal 1's rows played on, state by state
     assert xa == run[:6] + [110.0] * 15 + [130 + 2.0 * s for s in range(16)] + [160.0] * 5
     assert xb == run[:16] + [130.0] * 5 + [130 + 2.0 * s for s in range(11)] + [150.0] * 10
-    grid = list(R._grid([fa, fb, None], 3))
+    grid = list(R._grid([fa, None, fb], 3))  # a missing eval between them
     w = R.SIZE
     assert len(grid) == len(fa) == len(fb) == 2 * 21
     for f, img in enumerate(grid):
-        assert (img[:, :w] == fa[f]).all() and (img[:, w : 2 * w] == fb[f]).all()
-        assert (img[:, 2 * w :] == 255).all()
+        assert (img[:, :w] == fa[f]).all() and (img[:, 2 * w :] == fb[f]).all()
+        assert (img[:, w : 2 * w] == 255).all()
     _, xa = _render(monkeypatch, [str(a), "--stride", "5"])  # a frame per model step
     assert xa == [100.0, 110.0, 110.0, 110.0, 110.0, 130.0, 140.0, 150.0, 160.0, 160.0]
 
@@ -346,6 +346,31 @@ def test_the_executed_path_stops_where_the_env_restarts(tmp_path):
     assert never.executed(0)[:, 0].tolist() == [102 + 2.0 * e for e in range(9)] + [
         1120 + 2.0 * e for e in range(11)] + [1140.0] * 5  # on into the next episode, then held
     assert per_task.executed(0)[:, 0].tolist() == [102 + 2.0 * e for e in range(10)] + [120.0] * 15
+
+
+@pytest.mark.parametrize("planned", ["none", "all"])
+def test_a_run_without_cem_record_draws_every_rows_executed_path(tmp_path, monkeypatch, planned):
+    """A run without cem_*, converted without planned or recorded with record_trajectory off
+    (every row planned): every row draws its executed path; the legend says nothing of calls."""
+    table = _table(4, 4)
+    if planned == "none":
+        del table["planned"]
+    else:
+        table["planned"][:] = True
+    run = _video_run(tmp_path / "run", table)
+    paths, draw = [], R._draw
+
+    def record(frame, layer, path, agent, goal):
+        paths.append(path)
+        return draw(frame, layer, path, agent, goal)
+
+    monkeypatch.setattr(R, "_draw", record)
+    video, _ = R.video(["x.mp4", str(run), "--cem", "--stride", str(FS)])  # a frame per row
+    assert len(list(video.frames(0, video.n))) == 4 and len(paths) == 4
+    assert all(np.array_equal(path, video.col.executed(i)) for i, path in enumerate(paths))
+    labels = [label for row in video.rows for _, label in row]
+    assert "path: the next 25 env steps' executed path" in labels
+    assert not any("CEM call" in label for label in labels)
 
 
 def _border(frame, video, colour):
@@ -432,12 +457,13 @@ def test_stitching_lays_the_inputs_out_in_a_grid(tmp_path):
     for k, n in enumerate((2, 4)):  # a short video holds its last frame
         videos.append(str(tmp_path / f"{k}.gif"))
         R._write(videos[-1], [np.full((16, 16, 3), 30 * (k * 4 + t), np.uint8) for t in range(n)])
-    R.stitch_videos([*videos, str(tmp_path / "none.gif")], str(tmp_path / "grid.gif"), 3)
+    R.stitch_videos([videos[0], str(tmp_path / "none.gif"), videos[1]],
+                    str(tmp_path / "grid.gif"), 3)
     frames = [np.asarray(f.convert("RGB")) for f in _gif_frames(tmp_path / "grid.gif")]
     assert len(frames) == 4 and frames[0].shape == (16, 48, 3)
     assert [int(f[8, 4, 0]) for f in frames] == [0, 30, 30, 30]
-    assert [int(f[8, 20, 0]) for f in frames] == [120, 150, 180, 210]
-    assert all((f[:, 32:] == 255).all() for f in frames)  # the missing one: a blank cell
+    assert [int(f[8, 36, 0]) for f in frames] == [120, 150, 180, 210]
+    assert all((f[:, 16:32] == 255).all() for f in frames)  # the missing one: a blank cell
     (half,) = R._scaled([np.zeros((101, 64, 3), np.uint8)], 0.5)
     assert half.shape == (50, 32, 3)  # even sides, for yuv420p
 

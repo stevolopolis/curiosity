@@ -226,7 +226,7 @@ def main(cfg: OmegaConf):
                        **{f"heldout/stage{s}/{k}": v for s in stages
                           for k, v in latents[s].items()}})
             log.info(f"heldout step={step} z_loss "
-                     + " ".join(f"stage{s}={means[s]['z_loss']:.5f}" for s in stages)
+                     + " ".join(f"stage{s}={means['z_loss'][s]:.5f}" for s in stages)
                      + f" ({time.perf_counter() - t0:.1f}s)")
             if every is not None:
                 path = run_dir / "checkpoints" / f"model_step{step}.pth"
