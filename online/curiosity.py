@@ -24,12 +24,11 @@ summed over each imagined rollout from the current frame:
   and theta_old an EMA of theta, stepped after every update. p is scored once the update has
   trained on the transition. It is high where the error is falling, and ~0 where nothing is
   being learned (learned already, or noise). A frozen model has theta_old = theta, so p = 0.
-The disagree policies' observe returns the ensemble's variance at the newest real transition,
-before the heads train on it; online_train.py logs it as policy/disagreement. Likewise
-progress's observe returns p of the transition scored at the chunk's start, as policy/progress.
-prederror's observe returns the loss of its head's training at the chunk's start and, on the
-transition recorded there, the log error and the head's estimate of it before that training
-(policy/head_loss, pred_error, pred_error_head).
+prederror's observe returns the loss of its head's training at the chunk's start
+(policy/prederror/head_loss, which online_train.py logs) and the head's estimate, before that
+training, of the log error of the transition recorded there, the last chunk's
+(policy/prederror/log_z_loss, which online_train.py puts on that chunk's row).
+disagree_ensemble's update returns each member's loss (policy/ensemble/member_loss/<k>).
 For the first `warmup` steps (none by default) the policy plays contact (contact.yaml's
 ContactPolicy, the same seed); each contact chunk's model action is made from the env actions
 the loop executes, as the loop makes it (model_segment), so the heads learn from the warm-up too.
@@ -360,11 +359,11 @@ class PredErrorPolicy(_CuriosityPolicy):
     the actions executed from them. Each chunk's training encodes the store under the current
     model, which changes between chunks only, and each batch predicts from its windows'
     tokens.
-    observe returns the stats of the training at the chunk's start, once: the mean loss of its
-    steps (policy/head_loss), and on the transition it recorded (the previous chunk's) the log
-    error under the current model (policy/pred_error) and the head's estimate of it before the
-    steps (policy/pred_error_head), held out from the head; no head_loss without steps. The
-    loop logs them on the chunk's row: the pair is one row behind that row's contact count."""
+    observe returns the stats of the training at the chunk's start: the mean loss of its steps
+    (policy/prederror/head_loss; none without steps), and the head's estimate before the steps,
+    held out from the head, of the log error of the transition it recorded, the last chunk's
+    (policy/prederror/log_z_loss: online_train.py puts it on that chunk's row); NaN where no
+    training ran (the first chunk, and the next after a jump or a put-back)."""
 
     def __init__(self, **kwargs):
         super().__init__(n_heads=1, out_dim=1, **kwargs)
@@ -375,11 +374,11 @@ class PredErrorPolicy(_CuriosityPolicy):
         self._stats = None  # the last training's loss, error and estimate, until observe
 
     def observe(self, obs_buffer, act_buffer):
-        """As the parent does; then the stats of the training at this chunk's start, if one ran
-        (none at the first chunk, nor at the next after a jump or a put-back)."""
+        """As the parent does; then the stats of the training at this chunk's start: the last
+        chunk's estimate, NaN if no training ran, and the head's loss if it took steps."""
         super().observe(obs_buffer, act_buffer)
         if self._stats is None:
-            return {}
+            return {"policy/prederror/log_z_loss": float("nan")}
         stats, self._stats = self._stats, None
         return dict(zip(stats, torch.stack(list(stats.values())).tolist()))  # one sync
 
@@ -418,18 +417,18 @@ class PredErrorPolicy(_CuriosityPolicy):
         return len(self._end)
 
     def _train(self):
-        """Encode the store once for the chunk's batches; take the newest transition's log error
-        and the head's estimate of it; then train as the parent does. Keeps them, and the mean
-        loss if any step ran, for observe."""
+        """Encode the store once for the chunk's batches; take the head's estimate of the newest
+        transition's log error; then train as the parent does. Keeps it, and the mean loss if
+        any step ran, for observe."""
         self._tokens = self._encode_store()
-        x, error = self._batch(self._end.new_tensor([len(self._end) - 1]))  # the newest
+        x, _ = self._batch(self._end.new_tensor([len(self._end) - 1]))  # the newest
         with torch.no_grad():
             estimate = self.heads[0](x)  # before this call's steps: held out from the head
         loss = super()._train()
         self._tokens = None  # stale after the next update
-        self._stats = {"policy/pred_error": error[0, 0], "policy/pred_error_head": estimate[0, 0]}
+        self._stats = {"policy/prederror/log_z_loss": estimate[0, 0]}
         if loss is not None:  # none without steps (train_steps 0)
-            self._stats["policy/head_loss"] = loss
+            self._stats["policy/prederror/head_loss"] = loss
 
     @torch.no_grad()
     def _encode_store(self):
@@ -491,17 +490,6 @@ class DisagreePolicy(_CuriosityPolicy):
         """The members' variance (mean over dims) at the heads' input, x concatenated."""
         x = torch.cat(x, dim=-1)
         return torch.stack([head(x) for head in self.heads]).var(dim=0).mean(dim=-1)
-
-    @torch.no_grad()
-    def observe(self, obs_buffer, act_buffer):
-        """The ensemble's disagreement at the newest real transition, before the heads train on
-        it: its score of the newest segment's start frame and action, the pair _record adds at
-        the next chunk start. With an empty buffer (a put-back), the parent's."""
-        if not obs_buffer:
-            return super().observe(obs_buffer, act_buffer)
-        obs = move_to_device({k: v[:, :1] for k, v in obs_buffer[-1].items()}, self.device)
-        z = self.wm.encode_obs(obs)["visual"].flatten(2)
-        return {"policy/disagreement": float(self._score(z, act_buffer[-1].to(self.device)))}
 
 
 class _PredictionPolicy(_CuriosityPolicy):
@@ -587,16 +575,10 @@ class PredictionDisagreePolicy(_PredictionPolicy):
 
     @torch.no_grad()
     def observe(self, obs_buffer, act_buffer):
-        """Add the newest transition (_window) to the replay and return the ensemble's
-        disagreement at its z_hat, before the heads train on it. Nothing with an empty
-        buffer."""
+        """Add the newest transition (_window) to the replay; nothing with an empty buffer."""
         window = self._window(obs_buffer, act_buffer)
-        if window is None:
-            return {}
-        ctx, length, y = window
-        disagreement = float(self._score(self._predict(ctx, length)))
-        self._add(ctx, length, y)
-        return {"policy/disagreement": disagreement}
+        if window is not None:
+            self._add(*window)
 
 
 class ProgressPolicy(_PredictionPolicy):
@@ -616,28 +598,24 @@ class ProgressPolicy(_PredictionPolicy):
         self._old = AveragedModel(wm.predictor, multi_avg_fn=get_ema_multi_avg_fn(gamma))
         self._old.update_parameters(wm.predictor)  # copy theta_0 once: later calls step the EMA
         self._pending = None  # the newest transition, until the stream update trains on it
-        self._progress = None  # p of the transition scored at this chunk start
 
     def _start_chunk(self, obs):
         """Score the pending transition into the replay, step theta_old toward theta, then
         train the heads."""
-        self._progress = None
         if self._pending is not None:  # the stream update has trained on it since observe
             ctx, length, y = self._pending
             with torch.no_grad():
                 p = self._log_error(ctx, length, y, self._old) - self._log_error(ctx, length, y)
             self._add(ctx, length, p.view(1, 1))
             self._old.update_parameters(self.wm.predictor)  # the EMA step, after the update
-            self._pending, self._progress = None, float(p)
+            self._pending = None
         super()._start_chunk(obs)
 
     @torch.no_grad()
     def observe(self, obs_buffer, act_buffer):
-        """Hold the newest transition (_window) until the stream update has trained on it, and
-        return the progress of the one scored at this chunk's start. An empty buffer holds
-        nothing: no update follows it."""
+        """Hold the newest transition (_window) until the stream update has trained on it. An
+        empty buffer holds nothing: no update follows it."""
         self._pending = self._window(obs_buffer, act_buffer)
-        return {} if self._progress is None else {"policy/progress": self._progress}
 
     def _log_error(self, ctx, length, y, predictor=None):
         """log L: the log MSE of z_hat, under predictor (the world model's by default), against
@@ -664,11 +642,11 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
     - Score: CEM rolls out with the world model's predictor from the last num_hist real frames;
       at each imagined token, the members' variance (mean over dims) of their predictions of it
       from the window before it, summed over the rollout.
-    observe returns the score of the newest real transition, before the members train on it, as
-    policy/disagreement. For the first `warmup` steps the policy plays contact (contact.yaml's
-    ContactPolicy, the same seed); then the random policy's actions until the members have
-    trained min_updates times. In a never-reset world (arena_clip) plans and draws alike are
-    projected to the actions the env executes (arena_projection)."""
+    observe keeps the newest real frames, which start the next plan's rollout. For the first
+    `warmup` steps the policy plays contact (contact.yaml's ContactPolicy, the same seed); then
+    the random policy's actions until the members have trained min_updates times. In a
+    never-reset world (arena_clip) plans and draws alike are projected to the actions the env
+    executes (arena_projection)."""
 
     def __init__(
         self,
@@ -736,26 +714,19 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
         self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
         return actions.detach()[:, :1].cpu()
 
-    @torch.no_grad()
     def observe(self, obs_buffer, act_buffer):
-        """The members' disagreement at the newest real transition, before they train on it: at
-        its window, the buffer's last min(num_hist, len) chunk starts with their actions (the
-        newest is the chunk just executed), encoded as finetune does. The window's newest
-        min(num_hist - 1, len) frames start the next plan's rollout. Nothing with an empty
+        """Keep the newest real transition's window's newest min(num_hist - 1, len) chunk starts,
+        with their actions, to start the next plan's rollout (_newest_window); none with an empty
         buffer."""
-        if not obs_buffer:
-            self._hist = None
-            return {}
-        n = self.wm.num_hist
-        obs, act, self._hist = _newest_window(obs_buffer, act_buffer, n, self.device)
-        z = self.wm.encode(obs, torch.cat([act, torch.zeros_like(act[:, :1])], dim=1))
-        return {"policy/disagreement": float(self._disagreement(z[:, :-1]))}
+        self._hist = None
+        if obs_buffer:
+            self._hist = _newest_window(obs_buffer, act_buffer, self.wm.num_hist, self.device)[2]
 
     def update(self, trainer, obs_seqs, act_seqs):
         """Train the members on the batch the world model's update just trained on: trainer.steps
         steps of each member's optimizer on trainer's prediction loss of the merged batch, its
         latents encoded once, detached. Their dropout draws from their own seeded stream, so the
-        world model's RNG is as if they did not train. Returns the members' mean loss at the last
+        world model's RNG is as if they did not train. Returns each member's loss at the last
         step."""
         if self._optimizers is None:  # the class and lr the update gives the predictor
             self._optimizers = [trainer.predictor_optimizer(m.parameters()) for m in self.members]
@@ -781,7 +752,7 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
             self._dropout_rng = rng.get_state()
         self.members.eval()
         self._updates += 1
-        return {"policy/member_loss": float(np.mean(losses))}
+        return {f"policy/ensemble/member_loss/{k}": loss for k, loss in enumerate(losses)}
 
     def _score(self, z, horizon):
         """_disagreement at each of the rollout's last horizon tokens, from the up to num_hist

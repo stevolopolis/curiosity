@@ -4,15 +4,16 @@ defaults:
 
 hydra:
   run:
-    dir: .                    # write nothing but <run_dir>/success/step<step>.json
+    dir: .                    # write nothing but <run_dir>/success/[<variant>/]step<step>.npz
   output_subdir: null
 
 run_dir: null                 # an online_train.py run dir: its config names the environment
 step: null                    # the checkpoint step to evaluate, or watch: each as it is saved;
                               # null prints the run's table alone
 seed: 100                     # CEM's draws, restarted at every step (plan.py's seed)
-record_trajectory: false      # also write a row per goal and replan that ran, to
-                              # <run_dir>/success/step<step>.trajectory.npz (online/trajectory.py)
+record_trajectory: false      # the rows also hold CEM's candidates, scores and plan (cem_*)
+variant: null                 # a name for settings other than the defaults: the results go to
+                              # <run_dir>/success/<variant>/, beside the settings (config.yaml)
 
 plan_cfg: adajepa_plan_cem_pushobj.yaml  # under conf/: the MPC over CEM, and the objective
 planner:                      # merged into plan_cfg's planner

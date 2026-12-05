@@ -2,10 +2,8 @@
 paired sign test of each step against step 0 on the same goals."""
 
 import copy
-import json
 import os
 import tempfile
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -14,7 +12,7 @@ from einops import rearrange
 from scipy.stats import binomtest
 
 from online.environment import to_prepare
-from online.trajectory import CEMRecorder, stack
+from online.trajectory import CEMRecorder
 from plan import PlanWorkspace
 
 PD = ("sim_hz", "control_hz", "k_p", "k_v", "action_scale")  # the env's constants _agent_path reads
@@ -67,17 +65,17 @@ def make_workspace(plan_dict, wm, dset, env, model_cfg, pairs, world, seed):
 
 
 def success_eval(ws, seed, record=False):
-    """MPC with the current weights, per goal in goal order: success, the final env state the
-    check scored (at the goal's success, else after the last action) and the check's log margin
-    (eval_state; < 0 iff success). CEM's draws restart from `seed` on a forked RNG, so every
-    checkpoint plans with the same draws. With record, also the trajectory, else None: a row
-    per goal and replan that ran, by goal, then replan (online/trajectory.py's fields but stage,
-    which the caller knows); its states are those of eval_actions' replay, which the result
-    scores."""
+    """MPC with the current weights, per goal in goal order: success and the check's log margin
+    (eval_state; < 0 iff success) at the final env state the check scored (at the goal's
+    success, else after the last action). CEM's draws restart from `seed` on a forked RNG, so
+    every checkpoint plans with the same draws. Also the rows (online/trajectory.py's eval rows,
+    but stage, which the caller knows): a row per goal and replan that ran, by goal, then
+    replan, each goal's up to its success; their states are those of eval_actions' replay,
+    which the result scores. With record, the rows hold CEM's candidates (cem_*)."""
+    if ws.planner.n_taken_actions != 1:
+        raise ValueError("the eval's rows are its replans: one model step each")
     cem = ws.planner.sub_planner
     if record:
-        if ws.planner.n_taken_actions != 1:
-            raise ValueError("record_trajectory takes a row per replan: one model step each")
         env = SimpleNamespace(**{k: ws.env.get_env_attr(k, 0)[0] for k in PD})
 
         def where():
@@ -97,23 +95,22 @@ def success_eval(ws, seed, record=False):
     _, succ, _, e_states = ev.eval_actions(actions.detach(), action_len)
     final = ev._get_traj_last(e_states, action_len * ev.frameskip + 1)[:, 0]  # as eval_actions
     result = {
-        "successes": [bool(s) for s in succ],
-        "final_states": final.tolist(),
+        "success": [bool(s) for s in succ],
         "margin": ws.env.eval_state(ws.state_g, final)["margin"].tolist(),
     }
-    if not record:
-        return result, None
     fs = ev.frameskip
     executed = ev.preprocessor.denormalize_actions(  # as eval_actions steps the envs
         rearrange(actions.detach().cpu(), "b t (f d) -> b (t f) d", f=fs)
     ).numpy()
     ends = e_states[:, fs::fs]  # each replan's last state
     reached = [ws.env.eval_state(ws.state_g, ends[:, r])["success"] for r in range(ends.shape[1])]
+    replans = [int(n) if np.isfinite(n) else ws.planner.iter for n in action_len]  # each goal's
+    calls = {(c["goal"], c["step"]): c for c in recorder.pop()} if record else {}
+    objective = _objective(ws.cfg_dict["objective"]["mode"], cem.horizon + 1)
     rows = []
-    for call in sorted(recorder.pop(), key=lambda c: (c["goal"], c["step"])):
-        g, r = call["goal"], call["step"]
-        rows.append(
-            {
+    for g, n in enumerate(replans):
+        for r in range(n):
+            row = {
                 "episode": g,
                 "step": r,
                 "goal": ws.state_g[g],
@@ -123,16 +120,22 @@ def success_eval(ws, seed, record=False):
                 "actions": executed[g, r * fs : (r + 1) * fs],
                 "reached": bool(reached[r][g]),
                 "planned": True,
-                **{k: v for k, v in call.items() if k.startswith("cem_")},
             }
-        )
-    return result, stack(rows)
+            if record:
+                call = calls.pop((g, r))
+                row.update({k: v for k, v in call.items() if k.startswith("cem_")},
+                           cem_objective=objective(r))
+            rows.append(row)
+    assert not calls, f"CEM planned past a goal's rows: {sorted(calls)}"  # skip_done stops them
+    return result, rows
 
 
-def read_successes(run_dir):
-    """The run's evaluated steps, in order: {step: its success/step<k>.json row}."""
-    rows = [json.loads(p.read_text()) for p in (Path(run_dir) / "success").glob("step*.json")]
-    return {r["step"]: r for r in sorted(rows, key=lambda r: r["step"])}
+def _objective(mode, frames):
+    """The objective CEM planned replan r on, as objectives.py picks it: eval/<mode>; staged is
+    last while r < the rollout's frames - 1, then all."""
+    if mode != "staged":
+        return lambda r: f"eval/{mode}"
+    return lambda r: "eval/last" if r < frames - 1 else "eval/all"
 
 
 def sign_test(base, other):
@@ -145,19 +148,18 @@ def sign_test(base, other):
     return lost, gained, p
 
 
-def compare_to_step0(rows):
-    """Per evaluated step: successes of n goals, their mean log margin (None in a row from before
-    margins), and the sign test against step 0 on the same goals (None before step 0 is
-    evaluated, or on another stage's goals)."""
-    base, table = rows.get(0), []
-    for step, row in rows.items():
+def compare_to_step0(evals):
+    """Per evaluated step ({step: its success file's table}, online/trajectory.py's load_steps):
+    successes of n goals, their mean log margin, and the sign test against step 0 on the same
+    goals (None before step 0 is evaluated, or on another stage's goals)."""
+    base, table = evals.get(0), []
+    for step, ev in evals.items():
         lost = gained = p = None
-        if base is not None and base["stage"] == row["stage"]:
-            lost, gained, p = sign_test(base["successes"], row["successes"])
-        margin = float(np.mean(row["margin"])) if "margin" in row else None
+        if base is not None and base["ckpt_stage"] == ev["ckpt_stage"]:
+            lost, gained, p = sign_test(base["success"].tolist(), ev["success"].tolist())
         table.append(
-            {"step": step, "stage": row["stage"], "successes": sum(row["successes"]),
-             "n": len(row["successes"]), "margin": margin, "lost": lost, "gained": gained,
-             "p": p}
+            {"step": step, "stage": int(ev["ckpt_stage"]), "successes": int(ev["success"].sum()),
+             "n": len(ev["success"]), "margin": float(np.mean(ev["margin"])), "lost": lost,
+             "gained": gained, "p": p}
         )
     return table

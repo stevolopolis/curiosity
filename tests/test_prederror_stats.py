@@ -1,11 +1,11 @@
 """PredErrorPolicy's observe returns, once per training at a chunk start, the mean loss of that
-training's Adam steps (none without steps) and, on the transition just recorded, the current
-model's log one-step prediction error and the head's estimate of it before the steps. Taking them
-draws from no RNG and feeds nothing back: the actions match, bit for bit, those of the code before
-them, its training loop included. The run starts with random draws and plans with the release's
-CEM once the replay holds MIN_REPLAY transitions. The world model is a tiny VWorldModel on the
-CPU: the release's proprio and action embeddings, a linear encoder and a frame-causal predictor
-with dropout, in eval mode as the loop runs it.
+training's Adam steps (none without steps) and the head's estimate, before the steps, of the log
+one-step prediction error of the transition just recorded; the estimate NaN, alone, where no
+training ran. Taking them draws from no RNG and feeds nothing back: the actions match, bit for
+bit, those of the code before them, its training loop included. The run starts with random draws
+and plans with the release's CEM once the replay holds MIN_REPLAY transitions. The world model is
+a tiny VWorldModel on the CPU: the release's proprio and action embeddings, a linear encoder and
+a frame-causal predictor with dropout, in eval mode as the loop runs it.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -26,7 +26,7 @@ from preprocessor import Preprocessor
 
 FRAMESKIP, SIDE, EMB = 5, 8, 8  # env steps per chunk; image side, px; visual token dims
 CHUNKS, MIN_REPLAY = 8, 3  # chunks 2-3 draw at random, 4-8 plan with CEM
-KEYS = {"policy/head_loss", "policy/pred_error", "policy/pred_error_head"}
+LOSS, ESTIMATE = "policy/prederror/head_loss", "policy/prederror/log_z_loss"
 
 
 class _Encoder(nn.Module):
@@ -100,18 +100,19 @@ def _obs(pos):
 
 
 def _expected(policy, head):
-    """The newest transition's log error under the current model, head's estimate of it, and
-    the mean of the chunk's recorded losses."""
+    """head's estimate of the newest transition's log error, and the mean of the chunk's
+    recorded losses."""
     policy._tokens = policy._encode_store()
-    x, error = policy._batch(policy._end.new_tensor([len(policy._end) - 1]))
+    x, _ = policy._batch(policy._end.new_tensor([len(policy._end) - 1]))
     policy._tokens = None
     with torch.no_grad():
-        return float(error), float(head(x)), np.mean(policy.losses or [np.nan])
+        return float(head(x)), np.mean(policy.losses or [np.nan])
 
 
 def _run(cls, train_steps):
     """CHUNKS chunks of cls, each env action moving the agent 100 px per unit: the env actions,
-    and per chunk with stats, observe's and their expected values."""
+    the stats of chunks no training ran at, and per chunk a training ran at, observe's stats and
+    their expected values."""
     torch.manual_seed(0)  # the world model's init and CEM's draws
     policy = cls(
         wm=_wm(),
@@ -123,28 +124,30 @@ def _run(cls, train_steps):
         contact={"_target_": "types.SimpleNamespace"},  # no warm-up: never plays
     )
     pos = np.array([256.0, 256.0])
-    actions, rows = [], []
+    actions, rows, untrained = [], [], []
     for _ in range(CHUNKS):
         head, policy.losses = copy.deepcopy(policy.heads[0]), []  # before this chunk's training
         for _ in range(FRAMESKIP):
             actions.append(policy.act(None, _obs(pos)))  # no arena clip nor cap: no env read
             pos = np.clip(pos + 100 * actions[-1], 0, 511)
         stats = policy.observe([None], [None])  # a non-empty buffer: no put-back
-        if stats:
+        if math.isnan(stats[ESTIMATE]):
+            untrained.append(stats)
+        else:
             rows.append((stats, *_expected(policy, head)))
-    return np.stack(actions), rows
+    return np.stack(actions), untrained, rows
 
 
 @pytest.mark.parametrize("train_steps", [4, 0])
 def test_prederror_logs_its_head_and_acts_as_before(train_steps):
-    actions, rows = _run(_Recording, train_steps)
-    before, _ = _run(_StatsFree, train_steps)
+    actions, untrained, rows = _run(_Recording, train_steps)
+    before, _, _ = _run(_StatsFree, train_steps)
     assert np.array_equal(actions, before)  # bit for bit
+    assert len(untrained) == 1 and set(untrained[0]) == {ESTIMATE}  # the first chunk's
     assert len(rows) == CHUNKS - 1  # a training at every chunk start past the first
-    keys = KEYS if train_steps else KEYS - {"policy/head_loss"}  # no steps, no loss
-    for stats, error, estimate, loss in rows:
+    keys = {ESTIMATE, LOSS} if train_steps else {ESTIMATE}  # no steps, no loss
+    for stats, estimate, loss in rows:
         assert set(stats) == keys and all(math.isfinite(v) for v in stats.values())
-        assert stats["policy/pred_error"] == pytest.approx(error, rel=1e-6)
-        assert stats["policy/pred_error_head"] == pytest.approx(estimate, rel=1e-6)
+        assert stats[ESTIMATE] == pytest.approx(estimate, rel=1e-6)
         if train_steps:  # the mean of the steps' losses
-            assert stats["policy/head_loss"] == pytest.approx(loss, rel=1e-6)
+            assert stats[LOSS] == pytest.approx(loss, rel=1e-6)

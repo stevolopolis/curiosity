@@ -132,7 +132,8 @@ class FullFinetuner(AdaJEPATrainer):
         segments that hold a full window; none while no segment does.
 
         merge=True concatenates temporally contiguous segments into one sequence.
-        Returns the per-step losses.
+        Returns per step the forward's loss_components, each averaged as the loss is: loss (the
+        optimizer's), z_loss, z_visual_loss, z_proprio_loss, curvature_loss_used_for_training.
         """
         if not obs_seqs or self.steps <= 0:
             return []
@@ -159,12 +160,15 @@ class FullFinetuner(AdaJEPATrainer):
         for step in range(self.steps):
             for optimizer in optimizers.values():
                 optimizer.zero_grad()
-            loss = torch.stack([self.wm(o, a)[3] for o, a in windows]).mean()
-            loss.backward()
+            parts = [self.wm(o, a)[4] for o, a in windows]  # loss_components: loss is [3]
+            terms = {k: torch.stack([p[k] for p in parts]).mean() for k in parts[0]}
+            terms["loss"].backward()
             for optimizer in optimizers.values():
                 optimizer.step()
-            step_losses.append(loss.item())
-            log.info("Full finetune step %d/%d  loss=%.6f", step + 1, self.steps, step_losses[-1])
+            values = torch.stack([v.detach() for v in terms.values()]).tolist()  # one sync
+            step_losses.append(dict(zip(terms, values)))
+            log.info("Full finetune step %d/%d  loss=%.6f", step + 1, self.steps,
+                     step_losses[-1]["loss"])
 
         self.wm.train_decoder = train_decoder  # restore it: the evals' terms keep the decoder's
         for module, params in self._adapted():

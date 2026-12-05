@@ -26,8 +26,6 @@ adaptation G reads the live model, while sigma^2 stays the warm-up's.
 Until sigma^2 is fixed the policy plays contact (contact.yaml's ContactPolicy, the same seed)
 and consumes no other RNG, so those are a contact run's steps: the first `warmup` steps (chunks,
 online_train.py's step), or more if interventions dropped every one of their transitions.
-observe returns sigma^2 once fixed, then the empowerment of each newest real transition at its
-executed action; online_train.py logs them as policy/noise and policy/empowerment.
 """
 
 from pathlib import Path
@@ -162,31 +160,24 @@ class EmpowermentPolicy(_ChunkPolicy):
     def observe(self, obs_buffer, act_buffer):
         """Take the newest real transition: the buffer's last min(num_hist, len) chunk-start frames
         with their actions (the newest is the chunk just executed) and the newest end frame. In
-        the warm-up, add its one-step residual to sigma^2's sums; after it, return its
-        empowerment at the executed action. Once `warmup` steps have passed and a residual is
-        in, fix sigma^2 and return it. The window's newest min(num_hist - 1, len) frames start
+        the warm-up, add its one-step residual to sigma^2's sums. Once `warmup` steps have passed
+        and a residual is in, fix sigma^2. The window's newest min(num_hist - 1, len) frames start
         the next plan's rollout."""
-        stats = {}
         if obs_buffer:
             obs, act, self._hist = _newest_window(
                 obs_buffer, act_buffer, self.wm.num_hist, self.device
             )
-            z = self.wm.encode(obs, torch.cat([act, torch.zeros_like(act[:, :1])], dim=1))
-            if self.cem.noise is None:
+            if self.cem.noise is None:  # the warm-up: the end frame's one-step residual
+                z = self.wm.encode(obs, torch.cat([act, torch.zeros_like(act[:, :1])], dim=1))
                 z_hat = self.wm.predict(z[:, :-1])[:, -1:]  # the end frame, from the window
                 residual = self.wm.visual_prop(z_hat) - self.wm.visual_prop(z[:, -1:])
                 self._sq += float(residual.pow(2).sum())
                 self._n += residual.numel()
-            else:
-                e = self.cem._empowerment(z[:, :-1], act[:, -1])
-                stats["policy/empowerment"] = float(e)
         else:
             self._hist = None  # an intervention: no real frames before the next one
         self._step += 1
         if self.cem.noise is None and self._step >= self.warmup and self._n:
             self.cem.noise = self._sq / self._n  # the mean squared residual per dim
-            stats["policy/noise"] = self.cem.noise
-        return stats
 
     def _plan(self, obs):
         """Set the rollout's real frames before the current one, under the current encoder, then

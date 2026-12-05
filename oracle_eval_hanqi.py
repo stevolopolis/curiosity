@@ -12,21 +12,22 @@ release's hydra.yaml) gives the env and the action scaling.
 future_kicks (planning/oracle_hanqi.py) matters only in a world with kicks: known, the
 simulator's plans draw the env's own kicks; unknown, each plan draws its own.
 
-Per stage it writes <out_dir>/stage<s>.json (stage<s>-kicks_unknown.json under
-future_kicks=unknown): success per goal in goal order, the replan each goal was reached at, the
-largest gap (px) between a simulated and an executed chunk end (0 while the simulator's copies
-are exact, and a warning if not under known kicks; under unknown kicks, nonzero whenever the env
-or the copy kicked in the chunk and the other did not), and the env steps in which the env
-kicked an object. Then it prints successes per stage.
+It writes, in online/trajectory.py's format, <out_dir>/config.yaml, the settings (planner,
+objective, seed, workers, future_kicks, the commit, and the world of each of the environment's
+stages), and per stage <out_dir>/success/stage<s>.npz: success per goal in goal order, and
+ckpt_stage. Under future_kicks=unknown, the variant kicks-unknown, both go under
+<out_dir>/success/kicks-unknown/. A dir whose config.yaml holds other settings fails. Per stage it
+logs the successes, the largest gap (px) between a simulated and an executed chunk end (0 while
+the simulator's copies are exact, and a warning if not under known kicks; under unknown kicks,
+nonzero whenever the env or the copy kicked in the chunk and the other did not) and the env steps
+in which the env kicked an object.
 
 usage: python oracle_eval_hanqi.py env_name=<name> ckpt_base_path=<release model dir>
          [stages=[<s>, ...]] [future_kicks=known|unknown] [workers=<n>] [out_dir=<dir>]
          [n_goals=<n>]
 """
 
-import json
 import logging
-import os
 import subprocess
 import time
 from pathlib import Path
@@ -37,6 +38,7 @@ import numpy as np
 from omegaconf import OmegaConf
 
 from online.environment import ENV_DIR, load, stage_world, validate
+from online.trajectory import save_config, save_success
 from plan import segments_dset
 from planning.oracle_hanqi import OracleMPC
 from preprocessor import Preprocessor
@@ -75,8 +77,14 @@ def main(cfg: OmegaConf):
     goal_file = load(env_cfg, "goals")["stages"]
     stages = list(range(len(goal_file))) if cfg.stages is None else list(cfg.stages)
     out_dir = Path(cfg.out_dir or ROOT / "eval_outputs" / "oracle_hanqi" / cfg.env_name)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    variant = None if cfg.future_kicks == "known" else f"kicks-{cfg.future_kicks}"
+    success_dir = out_dir / "success" if variant is None else out_dir / "success" / variant
     seed = eval_cfg.seed
+    save_config((out_dir if variant is None else success_dir) / "config.yaml", {
+        "planner": plan["planner"], "objective": plan["objective"], "seed": seed,
+        "workers": cfg.workers, "future_kicks": cfg.future_kicks, "commit": commit,
+        "world": {s: stage_world(env_cfg, s) for s in range(len(goal_file))},
+    })
     for s in stages:
         pairs = goal_file[s]["eval"][: cfg.n_goals]
         world = stage_world(env_cfg, s)
@@ -97,28 +105,16 @@ def main(cfg: OmegaConf):
         t0 = time.perf_counter()
         reached, pred_gap, kicks = mpc.run(goals, envs, seed)
         t_eval = time.perf_counter() - t0
-        row = {
-            "environment": cfg.env_name, "stage": s, "world": world, "commit": commit,
-            "future_kicks": cfg.future_kicks,
-            "successes": [r is not None for r in reached], "reached_replan": reached,
-            "max_pred_gap_px": float(pred_gap.max()),
-            "pred_gap_px": pred_gap.tolist(), "kicked_env_steps": kicks.tolist(),
-            "t_eval_s": t_eval, "workers": cfg.workers, "seed": seed,
-            "planner": plan["planner"], "objective": plan["objective"],
-        }
-        suffix = "" if cfg.future_kicks == "known" else f"-kicks_{cfg.future_kicks}"
-        out = out_dir / f"stage{s}{suffix}.json"
-        tmp = out.with_suffix(".tmp")
-        tmp.write_text(json.dumps(row) + "\n")
-        os.replace(tmp, out)
-        if cfg.future_kicks == "known" and row["max_pred_gap_px"] > 0:  # the copy drifted
+        success = [r is not None for r in reached]
+        out = save_success(success_dir / f"stage{s}.npz", success, ckpt_stage=s)
+        gap = float(pred_gap.max())
+        if cfg.future_kicks == "known" and gap > 0:  # the copy drifted
             log.warning(f"oracle {cfg.env_name} stage {s}: the simulator's copy ended a chunk "
-                        f"{row['max_pred_gap_px']:.3g} px from the env; sim_step no longer "
-                        f"matches PushTEnv.step")
+                        f"{gap:.3g} px from the env; sim_step no longer matches PushTEnv.step")
         log.info(f"oracle {cfg.env_name} stage {s} (future kicks {cfg.future_kicks}): "
-                 f"{sum(row['successes'])}/{len(goals)}, max prediction gap "
-                 f"{row['max_pred_gap_px']:.3g} px, {int(kicks.sum())} kicked env steps, "
-                 f"{t_eval:.1f}s, {cfg.workers} workers -> {out}")
+                 f"{sum(success)}/{len(goals)}, max prediction gap {gap:.3g} px, "
+                 f"{int(kicks.sum())} kicked env steps, {t_eval:.1f}s, {cfg.workers} workers "
+                 f"-> {out}")
 
 
 if __name__ == "__main__":

@@ -21,15 +21,12 @@ reset: never                  # never: one world, each target starting where the
 max_action: null              # px: cap on each env action's PD-target displacement in the
                               # planning policies' CEM samples, plans and random draws
                               # (cap_projection); null: uncapped. The eval's MPC stays uncapped
-record_trajectory: true       # a row per loop step to trajectory/: states, actions, contacts,
-                              # kicks, the goal check, CEM's candidates (online/trajectory.py)
+record_trajectory: true       # the trajectory's rows (trajectory/, online/trajectory.py) also
+                              # hold CEM's candidates, scores and plan (cem_*)
 
 eval:                         # the held-out losses and the checkpoints
   every: 200                  # steps: held-out losses and a checkpoint at step 0, every k, the
                               # last; null: held-out losses at step 0 alone, no checkpoints
-
-video:                        # the stream's frames, x2, with the task's goal drawn in (orange)
-  every: 1000                 # env steps per segment: video/env_step<k>.mp4, wandb video/stream
 
 wandb:
   project: curiosity

@@ -12,7 +12,5 @@ updater:
 steps: 2000
 eval:
   every: null                 # held-out losses at step 0 alone, no checkpoints
-video:
-  every: 1000                 # the default: env steps per clip
 wandb:
   group: online-exploration-baselines

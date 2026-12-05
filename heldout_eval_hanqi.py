@@ -4,12 +4,13 @@ the released model, on any held-out file of the environment, e.g. its own (the y
 oracle set (online/collect_oracle_hanqi.py). The model, preprocessor and updater are built as
 online_train.py builds them, from train.yaml composed with environment=<name>.
 
-Writes <out> (JSON): per held-out file, per stage, each loss term's mean over the segments, the
-latents' collapse statistics and z_loss per segment.
+Writes, per held-out file, <out>/<file stem>.npz in a run's held-out format
+(online/trajectory.py): a row per segment model step with its loss terms, and the latents'
+collapse statistics per stage.
 
 usage (worktree root, CPU or GPU):
   python heldout_eval_hanqi.py <environment name> --ckpt-base-path <release model dir>
-      [--ckpt <model .pth>] [--heldout <file> ...] [--out <json>]
+      [--ckpt <model .pth>] [--heldout <file> ...] [--out <dir>]
 """
 
 import argparse
@@ -19,6 +20,7 @@ from pathlib import Path
 
 import gym
 import hydra
+import numpy as np
 import torch
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
@@ -26,6 +28,7 @@ from omegaconf import OmegaConf
 from online.environment import ENV_DIR, stage_world
 from online.evals import heldout_losses
 from online.stream import probe_segments
+from online.trajectory import save_heldout
 from plan import load_model, segments_dset
 from preprocessor import Preprocessor
 
@@ -41,7 +44,7 @@ def main():
     parser.add_argument("--heldout", nargs="+", help="held-out files beside the yaml; default: "
                         "the yaml's and <name>.oracle.heldout.json")
     parser.add_argument("--out", help="default: eval_outputs/oracle_heldout_hanqi/<name>/"
-                        "heldout_<ckpt stem>.json")
+                        "<ckpt stem>")
     args = parser.parse_args()
 
     with initialize_config_dir(str(ROOT / "conf" / "online"), version_base=None):
@@ -52,7 +55,7 @@ def main():
     model_path = Path(cfg.ckpt_base_path)
     ckpt = Path(args.ckpt or model_path / "checkpoints" / f"model_{cfg.model_epoch}.pth")
     out = Path(args.out or ROOT / "eval_outputs" / "oracle_heldout_hanqi" / args.environment
-               / f"heldout_{ckpt.stem}.json")
+               / ckpt.stem)
 
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     model_cfg = OmegaConf.load(model_path / "hydra.yaml")
@@ -70,21 +73,19 @@ def main():
     worlds = [stage_world(env_cfg, s) for s in range(len(env_cfg.curriculum) + 1)]
     trainer = hydra.utils.instantiate(cfg.updater, wm=wm)
 
-    result = {"environment": args.environment, "ckpt": str(ckpt),
-              "device": torch.cuda.get_device_name() if device.type == "cuda" else "cpu",
-              "files": {}}
     for name in files:
         t0 = time.perf_counter()
         heldout = json.loads((ENV_DIR / name).read_text())
         probes = probe_segments(env, preprocessor, model_cfg.frameskip, heldout, worlds)
-        means, z_losses, latents = heldout_losses(trainer, probes)
-        result["files"][name] = {"segments": {k: len(v) for k, v in z_losses.items()},
-                                 "loss": means, "latent": latents, "segment_z_loss": z_losses}
+        rows, latents = heldout_losses(trainer, probes)
+        stages = sorted(latents)
+        path = save_heldout(out / f"{Path(name).stem}.npz", rows, *(
+            [latents[s][k] for s in stages] for k in ("latent_std", "latent_erank")))
+        visual = {s: np.nanmean([r["z_visual_loss"] for r in rows if r["stage"] == s])
+                  for s in stages}
         print(f"{args.environment} {name}: " + " ".join(
-            f"{k} z_visual_loss={v['z_visual_loss']:.4f} (n={len(z_losses[k])})"
-            for k, v in means.items()) + f" ({time.perf_counter() - t0:.1f}s)", flush=True)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(result, indent=1) + "\n")
+            f"stage{s} z_visual_loss={v:.4f}" for s, v in visual.items())
+            + f" -> {path} ({time.perf_counter() - t0:.1f}s)", flush=True)
 
 
 if __name__ == "__main__":

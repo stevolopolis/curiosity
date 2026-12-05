@@ -18,8 +18,7 @@ Until the memory holds k frames the policy draws the random policy's actions, as
 policies do before min_replay; in a never-reset world (arena_clip) plans and draws alike are
 projected to the actions the env executes (arena_projection). For the first `warmup` steps
 (none by default) it plays contact (contact.yaml's ContactPolicy, the same seed), its chunk
-starts joining the memory. observe returns the novelty of the newest real frame, the chunk's
-end, against the memory before that frame joins it; online_train.py logs it as policy/novelty.
+starts joining the memory.
 No heads and no training: the signal is the world model's encoder and predictor alone.
 """
 
@@ -32,7 +31,6 @@ from omegaconf import OmegaConf
 from online.curiosity import _PredictionScoreCEM
 from online.policies import _ChunkPolicy
 from plan import DummyWandbRun
-from utils import move_to_device
 
 _ENCODE_FRAMES = 128  # frames per encoder call, as PredErrorPolicy's store encodes them (#21)
 
@@ -100,17 +98,6 @@ class NoveltyPolicy(_ChunkPolicy):
             self._start_chunk(obs)
         self._env_step += 1
         return self.contact.act(env, obs)
-
-    @torch.no_grad()
-    def observe(self, obs_buffer, act_buffer):
-        """The novelty of the newest real frame, the newest segment's end, against the memory
-        encoded at this chunk's start (no update since), which the frame joins at the next.
-        Nothing with an empty buffer."""
-        if not obs_buffer:
-            return {}
-        obs = move_to_device({k: v[:, -1:] for k, v in obs_buffer[-1].items()}, self.device)
-        z = self.wm.encode_obs(obs)["visual"].flatten(1)
-        return {"policy/novelty": float(self._novelty(z))}
 
     def _start_chunk(self, obs):
         """Add the chunk-start frame to the memory, then encode the memory."""
