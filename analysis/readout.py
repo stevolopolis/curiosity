@@ -70,7 +70,8 @@ load and load_steps. Four groups, a subcommand each.
      dots, then their paths through the model steps' ends; each panel with the plan's marks (the
      executed model step thick, the rest thin, a ring at its end). A row CEM did not plan shows
      the agent's path over the next frameskip ** 2 env steps instead, drawn as a plan, labelled
-     in a run that planned elsewhere. A table without cem_* (record_trajectory off, or a run
+     in a run that planned elsewhere with why: no call yet (before the run's first), contact
+     play (prederror_contact's contact phases, policy/prederror/contact_play), or no call. A table without cem_* (record_trajectory off, or a run
      converted without planned) has no CEM to draw: every row shows its executed path, and
      nothing says whether CEM planned it. Without --cem, one panel: the env;
    - with --goal, the goal in each panel (orange outlines and agent ring), and a green border
@@ -188,6 +189,7 @@ RADIUS, OPACITY = 2.0 * SIZE / 448, 0.85  # px, a dot's radius; its opacity at i
 LINE_OPACITY = 0.25  # a candidate path's opacity, a 1-px AA line
 KICK_STEPS = 25  # env steps a kick's border shows
 NO_CALL = "no CEM call yet: executed path"
+CONTACT_PLAY = "policy/prederror/contact_play"  # a prederror row played contact (#76's column)
 
 
 def curves(run_dir):
@@ -735,6 +737,7 @@ class _Column:
         cfg = OmegaConf.load(run / ".hydra" / "config.yaml")
         self.cfg = cfg
         self._planner = None if self.eval else self._describe_planner()
+        self.first_call = None if self.eval else _first_call(path)  # the run's first CEM call
         self.env_cfg, self.policy, self.seed = cfg.environment, cfg.policy.name, cfg.seed
         self.resets = cfg.get("reset") == "per_task"  # each episode restarts the env
         self.title = title or self.policy
@@ -825,7 +828,7 @@ class _Column:
 
     def warmup(self):
         """Where the run's CEM starts, and what it plays before, in words (None: no CEM call)."""
-        first = _first_call(self.path)
+        first = self.first_call
         if first is None:
             return None
         pol, before = self.cfg.policy, []
@@ -837,6 +840,15 @@ class _Column:
                     if "min_replay" in pol else "no CEM call")
             before.append(f"{what}, loop steps {w + 1}-{first - 1}")
         return f"CEM from loop step {first}" + (f"; before: {'; '.join(before)}" if before else "")
+
+    def no_call(self, i):
+        """Why row i, of a run that planned elsewhere, has no CEM call, in words."""
+        if CONTACT_PLAY in self.t and self.t[CONTACT_PLAY][i]:
+            return "contact play, no exploration CEM"
+        first = self.first_call
+        if first is None or self.t["step"][i] < first:
+            return NO_CALL
+        return "no CEM call: executed path"
 
     def kicked(self, i, j):
         """A kick in the KICK_STEPS env steps before frame (i, j)."""
@@ -1143,7 +1155,7 @@ class _Video:
         top = _draw(img, dots, path, agent, goal, fs=self.fs)
         if dots is None:
             if col.recorded and col.planned.any():
-                _text(top, NO_CALL, 18, 0.4, MUTED, 8)
+                _text(top, col.no_call(i), 18, 0.4, MUTED, 8)
             elif not col.eval and col.planner() is None:
                 _text(top, f"{col.policy}: no exploration CEM", 18, 0.4, MUTED, 8)
             return [top, top]

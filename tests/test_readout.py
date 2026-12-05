@@ -37,6 +37,7 @@ from PIL import Image
 from analysis import readout as R
 from env.pusht.pusht_wrapper import PushTWrapper
 from online.environment import ENV_DIR, stage_world
+from online import trajectory
 from online.trajectory import save_config, save_heldout, save_success, save_trajectory
 
 STEPS, HELD = (0, 200, 400), {0: (0.10, 0.50), 200: (0.20, 0.60), 400: (0.30, 0.70)}  # stage0, 1
@@ -631,3 +632,17 @@ def test_an_inf_step_skips_its_candidate_a_nan_one_ends_it():
     pos[0, 1, 1] = np.nan
     dots = R._layer(pos, np.array([[1.0, 0.0]], np.float32), np.full(2, 100.0), "dots")
     assert (dots[..., 3] < 1).sum() <= R._stamp().size  # one dot: the NaN-ended candidate's
+
+
+def test_a_row_without_a_call_says_why(tmp_path, monkeypatch):
+    """Before the first call: no call yet; a contact phase of prederror_contact (#76's
+    contact_play): contact play, no exploration CEM; any other: no CEM call."""
+    table = _recorded(_table(6, 6))
+    table["planned"][3:5] = False
+    for k in ("cem_pos", "cem_score", "cem_plan", "cem_plan_path", "cem_objective"):
+        table[k] = table[k][[0, 1, 4]]  # the planned rows 1, 2 and 5's
+    table[R.CONTACT_PLAY] = np.isin(np.arange(6), [3])
+    monkeypatch.setitem(trajectory.COLUMNS["trajectory"], R.CONTACT_PLAY, np.bool_)  # #76's
+    col = R._Column(str(_video_run(tmp_path / "run", table, policy=PREDERROR)))
+    assert [col.no_call(i) for i in (0, 3, 4)] == [
+        R.NO_CALL, "contact play, no exploration CEM", "no CEM call: executed path"]
