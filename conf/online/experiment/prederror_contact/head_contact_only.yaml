@@ -1,0 +1,10 @@
+# @package _global_
+# Same 25/25 collection schedule and WM updates; fit the error head only in contact phases.
+# The head still trains on replay containing both phases' transitions.
+defaults:
+  - /experiment/prederror_contact/alternating
+  - _self_
+
+policy:
+  name: prederror_contact_head_only
+  head_contact_only: true
