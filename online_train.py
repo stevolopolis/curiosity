@@ -178,6 +178,9 @@ def main(cfg: OmegaConf):
         arena_clip=not per_task,  # the loop clips each action into the arena (clip_to_arena)
         max_action=cfg.max_action,  # px: the planning policies' cap (cap_projection)
     )
+    if hasattr(policy, "_calibration") and getattr(buffer, "size", wm.num_hist) < wm.num_hist:
+        raise ValueError(f"prederror's calibration needs a loop buffer of >= num_hist "
+                         f"({wm.num_hist}) chunks; got {buffer.size}: every window would be NaN")
 
     def where():
         """The loop step in progress and the agent's proprio as the env runs from it, at a CEM

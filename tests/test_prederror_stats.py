@@ -75,7 +75,11 @@ class _Recording(PredErrorPolicy):
 
 
 class _StatsFree(PredErrorPolicy):
-    """PredErrorPolicy's training as it was before its stats, the base class's loop included."""
+    """PredErrorPolicy's training as it was before its stats, the base class's loop included,
+    without the calibration observe takes."""
+
+    def _calibration(self, obs_buffer, act_buffer):
+        return {}
 
     def _train(self):
         self._tokens = self._encode_store()

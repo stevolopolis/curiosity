@@ -51,7 +51,10 @@ objects; the shapes are a row's):
   and the head as it trained at the row's start, the head's estimate, and the realized log
   one-step prediction error (the head's target) and the log of its visual and its proprio
   dims' mean squared error; history_frames () int32: the frames of its window before the end
-  frame. NaN and 0 where the window crosses a put-back. Training, prederror only;
+  frame. NaN and 0 where the window crosses a put-back. The row's action in them is the one the
+  env executed (after the loop's arena clip), as PR66 took it; log_z_loss's is the policy's
+  planned action, projected by arena_projection: the two differ only where the projection and the
+  loop's clip disagree. Training, prederror only;
 - policy/prederror/head_steps () int32: the Adam steps prederror's head took at the row's start
   (0 where it did not train, or head_contact_only gated it). Training, prederror only;
 - policy/prederror/contact_play () bool: the policy played contact in the row (a warm-up or a
