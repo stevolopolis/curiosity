@@ -58,7 +58,7 @@ from online.environment import ENV_DIR, stage_world
 from online.evals import heldout_losses, wm_losses
 from online.policies import _agent_path, put_back
 from online.stream import probe_segments
-from online.success import make_workspace, replay_goal_latent_dist, success_eval
+from online.success_eval import make_workspace, replay_goal_latent_dist, success_eval
 from online.trajectory import (
     COLUMNS,
     HELDOUT_TERMS,

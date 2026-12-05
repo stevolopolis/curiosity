@@ -34,7 +34,8 @@ objects; the shapes are a row's):
 - goal_latent_dist (frameskip + 1,) float32: per state, the planner's last objective (plan_cfg's
   alpha) between the checkpoint's encoding of the state's frame and of the goal's: the mean
   squared error over the visual latents + alpha x that over the proprio latents. The eval
-  (online/success.py's goal_latent_dist; replay_goal_latent_dist back-fills an older eval's rows);
+  (online/success_eval.py's goal_latent_dist; replay_goal_latent_dist back-fills an older eval's
+  rows);
 - contacts (frameskip, N + 2, N + 2, 2) float32 px: per env step and pair of entities (the
   agent, the objects in env order, the walls), the mean location of the contact points pymunk
   reported for the pair in the step's physics substeps (PushTEnv's info); NaN where the pair did

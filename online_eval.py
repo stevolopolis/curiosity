@@ -45,7 +45,9 @@ from omegaconf import OmegaConf
 
 from env.venv import SubprocVectorEnv
 from online.environment import load, stage, stage_world, validate
-from online.success import compare_to_step0, make_workspace, replay_goal_latent_dist, success_eval
+from online.success_eval import (
+    compare_to_step0, make_workspace, replay_goal_latent_dist, success_eval
+)
 from online.trajectory import add_columns, load_steps, save_config, save_success, success_path
 from online.trajectory import load as load_log
 from plan import load_model, segments_dset
@@ -57,9 +59,9 @@ VARIANT_KEYS = ("seed", "plan_cfg", "planner", "record_trajectory")  # a variant
 
 @contextmanager
 def _workspace(settings, run_dir, run_cfg, step):
-    """The eval's workspace (online/success.py's make_workspace) for checkpoint step of the run,
-    with settings' seed, plan_cfg and planner, on the stage's eval pairs; and the stage. Its env
-    workers stop at exit."""
+    """The eval's workspace (online/success_eval.py's make_workspace) for checkpoint step of the
+    run, with settings' seed, plan_cfg and planner, on the stage's eval pairs; and the stage. Its
+    env workers stop at exit."""
     ckpt = run_dir / "checkpoints" / f"model_step{step}.pth"
     if not ckpt.exists():
         raise FileNotFoundError(ckpt)
@@ -107,9 +109,10 @@ def _evaluate(cfg, run_dir, run_cfg, step):
 
 def _backfill(run_dir, run_cfg):
     """Add goal_latent_dist to each of the run's eval files with rows that lacks it (success/ and
-    each variant's dir), from a replay of its rows (online/success.py's replay_goal_latent_dist)
-    with the file's settings (its variant's config.yaml, else conf/online/eval.yaml's) and its
-    checkpoint. A file without rows (converted from an old eval) is listed and skipped."""
+    each variant's dir), from a replay of its rows (online/success_eval.py's
+    replay_goal_latent_dist) with the file's settings (its variant's config.yaml, else
+    conf/online/eval.yaml's) and its checkpoint. A file without rows (converted from an old
+    eval) is listed and skipped."""
     defaults = OmegaConf.load(Path(__file__).resolve().parent / "conf" / "online" / "eval.yaml")
     success = run_dir / "success"
     dirs = [success, *sorted(d for d in success.iterdir() if d.is_dir())] if success.is_dir() \

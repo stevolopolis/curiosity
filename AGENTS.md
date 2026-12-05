@@ -99,9 +99,9 @@ and merged like any other change.
     the training's trajectory, the held-out and the success files; their writers, their loader
     (`load`, `load_steps`) and the held-out means per stage (`heldout_means`). Its docstring is
     the format. With the run's config, a row's `start` and `seed` replay the env bit for bit.
-  - `success.py`: the success eval's workspace on (start, goal) state pairs; per goal, success,
-    the final state and the log margin; each state's `goal_latent_dist`, live or from a replay
-    of an older eval's rows; and the paired sign test against step 0.
+  - `success_eval.py`: the success eval's workspace on (start, goal) state pairs; per goal,
+    success, the final state and the log margin; each state's `goal_latent_dist`, live or from a
+    replay of an older eval's rows; and the paired sign test against step 0.
 - `oracle_eval_hanqi.py`: the oracle, the eval's MPC with the simulator as the model, per stage
   of an environment, to `<dir>/<env>/success/stage<k>.npz` beside its settings (`config.yaml`,
   the worlds keyed by stage); unknown future kicks go to the variant `success/kicks-unknown/`.

@@ -79,7 +79,7 @@ touch(done)
 # online_eval.py step=watch, beside it
 while not (done and every checkpoint scored):
     for each new checkpoints/model_step<k>.pth:
-        success = frozen MPC on the eval goals    # online/success.py -> plan.py
+        success = frozen MPC on the eval goals    # online/success_eval.py -> plan.py
         write success/step<k>.npz; log it into the training's wandb run
 ```
 
