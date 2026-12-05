@@ -646,3 +646,56 @@ def test_a_row_without_a_call_says_why(tmp_path, monkeypatch):
     col = R._Column(str(_video_run(tmp_path / "run", table, policy=PREDERROR)))
     assert [col.no_call(i) for i in (0, 3, 4)] == [
         R.NO_CALL, "contact play, no exploration CEM", "no CEM call: executed path"]
+
+
+def _latents_file(path, eval_file, table, scale=1.0):
+    """An eval_latents.py file of the eval's goals: per env step, its states from the rows,
+    visual MSE = scale * the env step, proprio MSE = 1000 + the env step."""
+    import hashlib
+    out = {k: [] for k in ("episode", "env_step", "visual_mse", "proprio_mse", "state")}
+    for g in np.unique(table["episode"]):
+        rows = np.flatnonzero(table["episode"] == g)
+        st = np.concatenate([table["states"][rows[0]]] + [table["states"][r][1:] for r in rows[1:]])
+        n = len(st)
+        out["episode"].append(np.full(n, g))
+        out["env_step"].append(np.arange(n))
+        out["visual_mse"].append(scale * np.arange(n, dtype=float))
+        out["proprio_mse"].append(1000.0 + np.arange(n))
+        out["state"].append(st)
+    sha = hashlib.sha256(open(eval_file, "rb").read()).hexdigest()
+    np.savez(path, **{k: np.concatenate(v) for k, v in out.items()}, eval_sha256=sha,
+             ckpt_sha256="c" * 64, commit="d" * 40)
+    return path
+
+
+def test_the_latent_plots_follow_the_frames_env_step(tmp_path, monkeypatch):
+    """Goal 1 of an eval of max_iter 4 (21 states a slot) has 2 replans (11 env steps): frame s
+    shows env step min(s, 10), so its latents are those of that step, held past the end; the
+    four plots share one cursor column."""
+    table = _table(6, 3, eval_=True)  # goals 0 and 1 of 3 replans
+    table = {k: v[[0, 1, 2, 3, 4]] for k, v in table.items()}  # goal 1: 2 replans
+    ev = _video_run(tmp_path / "a", table, eval_=True, max_iter=4)
+    lat = _latents_file(tmp_path / "lat.npz", ev, table)
+    drawn = []
+    real = R._Video._latent_chart
+
+    def record(self, img, values, plots):
+        drawn.append([np.asarray(v) for v in values])
+        return real(self, img, values, plots)
+
+    monkeypatch.setattr(R._Video, "_latent_chart", record)
+    video, _ = R.video(["x.gif", str(ev), "--goal", "--cem", "--chart", "distance",
+                        "--goals", "1,0", "--latents", str(lat)])
+    frames = list(video.frames(0, video.n))
+    assert len(frames) == 2 * 21 and len(drawn) == 2
+    want = np.minimum(np.arange(21), 10.0)  # goal 1's env step at each frame of its slot
+    assert np.array_equal(drawn[0][0], want) and np.array_equal(drawn[0][1], 1000 + want)
+    assert np.array_equal(drawn[1][0], np.minimum(np.arange(21), 15.0))  # goal 0: 3 replans
+    strip = frames[5][video.y_chart : video.y_legend]
+    cols = [np.flatnonzero((strip[y] == R.INK).all(1)) for y in range(len(strip))]
+    cursor = {int(c[0]) for c in cols if len(c) == 1}
+    assert len(cursor) == 1  # one cursor column through every plot
+    other = _latents_file(tmp_path / "other.npz", ev, table)
+    np.savez(other, **{**dict(np.load(other)), "eval_sha256": "0" * 64})
+    with pytest.raises(ValueError, match="another eval"):
+        R.video(["x.gif", str(ev), "--chart", "distance", "--latents", str(other)])

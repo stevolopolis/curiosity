@@ -126,7 +126,8 @@ and merged like any other change.
     `--stride` env steps: the env (placed states, the fixed target hidden), with `--cem` each
     row's CEM candidates and plan, with `--goal` the goal and its reach, kicks in red, and
     `--chart contact|distance` below; `--part k/n` renders a part, for parallel jobs;
-    `--iterations` shows CEM calls iteration by iteration; `--goals` picks an eval's goals; a
+    `--iterations` shows CEM calls iteration by iteration; `--goals` picks an eval's goals;
+    `--latents` adds an eval's latent MSE to the goal (`analysis/eval_latents.py`); a
     footer names the planner, the warm-up, the source and the playback rate (`--fps`, 5). An eval
     gives each goal a fixed slot, its replan limit's states, so evals rendered apart stay in
     sync.
@@ -134,6 +135,9 @@ and merged like any other change.
     env's success check measures them.
   - `stitch`: images or videos into one grid, `--cols` per row; a short video holds its last
     frame, a missing input is a blank cell.
+- `analysis/eval_latents.py`: an eval's latent MSE to its goal per env step, the current
+  observation's against the goal's (provisional meaning), both encoded by the checkpoint the eval
+  scored; it replays each goal from its rows and checks the states; for `readout.py --latents`.
 - `planning/`:
   - `adajepa.py`: `AdaJEPATrainer`, the test-time update. Each `finetune` call builds a fresh
     optimizer, unless `persistent_optimizer` keeps one across calls until `reset()`.

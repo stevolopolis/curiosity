@@ -92,6 +92,11 @@ load and load_steps. Four groups, a subcommand each.
    them) draws each candidate to its last scored step; a plan NaN past its length, to its end.
    --goals <id,...> plays an eval's goals (episodes) given alone, in that order, its counts over
    them.
+   --latents <npz> (an eval, --chart distance) puts two plots above the distance ones, so four
+   share the cursor: the visual latent MSE to the goal, then the proprio (agent state) one, from
+   analysis/eval_latents.py's file of this eval (its sha256 checked): at each frame, the value
+   at the env step the frame shows (held past the goal's end, as the state), the file's state
+   there checked against the frame's.
    --iterations (a run with CEM's record) shows calls one by one: --calls <L,...>, the loop
    steps whose calls to show (default: the first, middle and last planned in --steps). Per call,
    each iteration alone for --hold s (its candidates' dots and paths, coloured by their
@@ -123,12 +128,14 @@ usage (repo root, ts env):
       [--goal] [--cem] [--chart contact|distance] [--steps <first>-<last>]
       [--window <loop steps>] [--stride <env steps>] [--scale <x>] [--part <k>/<n>]
       [--fps <x>] [--goals <id,...>] [--iterations [--calls <L,...>] [--hold <s>]]
+      [--latents <eval_latents.py npz>]
       [--source <text> ...]
   python analysis/readout.py distance <success .npz>
   python analysis/readout.py stitch <out .png|.mp4|.gif> <in> [...] [--cols <n>] [--fps <x>]
 """
 
 import argparse
+import hashlib
 import sys
 from pathlib import Path
 
@@ -180,6 +187,8 @@ PW = SIZE - LEFT - RIGHT  # px, a plot's width
 CHART_PH = {1: 98, 2: 70}  # px, a contact plot's height by the env's object count
 PH_DIST, PH_ANGLE = 80, 44  # px, the distance and angle plots' heights
 PH_SCORE = 90  # px, the iteration view's score plot's height
+PH_LATENT = 60  # px, a latent MSE plot's height (--latents)
+LATENT_COLOUR = "#2a78d6"  # the latent MSE lines
 INK, MUTED, HALO, ORANGE = (11, 11, 11), (82, 81, 78), (255, 255, 255), (235, 104, 52)
 GREEN, RED, BORDER = (0, 160, 60), (220, 30, 30), 4  # the reached goal's, a kick's border; px
 LINES = {"agent": "#2a78d6", 0: "#e34948", 1: "#6250d6"}  # the distance lines, by object
@@ -921,6 +930,28 @@ def _max_replans(path):
     return int(plan.planner.max_iter)
 
 
+def _latents(path, eval_file):
+    """analysis/eval_latents.py's file, checked to be of this eval file (its sha256)."""
+    with np.load(path) as z:
+        lt = {k: z[k] for k in z.files}
+    h = hashlib.sha256()
+    with open(eval_file, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    if str(lt["eval_sha256"]) != h.hexdigest():
+        raise ValueError(f"{path} is the latents of another eval file than {eval_file}")
+    return lt
+
+
+def _nice_top(v):
+    """A plot's top for values v >= 0: their max rounded up to 1, 2 or 5 times a power of 10."""
+    m = float(np.nanmax(v)) if np.isfinite(v).any() else 1.0
+    if m <= 0:
+        return 1.0
+    e = 10 ** np.floor(np.log10(m))
+    return float(next(k * e for k in (1, 2, 5, 10) if k * e >= m))
+
+
 def _wrap(text, width=44):
     """text as lines of at most width characters, broken at spaces."""
     lines, line = [], ""
@@ -995,6 +1026,7 @@ class _Video:
 
     def __init__(self, col, args):
         self.col, self.a, self.fs = col, args, col.fs
+        self.latents = _latents(args.latents, col.path) if args.latents else None
         first = 0 if col.eval else int(np.searchsorted(col.t["step"], args.steps[0]))
         stage_ = int(col.t["stage"][first])  # the shapes the charts name: the first frame's
         self.objects = [o["shape"] for o in stage_world(col.env_cfg, stage_)["objects"]]
@@ -1008,6 +1040,8 @@ class _Video:
             chart = TOP + n * CHART_PH[n] + (n - 1) * GAP + BOTTOM
         elif args.chart == "distance":
             chart = TOP + PH_DIST + GAP + PH_ANGLE + BOTTOM
+            if args.latents:  # two latent plots above them
+                chart += 2 * (PH_LATENT + GAP)
         self.y_legend = self.y_chart + chart
         self.rows = self._legend_rows()
         height = self.y_legend + (6 + 16 * len(self.rows) if self.rows else 0)
@@ -1052,6 +1086,10 @@ class _Video:
             rows += [[(None, "contact ratio: share of env steps touching it")],
                      [(None, f"over the trailing {a.window} loop steps")]]
         elif a.chart == "distance":
+            if a.latents:
+                rows += [[(None, line)] for line in _wrap(
+                    "latent MSE: current obs vs goal obs, both encoded by the eval's "
+                    "checkpoint; mean over latent dims (provisional meaning)")]
             rows += [[("agent", "agent"), *enumerate(self.objects)],
                      [(None, "distance to goal (angle: own plot)")]]
         if a.goal:
@@ -1072,6 +1110,11 @@ class _Video:
         if not col.eval and planner and (w := col.warmup()):
             rows += [[(None, part)] for part in _wrap(w)]
         src = f"{col.path.parent.name}/{col.path.name}" if col.eval else col.path.name
+        if self.latents is not None:
+            lt = self.latents
+            rows += [[(None, line)] for line in _wrap(
+                f"latents: {Path(a.latents).name}, checkpoint sha256 "
+                f"{str(lt['ckpt_sha256'])[:12]}, code {str(lt['commit'])[:10]}")]
         rows += [[(None, f"source: {src}")]] + [[(None, line)] for x in a.source
                                                  for line in _wrap(x)]
         if a.iterations:
@@ -1118,6 +1161,35 @@ class _Video:
         step = next(s for s in steps if span / s <= 5)  # 100, 250, 500, 1000, ... loop steps
         plots[-1].xticks(img, [L0] + [t for t in range(step, L1 + 2, step) if t - L0 > step / 2])
         return img
+
+    def _goal_latents(self, goal, picks, rows, shown):
+        """The goal's visual and proprio latent MSE (the --latents file's) at each frame of its
+        slot: the env step each pick shows, held past the goal's end like the states. The file's
+        states at those env steps must be the eval's (its replay: same goal, same rows)."""
+        lt = self.latents
+        m = lt["episode"] == goal
+        if not m.any():
+            raise ValueError(f"--latents has no goal {goal}")
+        steps = np.array([self.fs * int(np.searchsorted(rows, i)) + j for i, j in picks])
+        if steps.max() >= m.sum():
+            raise ValueError(f"--latents: goal {goal} has {m.sum()} env steps, the eval more")
+        if not np.allclose(lt["state"][m][steps], shown, atol=1e-3):
+            raise ValueError(f"--latents: goal {goal}'s states are not the eval's")
+        return lt["visual_mse"][m][steps], lt["proprio_mse"][m][steps]
+
+    def _latent_chart(self, img, lat, plots):
+        """The goal's two latent MSE plots, into img (the chart strip), no cursor."""
+        names = ("visual latent MSE to goal", "proprio (agent state) latent MSE to goal")
+        x = np.arange(self.S + 1)
+        for v, plot, name in zip(lat, plots, names):
+            hi = plot.ys[1]
+            _text(img, name, plot.y0 - 7, 0.38, MUTED)
+            for t in (0, hi / 2, hi):  # gridlines; values inside the plot
+                y = int(np.floor(plot.py(t) + 0.5))
+                img[y, LEFT : LEFT + PW] = _rgb(AXIS if t == 0 else GRID)
+                _text(img, f"{t:.3g}", min(y + 11, plot.y0 + plot.ph - 2) if t == hi else y - 2,
+                      0.32, MUTED, LEFT + 2)
+            plot.line(img, x, np.asarray(v, np.float64), _rgb(LATENT_COLOUR))
 
     def _distance_chart(self, dist, plots):
         """A goal's distance chart over its slot, no cursor."""
@@ -1353,13 +1425,22 @@ class _Video:
                 picks = [(r[k], min(u - fs * k, fs)) for u, k in enumerate(last)]  # (row, state)
                 base, plots = self.base.copy(), []
                 if self.a.chart == "distance":
-                    dist = _distances(np.stack([col.t["states"][i, j] for i, j in picks]),
-                                      col.t["goal"][r[0]], self.objects)
+                    shown_states = np.stack([col.t["states"][i, j] for i, j in picks])
+                    dist = _distances(shown_states, col.t["goal"][r[0]], self.objects)
                     top = max(d.max() for k, d in dist.items() if not isinstance(k, tuple))
                     angles = [d for k, d in dist.items() if isinstance(k, tuple)]
-                    plots = [_Plot(TOP, PH_DIST, (0, S), (0, max(50.0, 50 * np.ceil(top / 50)))),
-                             _Plot(TOP + PH_DIST + GAP, PH_ANGLE, (0, S), _angle_range(angles))]
+                    y0, lat = TOP, None
+                    if self.latents is not None:
+                        lat = self._goal_latents(int(col.episodes[g]), picks, r, shown_states)
+                        lat_plots = [_Plot(TOP + k * (PH_LATENT + GAP), PH_LATENT, (0, S),
+                                           (0, _nice_top(v))) for k, v in enumerate(lat)]
+                        y0 = TOP + 2 * (PH_LATENT + GAP)
+                    plots = [_Plot(y0, PH_DIST, (0, S), (0, max(50.0, 50 * np.ceil(top / 50)))),
+                             _Plot(y0 + PH_DIST + GAP, PH_ANGLE, (0, S), _angle_range(angles))]
                     base[self.y_chart : self.y_legend] = self._distance_chart(dist, plots)
+                    if lat is not None:
+                        self._latent_chart(base[self.y_chart : self.y_legend], lat, lat_plots)
+                        plots = lat_plots + plots
             goal_id = int(col.episodes[g])
             header = (header0,
                       f"goal id {goal_id} ({g + 1}/{len(col.episodes)}), env step {s}/{S}")
@@ -1386,6 +1467,8 @@ def _video_args(argv):
     p.add_argument("--calls", help="with --iterations: the loop steps <L,L,...> whose calls to "
                    "show (default: the first, middle and last planned of --steps)")
     p.add_argument("--hold", type=float, default=1.0, help="with --iterations: s an iteration")
+    p.add_argument("--latents", help="an eval with --chart distance: analysis/eval_latents.py's "
+                   "file, two latent MSE plots above the distance plots")
     p.add_argument("--source", action="append", default=[],
                    help="a provenance line for the footer (tag, commit, job id), repeatable")
     return p.parse_args(argv)
@@ -1400,6 +1483,8 @@ def video(argv):
     col = _Column(a.input, steps=a.steps, goals=a.goals, window=a.window)
     if a.goals is not None and not col.eval:
         sys.exit("--goals: an eval's success file only")
+    if a.latents and not (col.eval and a.chart == "distance"):
+        sys.exit("--latents: an eval with --chart distance only")
     if a.iterations and (col.eval or not col.recorded):
         sys.exit("--iterations: a run with CEM's record only")
     if not a.steps and not col.eval:  # the run's loop steps
