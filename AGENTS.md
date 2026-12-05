@@ -27,13 +27,17 @@ and merged like any other change.
   The run lasts `steps` loop steps, a chunk of one model step each. The buffer
   (`conf/online/buffer/`) takes every chunk; every `update_every` steps the updater
   (`conf/online/updater/`; `online/updaters.py`) runs once on its batch. A new buffer keeps
-  `chunks()`: policies' `observe` reads it. Per step it logs the update's loss terms on its batch
-  and the env steps with a contact (`explore/contact_steps`). At step 0, every `eval.every` steps
-  and at the last (the `eval` block), it logs them on each stage's held-out segments and saves a
-  checkpoint in the released format; `eval.every: null` keeps step 0's held-out terms alone. It also
-  saves video clips of the stream, and by default its trajectory (`record_trajectory`;
-  `online/trajectory.py`): a row per loop step in `trajectory/steps<first>-<last>.npz`, about
-  0.5 GB per 10k steps of a CEM policy, a few MB for contact. `reset` picks how the world runs:
+  `chunks()`: policies' `observe` reads it. Per update it logs to wandb the loss terms of the
+  forward its optimizers step on (`train/*`) and its policy's own training losses (`policy/*`).
+  At step 0, every `eval.every` steps and at the last (the `eval` block), it writes the loss terms
+  on each stage's held-out segments, a row per segment model step, to `heldout/step<k>.npz`, logs
+  their per-stage means (`heldout/stage<s>/*`) and saves a checkpoint in the released format;
+  `eval.every: null` keeps step 0's held-out terms alone. It writes its trajectory, a row per loop
+  step, to `trajectory/steps<first>-<last>.npz`: about 0.5 GB per 10k steps of a CEM policy with
+  CEM's candidates (`record_trajectory`, on by default), a few MB for contact. A run dir holds
+  these npz files, `success/` (`online_eval.py`), `checkpoints/`, its yaml files,
+  `online_train.log`, `done` and `wandb/`; `online/trajectory.py`'s docstring is the format.
+  `reset` picks how the world runs:
   `never` (the default) runs one world, each target starting where the last ended; there the
   loop clips each action into the arena and puts back a block pushed out through a wall.
   `per_task` restarts the env at each target's start state and empties the buffer.
@@ -42,12 +46,15 @@ and merged like any other change.
   environment=square`.
 - `online_eval.py`: frozen-MPC success of one checkpoint step of an online run on its
   environment's eval goals for the stage current at the step, to
-  `<run_dir>/success/step<k>.json` and into the training's wandb run, while it trains or after;
+  `<run_dir>/success/step<k>.npz` and into the training's wandb run, while it trains or after;
   one job per step, or with `step=watch` one job that scores each checkpoint as it is saved
-  until the run is done (Hydra; `conf/online/eval.yaml`). Each row keeps every goal's success,
-  final env state and log margin. With `step=null` it prints the run's table: successes and the
-  mean margin per step, with a paired sign test against step 0. It writes the eval's trajectory,
-  `<run_dir>/success/step<k>.trajectory.npz`, only with `record_trajectory=true`.
+  until the run is done (Hydra; `conf/online/eval.yaml`). The file keeps every goal's success
+  and log margin, and the eval's rows, a row per replan; CEM's candidates only with
+  `record_trajectory=true`. `variant=<name>` scores settings other than the defaults (`seed`,
+  `plan_cfg`, `planner`, `record_trajectory`) into `success/<name>/step<k>.npz`, beside those
+  settings (`config.yaml`); other settings under the same name are refused. With `step=null` it
+  prints the run's table: successes and the mean margin per step, with a paired sign test
+  against step 0.
 - `online/`: their plug-ins and helpers.
   - `policies.py`: the data-collection policies: `GoalPolicy` (CEM toward the target's goal
     frame), `RandomPolicy`, `ContactPolicy` (scripted contact play: pick an object, go behind
@@ -94,36 +101,37 @@ and merged like any other change.
   - `evals.py`: the world model's loss terms on the update buffer (without the frozen decoder's
     forward, as the update skips it) and on held-out segments, and the held-out latents' std and
     effective rank.
-  - `video.py`: the stream's clips, with the task's goal drawn in.
-  - `trajectory.py`: a run's trajectory, a row per model step (states, actions, the goal check,
-    contacts, kicks, CEM's candidates and plan), and its loader, which also reads an older run's
-    `stream.jsonl`. With the run's config, a row's `start` and `seed` replay the env bit for bit.
+  - `trajectory.py`: the run logs, npz files of rows, a row per model step (states, actions, the
+    goal check, contacts, kicks, put-backs, CEM's candidates and plan; the held-out loss terms):
+    the training's trajectory, the held-out and the success files; their writers, their loader
+    (`load`, `load_steps`) and the held-out means per stage (`heldout_means`). Its docstring is
+    the format. With the run's config, a row's `start` and `seed` replay the env bit for bit.
   - `success.py`: the success eval's workspace on (start, goal) state pairs; per goal, success,
     the final state and the log margin; and the paired sign test against step 0.
-- `analysis/`: scripts that read online runs' outputs (run dirs given as arguments):
-  - `behaviour.py`: each run's behaviour from `stream.jsonl` (block motion, ‖a‖, wall pushes,
-    corner parking, contact steps per object and between objects, kicks of contact steps per
-    object, each object's arena coverage) as a markdown table, the agent's contact steps per part
-    of the objects and the object-object contact steps per stage (`--parts`), and figures of
-    sliding-window ‖a‖, block motion, the one-step prediction error and the disagreement
-    (`updates.jsonl`) over the stream;
-  - `behaviour_video.py`: a video of runs or evals from their trajectories, a column each, a
-    frame per env step: the env (placed states, the fixed target hidden), with `--cem` each
-    row's CEM candidates and plan, with `--goal` the goal and its reach, kicks in red, and
-    `--chart contact|distance` below; `--part k/n` renders a part, for parallel jobs.
-  - `suite_figures.py`: the environment suite's figure, a column per environment and a curve per
-    policy (`<policy>:<env>=<run dir> ...`), in six rows, each point on its step's stage. Per
+- `oracle_eval_hanqi.py`: the oracle, the eval's MPC with the simulator as the model, per stage
+  of an environment, to `<dir>/<env>/success/stage<k>.npz` beside its settings (`config.yaml`,
+  the worlds keyed by stage); unknown future kicks go to the variant `success/kicks-unknown/`.
+  `heldout_eval_hanqi.py`: a checkpoint's held-out terms on any held-out file of an
+  environment, to `<out>/<file stem>.npz` in the held-out format.
+- `analysis/readout.py`: the readouts of runs, evals and the oracle, from their npz files
+  through `online/trajectory.py`'s loader, a subcommand each (its docstring has the details):
+  - `figure`: the environment suite's figure, a column per environment and a curve per policy
+    (`<policy>:<env>=<run dir> ...`), in six rows, each point on its step's stage. Per
     checkpoint: MPC success, beside the released model's level and the oracle's success per
-    stage (`oracle:<env>=<dir>`, #46's `oracle_eval_hanqi.py`: the eval's MPC with the simulator
-    as the model); the held-out visual prediction error. Per window of 100 loop steps: the mean
-    and the std of the agent's movement per env step (from `stream.jsonl`'s states); and its
-    contact ratio with object 1 and with object 2: the fraction of the window's env steps in
-    which it touches the object.
-  - Both read runs still training: `STEPS=<k>` limits every run to its first k steps.
-  - `behaviour.py` reads runs still training: `STEPS=<k>` limits every run to its first k
-    steps.
-  - `curves.py`: the runs' success (`success/`) and held-out error (`heldout.jsonl`) at their
-    checkpoints, a figure each, a panel per shape group;
+    stage (`oracle:<env>=<dir>`); the held-out visual prediction error. Per window of 100 loop
+    steps: the mean and the std of the agent's movement per env step; and its contact ratio
+    with object 1 and with object 2: the fraction of the window's env steps in which it touches
+    the object.
+  - `video`: one run's or one eval's video (a policy in an environment), a frame per
+    `--stride` env steps: the env (placed states, the fixed target hidden), with `--cem` each
+    row's CEM candidates and plan, with `--goal` the goal and its reach, kicks in red, and
+    `--chart contact|distance` below; `--part k/n` renders a part, for parallel jobs. An eval
+    gives each goal a fixed slot, its replan limit's states, so evals rendered apart stay in
+    sync.
+  - `distance`: per eval goal, its final state's position and angle error to the goal, as the
+    env's success check measures them.
+  - `stitch`: images or videos into one grid, `--cols` per row; a short video holds its last
+    frame, a missing input is a blank cell.
 - `planning/`:
   - `adajepa.py`: `AdaJEPATrainer`, the test-time update. Each `finetune` call builds a fresh
     optimizer, unless `persistent_optimizer` keeps one across calls until `reset()`.
@@ -227,8 +235,8 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
   object does. No kick outlives its env step: a state saved at a step's end holds none in flight.
   The RNG is seeded by the env's seed and its start state, so a replay of a start state and
   actions repeats its kicks; collect.py and the held-out replay prepare with `EPISODE_SEED`.
-  The step's info and `stream.jsonl` log each kick: env step, object, direction (rad) and speed
-  (px/s).
+  The step's info and the trajectory's `kicks` log each kick: env step, object, direction (rad)
+  and speed (px/s).
 - A state is the agent's xy, then x, y and angle per object, then the agent's velocity: 7
   numbers for one object, 10 for two, as the env's state. A grown object's pose is its body
   frame's, the setup object's own. The success check (`eval_state`) asks every object within
@@ -354,12 +362,9 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
   2. a few bullets of findings, in words;
   3. the experiment's key figures;
   4. a link to the wandb group and the `fig/` tag.
-- An exploration experiment's PR shows how its arms behave: a video of the arms' streams,
-  contact (the baseline) in the leftmost column (`analysis/behaviour_video.py <out> <run dir>
-  ... --cem --chart contact`); under it a table of their behaviour (`behaviour.py --table ...`); a figure of
-  each arm's sliding-window mean ‖a‖ and block motion over the stream (`behaviour.py --plot
-  ...`); and each arm's own signal over the stream: disagreement (`behaviour.py
-  --plot-disagreement ...`), novelty (`--plot-novelty`), empowerment (`--plot-empowerment`).
+- An exploration experiment's PR shows how its arms behave: a video of each arm's stream
+  (`analysis/readout.py video <out> <run dir> --cem --chart contact`), stitched into one grid
+  with contact (the baseline) in the leftmost column (`readout.py stitch`).
 - Every number in a readout is checked at its source: the intended run, checkpoint and metric,
   recomputed. A scheduler's COMPLETED is not proof: check the exit code and the job's log.
 - Once an experiment PR merges, its body keeps `## What` and `## Results`; GitHub's edit
@@ -374,7 +379,7 @@ Issue #12 is the program's results log. Its body keeps `## Goal` and `## Recipe`
 - `### Policies`: an entry per policy, pseudo code a reader can map line by line onto the code
   (its names, the per-chunk and per-update steps, the warm-up, the model call the signal comes
   from, the CEM objective, the hyper-parameters with their config values), then one sentence.
-- `### Results`: the suite figure (`analysis/suite_figures.py`: a column per environment, a
+- `### Results`: the suite figure (`analysis/readout.py figure`: a column per environment, a
   curve per policy; rows: MPC success with the oracle's ceiling, held-out visual prediction
   error, the mean and the std of the agent's movement per env step, its contact ratio with
   object 1 and with object 2), and one GIF per policy, a tile per environment.
