@@ -1,3 +1,5 @@
+import time
+
 import torch
 import numpy as np
 from einops import rearrange
@@ -23,6 +25,8 @@ class CEMPlanner(BasePlanner):
         logging_prefix="plan_0",
         log_filename="logs.json",
         rollout_batch=10000,
+        horizon_schedule=None,
+        dns_k=None,
         **kwargs,
     ):
         super().__init__(
@@ -43,6 +47,11 @@ class CEMPlanner(BasePlanner):
         self.logging_prefix = logging_prefix
         self.rollout_batch = rollout_batch  # samples per wm.rollout call: whole goals, >= 1
         self.recorder = None  # takes each scored batch and the plan (online/trajectory.py)
+        self.horizon_schedule = horizon_schedule  # model steps per iteration; None: horizon
+        self.dns_k = dns_k  # DNS search's k nearest fitter candidates; None: off
+        self.cost = {"calls": 0, "candidates": 0, "model_steps": 0, "seconds": 0.0}  # so far
+        self._descriptor = None  # the last scored batch's predicted tokens (_describe), for DNS
+        _check_search(horizon, opt_steps, topk, num_samples, horizon_schedule, dns_k)
 
     def init_mu_sigma(self, obs_0, actions=None):
         """
@@ -76,6 +85,7 @@ class CEMPlanner(BasePlanner):
         Returns:
             actions: (B, T, action_dim) torch.Tensor, T <= self.horizon
         """
+        t0 = time.perf_counter()
         trans_obs_0 = move_to_device(
             self.preprocessor.transform_obs(obs_0), self.device
         )
@@ -94,26 +104,42 @@ class CEMPlanner(BasePlanner):
             goals = goals[torch.as_tensor(active, device=self.device)]
         chunk = max(1, self.rollout_batch // self.num_samples)  # goals per wm.rollout
 
-        for i in tqdm(range(self.opt_steps)):
+        dns = None  # DNS search's state per goal: its parents and its best candidate
+        for i, h in enumerate(tqdm(self._horizons())):
+            mu, sigma = mu[:, :h], sigma[:, :h]  # a shorter iteration keeps the plan's prefix
             noise = torch.stack([  # one draw per goal, as the per-goal loop drew
-                torch.randn(self.num_samples, self.horizon, self.action_dim)
+                torch.randn(self.num_samples, h, self.action_dim)
                 for _ in range(n_evals)
             ])
-            action = noise.to(self.device) * sigma[:, None] + mu[:, None]
-            action[:, 0] = mu  # optional: make the first one mu itself
+            if dns is None:
+                action = noise.to(self.device) * sigma[:, None] + mu[:, None]
+                action[:, 0] = mu  # optional: make the first one mu itself
+            else:  # DNS: child c perturbs parent c mod topk; the best is kept as a parent
+                parent = dns["action"][:, torch.arange(self.num_samples) % self.topk]
+                action = noise.to(self.device) * sigma[:, None] + parent
             if project is not None:
                 action = project(action)
+            if self.dns_k is not None and dns is None:
+                dns = {"action": action[:, :1].repeat(1, self.topk, 1, 1), "loss": None,
+                       "desc": None, "best": mu.clone(), "sigma": sigma.clone()}
             losses = []
             for c in range(0, len(goals), chunk):
                 g = goals[c : c + chunk]
                 loss = self._rollout_loss(z_obs_0, z_obs_g, action[g], g, step)
+                self.cost["candidates"] += loss.numel()
+                self.cost["model_steps"] += loss.numel() * h
+                if dns is None:  # CEM: refit mu and sigma on the top k
+                    topk_idx = torch.argsort(loss, dim=1)[:, : self.topk]
+                    elite, competition = _mask(loss, topk_idx), None
+                    topk_action = action[g[:, None], topk_idx]  # (goals, topk, T, action_dim)
+                    mu[g] = topk_action.mean(dim=1)
+                    sigma[g] = topk_action.std(dim=1)
+                else:
+                    elite, competition = self._dns_step(dns, g, action[g], loss, carry=i > 0)
+                    mu[g], sigma[g] = dns["best"][g], dns["sigma"][g]
                 if self.recorder is not None:  # copy the batch scored off the path
-                    self.recorder.record(g, action[g], loss)
-                topk_idx = torch.argsort(loss, dim=1)[:, : self.topk]
-                topk_action = action[g[:, None], topk_idx]  # (goals, topk, T, action_dim)
-                losses.append(loss.gather(1, topk_idx[:, :1]))
-                mu[g] = topk_action.mean(dim=1)
-                sigma[g] = topk_action.std(dim=1)
+                    self.recorder.record(g, action[g], loss, elite=elite, dns=competition)
+                losses.append(loss.min(dim=1, keepdim=True).values)
 
             self.wandb_run.log(
                 {f"{self.logging_prefix}/loss": torch.cat(losses).mean().item(), "step": i + 1}
@@ -130,10 +156,61 @@ class CEMPlanner(BasePlanner):
                 if np.all(successes):
                     break  # terminate planning if all success
 
+        self.cost["calls"] += 1
+        self.cost["seconds"] += time.perf_counter() - t0  # each iteration's .item() syncs
         plan = self._projected(mu, goals, project)
         if self.recorder is not None:
             self.recorder.planned(plan, goals)
         return plan, np.full(n_evals, np.inf)  # all valid
+
+    def _horizons(self):
+        """Each iteration's horizon in model steps: horizon_schedule, its last value repeated,
+        or horizon throughout."""
+        schedule = self.horizon_schedule or [self.horizon]
+        return [schedule[min(i, len(schedule) - 1)] for i in range(self.opt_steps)]
+
+    def _describe(self, z):
+        """Keep each sample's predicted tokens z (samples, ...) as its DNS descriptor, flattened;
+        a no-op with DNS off. Every _rollout_loss calls it on the tokens it scored."""
+        if self.dns_k is not None:
+            self._descriptor = z.flatten(1).float()
+
+    def _dns_step(self, dns, g, action, loss, carry):
+        """DNS search's selection for goals g. The pool: this iteration's candidates action
+        (G, n, T, A), with their losses (G, n), after the parents kept last iteration (carry).
+        Fitness is minus the loss. Each candidate's competition score is its mean descriptor
+        distance to its dns_k nearest candidates at least as fit (_competition). The parents:
+        the top k by competition score among the candidates at or above the pool's median
+        fitness, ties broken by fitness, the fittest always first; the fittest is the best
+        candidate. sigma, the children's noise: per dim, the root mean square offset of the top
+        k by fitness from their nearest other parent, so each mode keeps its own spread.
+        Returns which of this iteration's candidates became parents (G, n) and their
+        competition scores (G, n)."""
+        if self._descriptor is None:
+            raise ValueError(f"{type(self).__name__} gives DNS no descriptor (_describe)")
+        desc, self._descriptor = self._descriptor.view(len(g), self.num_samples, -1), None
+        if dns["desc"] is None:  # the parents' descriptors, once their width is known
+            dns["loss"] = torch.full(dns["action"].shape[:2], torch.inf, device=self.device)
+            dns["desc"] = desc.new_zeros(*dns["action"].shape[:2], desc.shape[-1])
+        if carry:
+            action, loss, desc = (torch.cat([dns[k][g], x], dim=1)
+                                  for k, x in (("action", action), ("loss", loss),
+                                               ("desc", desc)))
+        fitness = -loss
+        competition = _competition(fitness, desc, self.dns_k)
+        rows = torch.arange(len(g), device=self.device)[:, None]
+        by_fitness = torch.argsort(fitness, dim=1, descending=True, stable=True)
+        key = competition.gather(1, by_fitness)
+        key[:, 0] = torch.inf  # the fittest always survives, first
+        keep = by_fitness.gather(1, torch.argsort(key, dim=1, descending=True, stable=True))
+        keep = keep[:, : self.topk]
+        dns["action"][g], dns["loss"][g], dns["desc"][g] = (
+            action[rows, keep], loss[rows, keep], desc[rows, keep])
+        dns["best"][g] = action[rows[:, 0], by_fitness[:, 0]]
+        dns["sigma"][g] = _offset_rms(action, by_fitness[:, : self.topk], keep)
+        new = loss.shape[1] - self.num_samples  # this iteration's candidates start here
+        elite = _mask(loss, keep)[:, new:]
+        return elite, competition[:, new:]
 
     @staticmethod
     def _projected(mu, goals, project):
@@ -154,4 +231,53 @@ class CEMPlanner(BasePlanner):
             i_z_obses, _ = self.wm.rollout(
                 obs_0=None, act=action.flatten(0, 1), z_obs_0=z_0
             )
+        self._describe(i_z_obses["visual"][:, 1:])  # the predicted frames
         return self.objective_fn(i_z_obses, z_g, step=step).view(len(g), n)
+
+
+def _check_search(horizon, opt_steps, topk, num_samples, horizon_schedule, dns_k):
+    """Refuse search options that CEMPlanner cannot run as documented."""
+    if horizon_schedule is not None:
+        h = list(horizon_schedule)
+        if not h or h[0] != horizon or any(b > a or b < 1 for a, b in zip(h, h[1:])):
+            raise ValueError(f"horizon_schedule {h} must start at horizon {horizon} and not grow")
+        if len(h) > opt_steps:
+            raise ValueError(f"horizon_schedule {h} is longer than opt_steps {opt_steps}")
+    if dns_k is not None:
+        if dns_k < 1 or topk > num_samples:
+            raise ValueError(f"dns_k {dns_k} must be >= 1, topk {topk} <= num_samples")
+        if horizon_schedule is not None:
+            raise ValueError("DNS search runs on a fixed horizon: unset horizon_schedule")
+
+
+def _mask(x, idx):
+    """A bool mask like x (G, n), True at the columns idx (G, k)."""
+    return torch.zeros_like(x, dtype=torch.bool).scatter_(1, idx, True)
+
+
+def _offset_rms(action, elite, parent):
+    """Per goal, the root mean square, per (step, dim), of each elite's actions (action[elite],
+    (G, k, T, A)) less those of its nearest parent (Euclidean, over the whole plan) other than
+    itself: (G, T, A)."""
+    rows = torch.arange(len(action), device=action.device)[:, None]
+    a_e, a_p = action[rows, elite].flatten(2), action[rows, parent].flatten(2)
+    dist = torch.cdist(a_e, a_p, compute_mode="donot_use_mm_for_euclid_dist")
+    dist = dist.masked_fill(elite[:, :, None] == parent[:, None, :], torch.inf)
+    nearest = a_p[rows, dist.argmin(dim=-1)]
+    return (a_e - nearest).pow(2).mean(dim=1).sqrt().view(action.shape[0], *action.shape[2:])
+
+
+def _competition(fitness, desc, k):
+    """DNS's competition score (Bahlous-Boldi et al. 2025, sec. 4.2) of each candidate in each
+    row: fitness (G, P), descriptors desc (G, P, D). Its mean Euclidean distance to its k nearest
+    other candidates at least as fit (ties count, as the reference code counts them), over as
+    many as there are; +inf with none: (G, P). The distances are exact: cdist's matrix-product
+    path rounds near-zero ones to 0."""
+    dist = torch.cdist(desc, desc, compute_mode="donot_use_mm_for_euclid_dist")
+    fitter = fitness[:, None, :] >= fitness[:, :, None]  # [g, i, j]: j at least as fit as i
+    fitter &= ~torch.eye(fitness.shape[1], dtype=torch.bool, device=fitness.device)
+    dist = dist.masked_fill(~fitter, torch.inf)
+    near = dist.topk(min(k, dist.shape[-1]), dim=-1, largest=False).values
+    found = near.isfinite()
+    score = near.where(found, 0).sum(-1) / found.sum(-1).clamp_min(1)
+    return score.where(found.any(-1), torch.inf)

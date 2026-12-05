@@ -72,6 +72,29 @@ class _ChunkPolicy:
         return lambda action: arena(cap(action))
 
 
+def score_sub_planner(plan_cfg, frameskip, cem=None):
+    """An exploration policy's CEM settings: plan_cfg's (under conf/) planner.sub_planner, its
+    target dropped, with the policy's cem settings over them, and its horizons from env steps
+    to model steps; and the planner's reuse_actions. cem's keys (off by default; env steps):
+    horizon, every iteration's; horizon_schedule, the iterations' (the last repeats; it starts
+    at horizon and never grows); dns_k, DNS search's k (planning/cem.py)."""
+    path = Path(__file__).resolve().parents[1] / "conf" / plan_cfg
+    plan = OmegaConf.load(path).planner
+    sub = OmegaConf.to_container(plan.sub_planner)
+    del sub["target"]
+    unknown = set(cem or {}) - {"horizon", "horizon_schedule", "dns_k"}
+    if unknown:
+        raise ValueError(f"unknown policy.cem settings {sorted(unknown)}")
+    sub.update(cem or {})
+    steps = [sub["horizon"], *(sub.get("horizon_schedule") or [])]
+    if cem and any(h % frameskip for h in steps):
+        raise ValueError(f"policy.cem horizons {steps} must be multiples of frameskip {frameskip}")
+    sub["horizon"] //= frameskip  # env steps -> model steps, as GoalPolicy gets it
+    if sub.get("horizon_schedule") is not None:
+        sub["horizon_schedule"] = [h // frameskip for h in sub["horizon_schedule"]]
+    return sub, plan.reuse_actions
+
+
 class GoalPolicy(_ChunkPolicy):
     """CEM toward the target's goal frame, replanned from the current frame at each chunk start
     and warm-started from the unexecuted tail, as MPCPlanner does. The CEM is the plan config's
@@ -122,6 +145,7 @@ class RandomPolicy(_ChunkPolicy):
     """N(0, 1) model actions in normalized space, one draw per chunk."""
 
     def __init__(self, preprocessor, frameskip, action_dim, seed, **kwargs):
+        _no_cem(kwargs, "random")
         super().__init__(preprocessor, frameskip)
         self.action_dim = action_dim
         self.generator = torch.Generator().manual_seed(seed)
@@ -147,6 +171,7 @@ class ContactPolicy:
     def __init__(
         self, seed, approach_speed, push_speed, push_len, lateral, wall_margin, **kwargs
     ):
+        _no_cem(kwargs, "contact")
         self.rng = np.random.default_rng(seed)
         self.approach_speed = approach_speed
         self.push_speed = push_speed
@@ -394,3 +419,9 @@ def _block_vertices(block):
 
 def _agent_radius(env):
     return next(iter(env.agent.shapes)).radius
+
+
+def _no_cem(kwargs, name):
+    """Refuse CEM settings for a policy that plans with no CEM."""
+    if kwargs.get("cem"):
+        raise ValueError(f"policy.cem does not apply: {name} plays without CEM")

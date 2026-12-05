@@ -10,6 +10,8 @@ _target_: online.curiosity.EnsembleDisagreePolicy
 _recursive_: false            # contact is built inside the policy, with its runtime seed
 name: disagree_ensemble
 plan_cfg: adajepa_plan_cem_pushobj.yaml  # under conf/: its planner.sub_planner is the CEM
+cem: {}                       # over the sub_planner, env steps: horizon, horizon_schedule
+                              # (per iteration), dns_k (DNS search); {}: the CEM as is
 n_members: 5                  # predictors, each randomly initialized from the policy's seed
 min_updates: 32               # until the members have trained this many updates, random actions
 warmup: 100                   # steps of contact play first

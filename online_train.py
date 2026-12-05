@@ -325,6 +325,8 @@ def main(cfg: OmegaConf):
             logged = {"step": step, **stats}
             if step % cfg.update_every == 0:
                 logged.update(adapt_once())
+                cost = getattr(getattr(policy, "cem", None), "cost", {})  # CEM's totals so far
+                logged.update({f"cem/{k}": v for k, v in cost.items()})
             if len(logged) > 1:
                 wandb.log(logged)
             evaluate(step)
@@ -363,8 +365,11 @@ def main(cfg: OmegaConf):
             if len(rows) > TRAJECTORY_STEPS_PER_FILE:  # keep the newest for its estimate
                 save_rows(TRAJECTORY_STEPS_PER_FILE)
         shapes = ", ".join(o["shape"] for o in worlds[stage]["objects"])
+        cost = getattr(getattr(policy, "cem", None), "cost", None)  # the CEM's totals so far
+        cost = "" if cost is None else " cem " + " ".join(
+            f"{k}={v:.1f}" if isinstance(v, float) else f"{k}={v}" for k, v in cost.items())
         log.info(f"target {target_idx + 1}/{len(targets)} {shapes} step={step} "
-                 f"({time.perf_counter() - t_target:.1f}s)")
+                 f"({time.perf_counter() - t_target:.1f}s){cost}")
     if rows:  # the last file
         save_rows(len(rows))
     (run_dir / "done").touch()  # mark the end before finishing: evals finish the run from here

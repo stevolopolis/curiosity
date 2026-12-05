@@ -42,17 +42,15 @@ own seeded RNG.
 """
 
 import copy
-from pathlib import Path
 
 import hydra
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from omegaconf import OmegaConf
 from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 
-from online.policies import _ChunkPolicy, clip_to_arena
+from online.policies import _ChunkPolicy, clip_to_arena, score_sub_planner
 from online.stream import model_segment
 from plan import DummyWandbRun
 from planning.cem import CEMPlanner
@@ -78,6 +76,7 @@ class _ScoreCEM(CEMPlanner):
         act = action.flatten(0, 1)
         with torch.no_grad():
             i_z_obses, _ = self.wm.separate_emb(self._rollout(act, z_0))
+            self._describe(i_z_obses["visual"][:, 1:])  # the predicted frames
             score = self.score_fn(i_z_obses["visual"][:, :-1].flatten(2), act)  # frame t, act t
         return -score.sum(dim=1).view(len(g), n)
 
@@ -129,7 +128,7 @@ class _PredictionScoreCEM(_ScoreCEM):
         """Minus the summed score of every sample of goals g: (len(g), num_samples)."""
         z_0, act = self._start(z_obs_0, action, g)
         with torch.no_grad():
-            score = self._rollout_score(z_0, act)
+            score = self._rollout_score(z_0, act, action.shape[2])
         return -score.sum(dim=1).view(len(g), self.num_samples)
 
     def _start(self, z_obs_0, action, g):
@@ -146,20 +145,22 @@ class _PredictionScoreCEM(_ScoreCEM):
         z_0 = {k: v.repeat_interleave(n, dim=0) for k, v in z_0.items()}
         return z_0, act
 
-    def _rollout_score(self, z_0, act):
-        """score_fn of each predicted token: (samples, horizon)."""
+    def _rollout_score(self, z_0, act, horizon):
+        """score_fn of each of the horizon predicted tokens: (samples, horizon)."""
         z = self._rollout(act, z_0)
-        return self.score_fn(self.wm.visual_prop(z[:, -self.horizon :]).flatten(2))
+        self._describe(self.wm.visual_only(z[:, -horizon:]))
+        return self.score_fn(self.wm.visual_prop(z[:, -horizon:]).flatten(2))
 
 
 class _WindowScoreCEM(_PredictionScoreCEM):
     """_PredictionScoreCEM whose score_fn(z, horizon) reads the whole rollout z, the real frames'
     tokens then the predicted ones, each with its action, and scores its last horizon tokens."""
 
-    def _rollout_score(self, z_0, act):
-        """score_fn of each predicted token: (samples, horizon)."""
+    def _rollout_score(self, z_0, act, horizon):
+        """score_fn of each of the horizon predicted tokens: (samples, horizon)."""
         z = self._rollout(act, z_0)
-        return self.score_fn(z, self.horizon)
+        self._describe(self.wm.visual_only(z[:, -horizon:]))
+        return self.score_fn(z, horizon)
 
 
 class _CuriosityPolicy(_ChunkPolicy):
@@ -195,11 +196,12 @@ class _CuriosityPolicy(_ChunkPolicy):
         arena_clip=False,
         in_dim=None,
         max_action=None,
+        cem=None,
         **kwargs,
     ):
         super().__init__(preprocessor, frameskip, arena_clip, max_action)
         self.cem, self.reuse_actions = _score_cem(
-            self._cem_class, self._score, wm, preprocessor, frameskip, action_dim, plan_cfg
+            self._cem_class, self._score, wm, preprocessor, frameskip, action_dim, plan_cfg, cem
         )
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
         self.warmup = warmup
@@ -662,11 +664,12 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
         contact,
         arena_clip=False,
         max_action=None,
+        cem=None,
         **kwargs,
     ):
         super().__init__(preprocessor, frameskip, arena_clip, max_action)
         self.cem, self.reuse_actions = _score_cem(
-            _WindowScoreCEM, self._score, wm, preprocessor, frameskip, action_dim, plan_cfg
+            _WindowScoreCEM, self._score, wm, preprocessor, frameskip, action_dim, plan_cfg, cem
         )
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
         self.warmup = warmup
@@ -768,15 +771,11 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
         return torch.stack([self.wm.visual_prop(p).flatten(1) for p in preds]).var(dim=0).mean(-1)
 
 
-def _score_cem(cem_class, score_fn, wm, preprocessor, frameskip, action_dim, plan_cfg):
-    """The plan config's sub_planner as a cem_class on score_fn, with its horizon in model steps,
-    and the config's reuse_actions."""
-    path = Path(__file__).resolve().parents[1] / "conf" / plan_cfg
-    plan = OmegaConf.load(path).planner
-    sub = OmegaConf.to_container(plan.sub_planner)
-    del sub["target"]
-    sub["horizon"] //= frameskip  # env steps -> model steps, as GoalPolicy gets it
-    cem = cem_class(
+def _score_cem(cem_class, score_fn, wm, preprocessor, frameskip, action_dim, plan_cfg, cem):
+    """The plan config's sub_planner, with the policy's cem settings, as a cem_class on
+    score_fn (score_sub_planner), and the config's reuse_actions."""
+    sub, reuse_actions = score_sub_planner(plan_cfg, frameskip, cem)
+    planner = cem_class(
         score_fn,
         wm=wm,
         action_dim=action_dim,
@@ -786,7 +785,7 @@ def _score_cem(cem_class, score_fn, wm, preprocessor, frameskip, action_dim, pla
         log_filename=None,
         **sub,
     )
-    return cem, plan.reuse_actions
+    return planner, reuse_actions
 
 
 def _random_init(predictor):

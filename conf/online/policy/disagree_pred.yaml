@@ -8,6 +8,8 @@ _target_: online.curiosity.PredictionDisagreePolicy
 _recursive_: false            # contact is built inside the policy, with its runtime seed
 name: disagree_pred
 plan_cfg: adajepa_plan_cem_pushobj.yaml  # under conf/: its planner.sub_planner is the CEM
+cem: {}                       # over the sub_planner, env steps: horizon, horizon_schedule
+                              # (per iteration), dns_k (DNS search); {}: the CEM as is
 n_heads: 5                    # the ensemble, each on its own bootstrap of every batch
 hidden: 256                   # each head's two hidden layers
 replay_size: 2000             # the last transitions, FIFO
