@@ -290,6 +290,8 @@ def test_dns_draws_as_cem_does_and_scores_as_many_candidates():
 def test_score_sub_planner_converts_env_steps_and_refuses_unknown_keys():
     sub, reuse = score_sub_planner("adajepa_plan_cem_pushobj.yaml", 5)
     assert sub["horizon"] == 5 and "horizon_schedule" not in sub and reuse
+    nulls = {"horizon": None, "horizon_schedule": None, "dns_k": None}  # the yaml's defaults
+    assert score_sub_planner("adajepa_plan_cem_pushobj.yaml", 5, nulls) == (sub, reuse)
     sub, _ = score_sub_planner("adajepa_plan_cem_pushobj.yaml", 5,
                                {"horizon": 100, "horizon_schedule": [100, 75, 50, 25]})
     assert sub["horizon"] == 20 and sub["horizon_schedule"] == [20, 15, 10, 5]
@@ -301,6 +303,7 @@ def test_score_sub_planner_converts_env_steps_and_refuses_unknown_keys():
 
 
 def test_policies_without_cem_refuse_its_settings():
+    RandomPolicy(preprocessor=None, frameskip=5, action_dim=A, seed=0, cem={"dns_k": None})
     with pytest.raises(ValueError, match="contact plays without CEM"):
         ContactPolicy(seed=0, approach_speed=1, push_speed=1, push_len=[1, 2], lateral=1,
                       wall_margin=1, cem={"dns_k": 3})

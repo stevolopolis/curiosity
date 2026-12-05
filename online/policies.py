@@ -82,10 +82,11 @@ def score_sub_planner(plan_cfg, frameskip, cem=None):
     plan = OmegaConf.load(path).planner
     sub = OmegaConf.to_container(plan.sub_planner)
     del sub["target"]
-    unknown = set(cem or {}) - {"horizon", "horizon_schedule", "dns_k"}
+    cem = {k: v for k, v in (cem or {}).items() if v is not None}  # null: the sub_planner's
+    unknown = set(cem) - {"horizon", "horizon_schedule", "dns_k"}
     if unknown:
         raise ValueError(f"unknown policy.cem settings {sorted(unknown)}")
-    sub.update(cem or {})
+    sub.update(cem)
     steps = [sub["horizon"], *(sub.get("horizon_schedule") or [])]
     if cem and any(h % frameskip for h in steps):
         raise ValueError(f"policy.cem horizons {steps} must be multiples of frameskip {frameskip}")
@@ -423,5 +424,5 @@ def _agent_radius(env):
 
 def _no_cem(kwargs, name):
     """Refuse CEM settings for a policy that plans with no CEM."""
-    if kwargs.get("cem"):
+    if any(v is not None for v in (kwargs.get("cem") or {}).values()):
         raise ValueError(f"policy.cem does not apply: {name} plays without CEM")
