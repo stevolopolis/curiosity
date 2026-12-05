@@ -5,14 +5,17 @@ over each window of 100 loop steps, on the stage its last step plays in; a relea
 and an oracle dir give a level per stage, drawn alone beside a pending column, and a one-object
 world leaves object 2's panel blank; a refinement (novelty_recent) draws in its parent's colour,
 dashed; every curve and the legend draw 1-pt lines alone, save a stage's lone point, marked; the
-released and oracle levels draw at 0.75 and 0.6 pt."""
+released and oracle levels draw at 0.75 and 0.6 pt; a policy's seeds draw their mean in a band
+from their min to their max (none for one seed), row 1's end label giving their count."""
 
 import json
 import shutil
 import sys
 
 import numpy as np
+import pytest
 import yaml
+from matplotlib.collections import PolyCollection
 
 from analysis import suite_figures
 
@@ -37,9 +40,10 @@ def _move(j):
     return (3, 4) if j < 50 or 450 <= j < 500 or 750 <= j < 1500 or j >= 1750 else (0, 0)
 
 
-def _run(path, shapes=("square", "circle")):
-    """A 400-step run whose world changes at step 200: its config, success, held-out and stream
-    rows."""
+def _run(path, shapes=("square", "circle"), counts=(1, 2, 3), scale=1):
+    """A 400-step run whose world changes at step 200: its config, success rows (counts of 4
+    successes at STEPS), held-out rows (HELD, x scale after step 0) and stream rows (the agent's
+    moves x scale)."""
     (path / ".hydra").mkdir(parents=True)
     change = {"at": 0.5, "change": "grow", "object": 0, "seed": 0}
     environment = {"name": "square_growing", "setup": {"objects": [{"shape": s} for s in shapes]},
@@ -47,15 +51,17 @@ def _run(path, shapes=("square", "circle")):
     cfg = {"steps": 400, "environment": environment}
     (path / ".hydra" / "config.yaml").write_text(yaml.safe_dump(cfg))
     (path / "success").mkdir()
-    for k, step in enumerate(STEPS):  # step k: k + 1 of 4 successes, on stage 0 at step 0 alone
+    for step, k in zip(STEPS, counts):  # k of 4 successes, on stage 0 at step 0 alone
         row = {"step": step, "stage": int(step >= 200),
-               "successes": [True] * (k + 1) + [False] * (3 - k)}
+               "successes": [True] * k + [False] * (4 - k)}
         (path / "success" / f"step{step}.json").write_text(json.dumps(row))
     with open(path / "heldout.jsonl", "w") as f:
         for step, losses in HELD.items():
-            loss = {f"stage{s}": {"z_visual_loss": v} for s, v in enumerate(losses)}
+            loss = {f"stage{s}": {"z_visual_loss": v * (scale if step else 1)}
+                    for s, v in enumerate(losses)}
             f.write(json.dumps({"step": step, "loss": loss}) + "\n")
-    xy = np.cumsum([(0, 0)] + [_move(j) for j in range(5 * cfg["steps"])], axis=0).tolist()
+    moves = [(0, 0)] + [_move(j) for j in range(5 * cfg["steps"])]
+    xy = np.cumsum(scale * np.array(moves), axis=0).tolist()
     with open(path / "stream.jsonl", "w") as f:
         for first, last in RECORDS:
             js = range(5 * (first - 1), 5 * last)
@@ -164,3 +170,50 @@ def test_released_and_oracle_draw_each_stage(tmp_path, monkeypatch):
     assert widths == [0.75, 0.6]  # released, oracle: half a curve's width or less
     assert [c.get_linewidth()[0] for c in success.collections] == [0.75] * 2 + [0.6] * 2
     assert contact1.axison and not contact2.axison  # one object: no object 2
+
+
+def test_seeds_draw_their_mean_in_a_min_max_band(tmp_path, monkeypatch):
+    seeds = [_run(tmp_path / f"contact-square_growing_seed{k}", counts=counts, scale=k + 1)
+             for k, counts in enumerate(((1, 2, 4), (1, 4, 1), (1, 3, 1)))]
+    one = _run(tmp_path / "novelty-square_growing_seed0")  # 1, 2, 3 successes; one seed
+    figs = []
+    monkeypatch.setattr(suite_figures.plt, "close", figs.append)
+    monkeypatch.setattr(sys, "argv", ["suite_figures.py", str(tmp_path / "seeds")]
+                        + [f"contact:square_growing={run}" for run in seeds]
+                        + [f"novelty:square_growing={one}"])
+    suite_figures.main()
+    success, heldout, mean, std, contact1, contact2 = figs[-1].axes
+    assert [t.get_text() for t in success.texts] == ["grow", "2 (n=3)", "3 (n=1)"]
+    assert _means(success) == [([0], [1]), ([200, 400], [3, 2])]  # contact: the seeds' mean
+    assert _bands(success) == [{0: (1, 1)}, {200: (2, 4), 400: (1, 4)}]  # min, max; novelty none
+    assert _means(heldout) == [([0], [0.1]), ([200, 400], [1.2, 1.4])]
+    assert _bands(heldout) == [{0: (0.1, 0.1)}, {200: (0.6, 1.8), 400: (0.7, 2.1)}]
+    assert _means(mean) == [([100, 200], [2, 20]), ([300, 400], [10, 20])]  # moves x1, x2, x3
+    assert _bands(mean) == [{100: (1, 3), 200: (10, 30)}, {300: (5, 15), 400: (10, 30)}]
+    assert _bands(std) == [{100: (2, 6), 200: (5, 15)}, {300: (0, 0), 400: (5, 15)}]
+    for ax, ys in ((contact1, ([0.35, 0.1], [0.2, 0])), (contact2, ([0, 0], [0.5, 1]))):
+        curve = [([100, 200], ys[0]), ([300, 400], ys[1])]  # the same contacts in every seed
+        assert _means(ax) == curve
+        assert _bands(ax) == [{x: (y, y) for x, y in zip(*c)} for c in curve]  # of no width
+    (seeds[2] / "success" / "step400.json").unlink()  # a seed still scoring
+    with pytest.raises(AssertionError, match="seeds with other steps: success"):
+        suite_figures.main()
+
+
+def _means(ax):
+    """Contact's curve in a panel, a (steps, values) per stage, rounded to 6 places."""
+    colour = _segment("contact", 2)[0]
+    return [(list(line.get_xdata()), [round(float(v), 6) for v in line.get_ydata()])
+            for line in ax.get_lines() if line.get_color() == colour]
+
+
+def _bands(ax):
+    """A panel's bands, one per stage in drawing order: {step: (min, max)}, rounded to 6
+    places."""
+    bands = []
+    for c in ax.collections:
+        if isinstance(c, PolyCollection):
+            v = c.get_paths()[0].vertices
+            ys = {x: v[v[:, 0] == x, 1] for x in np.unique(v[:, 0])}
+            bands.append({int(x): (round(y.min(), 6), round(y.max(), 6)) for x, y in ys.items()})
+    return bands
