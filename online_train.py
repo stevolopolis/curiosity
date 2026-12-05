@@ -10,7 +10,8 @@ chunks_per_target and at each curriculum change, which lands at its target's sta
 (conf/online/buffer/; online/buffer.py: the merged recent-N buffer, as AdaJEPAMPCPlanner keeps
 it), and every update_every chunks the updater (conf/online/updater/; online/updaters.py) runs
 finetune once on its batch. A policy with an update method trains its own models after each
-update that trains the world model, on the same batch (online/curiosity.py's disagree_ensemble).
+update that trains the world model, on the same batch (online/explorers/curiosity.py's
+disagree_ensemble).
 
 The run's logs (online/trajectory.py's format):
 - trajectory/steps<first>-<last>.npz: a row per loop step, TRAJECTORY_STEPS_PER_FILE a file: the
@@ -54,8 +55,8 @@ import wandb
 from omegaconf import OmegaConf
 
 from online.environment import clear_change, load, put_back, stage_world, to_prepare, validate
+from online.explorers.base import clip_to_arena
 from online.prediction_eval import heldout_losses
-from online.policies import clip_to_arena
 from online.stream import model_segment, probe_segments, stream_targets
 from online.trajectory import (
     LOG_Z_LOSS,

@@ -1,4 +1,4 @@
 # CEM toward the target's goal frame, replanned at each chunk start
-_target_: online.policies.GoalPolicy
+_target_: online.explorers.goal.GoalPolicy
 name: goal
 plan_cfg: adajepa_plan_cem_pushobj.yaml  # under conf/: its planner.sub_planner is the CEM

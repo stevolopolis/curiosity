@@ -53,7 +53,7 @@ In pseudocode:
 wm = load_model(ckpt)                             # plan.py
 buffer = instantiate(cfg.buffer)                  # conf/online/buffer/ -> online/buffer.py
 updater = instantiate(cfg.updater, wm=wm)         # conf/online/updater/ -> planning/adajepa.py
-policy = instantiate(cfg.policy, wm=wm)           # conf/online/policy/ -> online/curiosity.py, ...
+policy = instantiate(cfg.policy, wm=wm)           # conf/online/policy/ -> online/explorers/
 validate(cfg.environment)                         # online/environment.py
 targets = stream_targets(environment.goals)       # online/stream.py: its train pairs, shuffled
 obs = env.prepare(seed, targets[0].start)         # never reset: the world starts once

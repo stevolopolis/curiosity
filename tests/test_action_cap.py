@@ -15,8 +15,8 @@ import torch
 import torch.nn as nn
 
 from datasets.pusht_dset import ACTION_MEAN, ACTION_STD
-from online.curiosity import PredErrorPolicy
-from online.policies import _ChunkPolicy, arena_projection
+from online.explorers.base import _ChunkPolicy, arena_projection
+from online.explorers.curiosity import PredErrorPolicy
 from planning.cem import CEMPlanner
 from preprocessor import Preprocessor
 

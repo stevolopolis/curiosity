@@ -11,8 +11,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from online.curiosity import EnsembleDisagreePolicy, PredErrorPolicy
-from online.empowerment import EmpowermentPolicy
+from online.explorers.curiosity import EnsembleDisagreePolicy, PredErrorPolicy
+from online.explorers.empowerment import EmpowermentPolicy
 
 DROP_MEMO = [PredErrorPolicy, EnsembleDisagreePolicy]  # empowerment keeps the memo
 EXPLORERS = DROP_MEMO + [EmpowermentPolicy]

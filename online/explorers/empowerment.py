@@ -34,8 +34,8 @@ import hydra
 import torch
 from omegaconf import OmegaConf
 
-from online.curiosity import _newest_window, _PredictionScoreCEM
-from online.policies import _ChunkPolicy
+from online.explorers.base import _ChunkPolicy
+from online.explorers.curiosity import _newest_window, _PredictionScoreCEM
 from plan import DummyWandbRun
 
 
@@ -124,7 +124,7 @@ class EmpowermentPolicy(_ChunkPolicy):
         **kwargs,
     ):
         super().__init__(preprocessor, frameskip, arena_clip, max_action)
-        path = Path(__file__).resolve().parents[1] / "conf" / plan_cfg
+        path = Path(__file__).resolve().parents[2] / "conf" / plan_cfg
         plan = OmegaConf.load(path).planner
         sub = OmegaConf.to_container(plan.sub_planner)
         del sub["target"]

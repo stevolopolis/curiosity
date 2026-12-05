@@ -87,7 +87,7 @@ import torch
 from einops import rearrange
 from omegaconf import OmegaConf
 
-from online.policies import _agent_path
+from online.explorers.base import _agent_path
 
 TRAJECTORY_STEPS_PER_FILE = 500  # loop steps per trajectory file, ~24 MB with CEM
 LOG_Z_LOSS = "policy/prederror/log_z_loss"

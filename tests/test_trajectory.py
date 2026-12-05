@@ -55,8 +55,8 @@ from env.venv import SubprocVectorEnv
 from models.proprio import ProprioceptiveEmbedding
 from models.visual_world_model import VWorldModel
 from online.environment import ENV_DIR, put_back, stage_world
+from online.explorers.base import _agent_path
 from online.prediction_eval import heldout_losses, wm_losses
-from online.policies import _agent_path
 from online.stream import probe_segments
 from online.success_eval import make_workspace, replay_goal_latent_dist, success_eval
 from online.trajectory import (
@@ -611,7 +611,7 @@ def _probe(path):
     import wandb
 
     import online.environment
-    from online.curiosity import PredErrorPolicy
+    from online.explorers.curiosity import PredErrorPolicy
 
     probe = {"wandb": [], "put_back": [], "estimates": []}
     atexit.register(lambda: Path(path).write_text(json.dumps(probe)))

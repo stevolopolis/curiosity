@@ -39,7 +39,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from omegaconf import OmegaConf
 
-from online.policies import _ChunkPolicy, clip_to_arena
+from online.explorers.base import _ChunkPolicy, clip_to_arena
 from online.stream import model_segment
 from plan import DummyWandbRun
 from planning.cem import CEMPlanner
@@ -563,7 +563,7 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
 def _score_cem(cem_class, score_fn, wm, preprocessor, frameskip, action_dim, plan_cfg):
     """The plan config's sub_planner as a cem_class on score_fn, with its horizon in model steps,
     and the config's reuse_actions."""
-    path = Path(__file__).resolve().parents[1] / "conf" / plan_cfg
+    path = Path(__file__).resolve().parents[2] / "conf" / plan_cfg
     plan = OmegaConf.load(path).planner
     sub = OmegaConf.to_container(plan.sub_planner)
     del sub["target"]

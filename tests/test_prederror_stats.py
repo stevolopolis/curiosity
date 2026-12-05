@@ -21,7 +21,7 @@ import torch.nn as nn
 from datasets.pusht_dset import ACTION_MEAN, ACTION_STD, PROPRIO_MEAN, PROPRIO_STD
 from models.proprio import ProprioceptiveEmbedding
 from models.visual_world_model import VWorldModel
-from online.curiosity import PredErrorPolicy
+from online.explorers.curiosity import PredErrorPolicy
 from preprocessor import Preprocessor
 
 FRAMESKIP, SIDE, EMB = 5, 8, 8  # env steps per chunk; image side, px; visual token dims

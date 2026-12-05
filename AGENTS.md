@@ -58,28 +58,33 @@ and merged like any other change.
   prints the run's table: successes and the mean margin per step, with a paired sign test
   against step 0.
 - `online/`: their plug-ins and helpers.
-  - `policies.py`: the data-collection policies: `GoalPolicy` (CEM toward the target's goal
-    frame), `RandomPolicy`, `ContactPolicy` (scripted contact play: pick an object, go behind
-    it, push it, repeat). In a never-reset world, `arena_projection` makes CEM plan only the
-    actions the env executes.
-    `max_action` (px; null, the default, is off) caps each env action a planning policy samples,
-    plans or draws at random (`cap_projection`, before the arena clip); the eval stays uncapped.
-  - `curiosity.py`: exploration policies, CEM on a learned intrinsic score (`PredErrorPolicy`),
-    after an optional contact-play warm-up (`warmup`). `EnsembleDisagreePolicy` (Plan2Explore)
-    scores the variance of randomly initialized copies of the predictor's architecture, which
-    train after each update on its batch, with its loss and optimizer. `online_train.py` passes
-    each chunk to a policy's `observe`, and each update's batch to its `update`, and logs what
-    they return (the members' loss; prederror's head loss, and the log error of the transition
-    recorded at the chunk's start beside the head's estimate of it before training on it).
-    Their CEM, novelty's and empowerment's (`_ScoreCEM` and its subclasses) replay each rollout
-    from a CUDA graph on a GPU, captured once per input shape (`_rollout`).
-  - `empowerment.py`: `EmpowermentPolicy`, CEM maximizing the model's empowerment summed over
-    the rollout: per step, the Gaussian-channel capacity from the action to the predicted next
-    token, by water-filling on its exact Jacobian, under the warm-up's one-step error as noise;
-    after contact play. `observe` returns the empowerment of the newest real transition.
-  - `novelty.py`: `NoveltyPolicy`, CEM maximizing episodic novelty: each predicted token's
-    visual distance to its k-th nearest latent of the stream's chunk-start frames, re-encoded
-    under the current encoder each chunk. `observe` returns the newest real frame's novelty.
+  - `explorers/`: the data-collection policies, a module each.
+    - `base.py`: `_ChunkPolicy`, the policies' base, and the arena's action side. In a
+      never-reset world, `clip_to_arena` clips each action, and `arena_projection` makes CEM
+      plan only the actions the env executes. `max_action` (px; null, the default, is off) caps
+      each env action a planning policy samples, plans or draws at random (`cap_projection`,
+      before the arena clip); the eval stays uncapped.
+    - `goal.py`: `GoalPolicy`, CEM toward the target's goal frame. `random.py`:
+      `RandomPolicy`. `contact.py`: `ContactPolicy`, scripted contact play: pick an object, go
+      behind it, push it, repeat.
+    - `curiosity.py`: exploration policies, CEM on a learned intrinsic score (`PredErrorPolicy`),
+      after an optional contact-play warm-up (`warmup`). `EnsembleDisagreePolicy`
+      (Plan2Explore) scores the variance of randomly initialized copies of the predictor's
+      architecture, which train after each update on its batch, with its loss and optimizer.
+      `online_train.py` passes each chunk to a policy's `observe`, and each update's batch to its
+      `update`, and logs what they return (the members' loss; prederror's head loss, and the log
+      error of the transition recorded at the chunk's start beside the head's estimate of it
+      before training on it). Their CEM, novelty's and empowerment's (`_ScoreCEM` and its
+      subclasses) replay each rollout from a CUDA graph on a GPU, captured once per input shape
+      (`_rollout`).
+    - `empowerment.py`: `EmpowermentPolicy`, CEM maximizing the model's empowerment summed over
+      the rollout: per step, the Gaussian-channel capacity from the action to the predicted next
+      token, by water-filling on its exact Jacobian, under the warm-up's one-step error as
+      noise; after contact play. `observe` returns the empowerment of the newest real
+      transition.
+    - `novelty.py`: `NoveltyPolicy`, CEM maximizing episodic novelty: each predicted token's
+      visual distance to its k-th nearest latent of the stream's chunk-start frames, re-encoded
+      under the current encoder each chunk. `observe` returns the newest real frame's novelty.
   - `buffer.py`: the update buffer, AdaJEPA's merged recent-N chunks (`buffer.replay_buffer`).
   - `updaters.py`: what each updater trains. `adajepa`: AdaJEPA's update (`AdaJEPATrainer`);
     `full` (`FullFinetuner`, the default): every module pretraining trained, on the world
