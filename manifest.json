@@ -1,0 +1,1320 @@
+{
+  "repo": "/scratch/hx2707/CVCourse/curiosity-prederror-contact-run",
+  "commit": "fb5df4eef779edb7ac00dc7ec835bbb942349dba",
+  "renderer_sha256": "2523d2b6e848a7084b6dfb437d9d8addf6ed37924e9b45e9df11937cf48aa864",
+  "fixed_reference_visible": false,
+  "selection_seed": 20261205,
+  "selection": "Uniform random without replacement within each stage; 10 total per environment, round-robin stages.",
+  "source_split": "heldout.segments (prediction-loss evaluation), not goals.eval (planning success)",
+  "replay_seed": 0,
+  "fps": 10,
+  "duration_note": "25 actions = 2.5 simulated seconds. GIF holds first frame 0.4 s and final frame 0.6 s; total loop 3.4 s.",
+  "legend": "Blue: agent; gray: movable objects. No goal is assigned to these clips.",
+  "environments": {
+    "square": {
+      "title": "Square",
+      "source": "/scratch/hx2707/CVCourse/curiosity-prederror-contact-run/conf/online/environment/square.heldout.json",
+      "source_sha256": "915f092a8b6e00b75c725aec33ea5727eed938c0d52e7840ff17e83be054ca69",
+      "config_sha256": "0d8138dbb5314e898f44aea9d023e36e20a362c47da06bd25a83bc065787aa6f",
+      "samples": [
+        {
+          "sample": 1,
+          "stage": 0,
+          "source_index": 70,
+          "file": "square/sample_01.gif",
+          "contact_steps": 25,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "e3bf1b371d99ec6d928d3b23f633822e76905e915f0f9954b98ee0fa18eb59d6",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 2,
+          "stage": 0,
+          "source_index": 86,
+          "file": "square/sample_02.gif",
+          "contact_steps": 15,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "947a2daf3257cc393e58b53527c230704609bfa9c46a11d78844e53220698a1b",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 3,
+          "stage": 0,
+          "source_index": 95,
+          "file": "square/sample_03.gif",
+          "contact_steps": 7,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "67935487c3d564d754bdb9313a808dc131e4c2df7b341291d5c0c32e23e62648",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 4,
+          "stage": 0,
+          "source_index": 0,
+          "file": "square/sample_04.gif",
+          "contact_steps": 20,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "64dc5ea8889949eb9d98d7e3e044870a62954f507281139d798ff603bc85c1c4",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 5,
+          "stage": 0,
+          "source_index": 90,
+          "file": "square/sample_05.gif",
+          "contact_steps": 14,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "23af5cd8fd05420b1554b3d56ca381ffc87af1bdb7956505b04645e0b0f14614",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 6,
+          "stage": 0,
+          "source_index": 64,
+          "file": "square/sample_06.gif",
+          "contact_steps": 23,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "cd57ca0abc949ca89cc1a99c0dd4151eb8e0fb53ea9c536187accd31cae0b121",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 7,
+          "stage": 0,
+          "source_index": 4,
+          "file": "square/sample_07.gif",
+          "contact_steps": 22,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "bde313137250c92bff12902d99d3f382ac8f3b41d846486d8e9d7c30d6bf7c48",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 8,
+          "stage": 0,
+          "source_index": 89,
+          "file": "square/sample_08.gif",
+          "contact_steps": 24,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "a1a6edd7fdad13b030f54cbfa21983872d0c9b0257c9a0bbe28c42dd44df00a8",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 9,
+          "stage": 0,
+          "source_index": 26,
+          "file": "square/sample_09.gif",
+          "contact_steps": 17,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "4e06bb0e88071cffff436d2e7e4deff9b1c5afaf771f49759bf95151ae86e069",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 10,
+          "stage": 0,
+          "source_index": 27,
+          "file": "square/sample_10.gif",
+          "contact_steps": 18,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "97e050cb4366341fb2b0e2e83c02b6fa1e781ea4d4b7838bb1f89af2877bf9b6",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            }
+          ]
+        }
+      ]
+    },
+    "square_circle": {
+      "title": "Square + circle",
+      "source": "/scratch/hx2707/CVCourse/curiosity-prederror-contact-run/conf/online/environment/square_circle.heldout.json",
+      "source_sha256": "639866724da81f14ddcbe1c0c0b6d2b69bf4df9b0d90f04c0618ff28ebaf44e4",
+      "config_sha256": "008c279d8575593358a3c0dabf242411a220cbf6d33d2eeadff136576821b838",
+      "samples": [
+        {
+          "sample": 1,
+          "stage": 0,
+          "source_index": 90,
+          "file": "square_circle/sample_01.gif",
+          "contact_steps": 13,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "f689dcc905c6c354f51753edb01910d3462cd29395ba9c3501f09cad92c6f446",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 2,
+          "stage": 0,
+          "source_index": 64,
+          "file": "square_circle/sample_02.gif",
+          "contact_steps": 13,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "e4c01b50fc4f4c7c3a9de5a1a10b2341126486704dde88f53a8758f02cc51869",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 3,
+          "stage": 0,
+          "source_index": 71,
+          "file": "square_circle/sample_03.gif",
+          "contact_steps": 7,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "0e79815d54b1d44b7f340af6f12c1f13585da37ed50100dbdd94c389866f46e2",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 4,
+          "stage": 0,
+          "source_index": 50,
+          "file": "square_circle/sample_04.gif",
+          "contact_steps": 4,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "a5fafa5ba1666bb48dbea34c34058af08973b3cb0fff5de45794996f22bb0915",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 5,
+          "stage": 0,
+          "source_index": 13,
+          "file": "square_circle/sample_05.gif",
+          "contact_steps": 14,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "1faf9985715018f0400987e22c20c7b1320a9ddc247e4d90deb49c1f48644da2",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 6,
+          "stage": 0,
+          "source_index": 34,
+          "file": "square_circle/sample_06.gif",
+          "contact_steps": 13,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "366a0681f59668c00587a485b849f841675fb90798c7552d6dbb06f5fab6e1a0",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 7,
+          "stage": 0,
+          "source_index": 33,
+          "file": "square_circle/sample_07.gif",
+          "contact_steps": 11,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "b7b7deeb95a4326c03064052676ff1233f651b5ebca3805b6ef7640bfe815cc7",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 8,
+          "stage": 0,
+          "source_index": 0,
+          "file": "square_circle/sample_08.gif",
+          "contact_steps": 14,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "8c2214274027e256acda9e77504509ec05838c4c7c4a5bf83157830f04e4a238",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 9,
+          "stage": 0,
+          "source_index": 85,
+          "file": "square_circle/sample_09.gif",
+          "contact_steps": 13,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "2ec3c85051eff54f8fa439f5d7ee7679a6d3318de709c96a08f0d6a2a1109aa3",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 10,
+          "stage": 0,
+          "source_index": 15,
+          "file": "square_circle/sample_10.gif",
+          "contact_steps": 18,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "2acdf535b3603a6f2d9cdca666b168bda17be46344d366ba8d672d6f751bd04a",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "grown": []
+            }
+          ]
+        }
+      ]
+    },
+    "square_circle_kick": {
+      "title": "Square + circle (random kicks)",
+      "source": "/scratch/hx2707/CVCourse/curiosity-prederror-contact-run/conf/online/environment/square_circle_kick.heldout.json",
+      "source_sha256": "0120f11b25cced8c0f44612bb8584db8b0e2890b80d5b099aea348605c4f89ab",
+      "config_sha256": "c39995239f7c93c424e950a53b732f3ddc684c54ff8a05e51e1709e4a9801dfd",
+      "samples": [
+        {
+          "sample": 1,
+          "stage": 0,
+          "source_index": 65,
+          "file": "square_circle_kick/sample_01.gif",
+          "contact_steps": 8,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "006f54a07a765bdca754d89ae8cf85b2de5aa9b0551f99138ae079bf35ddb968",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "kick": {
+                "p": 0.1,
+                "distance": 80
+              },
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 2,
+          "stage": 0,
+          "source_index": 15,
+          "file": "square_circle_kick/sample_02.gif",
+          "contact_steps": 15,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "a22867eeb9a2c27721cabdcfdb03925ef94a6bb741000bd343e6e0c65c2e6fef",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "kick": {
+                "p": 0.1,
+                "distance": 80
+              },
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 3,
+          "stage": 0,
+          "source_index": 79,
+          "file": "square_circle_kick/sample_03.gif",
+          "contact_steps": 0,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "116b292b77f03e4734492f11b1e24012d2ff6df790ca78409ae79dd6f0d4d876",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "kick": {
+                "p": 0.1,
+                "distance": 80
+              },
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 4,
+          "stage": 0,
+          "source_index": 8,
+          "file": "square_circle_kick/sample_04.gif",
+          "contact_steps": 16,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "3394db8a9d02ae2fe03e1403a113e8d5977ec305eaa8aa32c04edc80da30a758",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "kick": {
+                "p": 0.1,
+                "distance": 80
+              },
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 5,
+          "stage": 0,
+          "source_index": 85,
+          "file": "square_circle_kick/sample_05.gif",
+          "contact_steps": 13,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "fcdd28865a6426b81a6a1899af6d1b5b0560694fbca00657dc8ff3eeb49c92e5",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "kick": {
+                "p": 0.1,
+                "distance": 80
+              },
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 6,
+          "stage": 0,
+          "source_index": 55,
+          "file": "square_circle_kick/sample_06.gif",
+          "contact_steps": 8,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "6b18f4e3707adcd94682beae5bac754e83a80ff4611cd567713b9948a7aea9e8",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "kick": {
+                "p": 0.1,
+                "distance": 80
+              },
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 7,
+          "stage": 0,
+          "source_index": 70,
+          "file": "square_circle_kick/sample_07.gif",
+          "contact_steps": 6,
+          "kick_steps": 2,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "424941fc8a6db73629ef7d196ed89f62abd5e0f72b32e8f45f59de4196da8a4a",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "kick": {
+                "p": 0.1,
+                "distance": 80
+              },
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 8,
+          "stage": 0,
+          "source_index": 10,
+          "file": "square_circle_kick/sample_08.gif",
+          "contact_steps": 5,
+          "kick_steps": 1,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "b04f604f96bdc77ac552e4b90d7293c4b0e5d1cece56313d63b6a52bf6fd2a33",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "kick": {
+                "p": 0.1,
+                "distance": 80
+              },
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 9,
+          "stage": 0,
+          "source_index": 24,
+          "file": "square_circle_kick/sample_09.gif",
+          "contact_steps": 5,
+          "kick_steps": 1,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "8f9e08965038fa8eed4f0ca798d98aac40cdf03a940b338aa4bdbb3c5899d5a3",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "kick": {
+                "p": 0.1,
+                "distance": 80
+              },
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 10,
+          "stage": 0,
+          "source_index": 6,
+          "file": "square_circle_kick/sample_10.gif",
+          "contact_steps": 12,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "5a74d0ea37c29af2d4b7aee471d4cab205d42ec5957d9900d7bf86e119574d02",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "kick": {
+                "p": 0.1,
+                "distance": 80
+              },
+              "grown": []
+            }
+          ]
+        }
+      ]
+    },
+    "square_growing": {
+      "title": "Growing square",
+      "source": "/scratch/hx2707/CVCourse/curiosity-prederror-contact-run/conf/online/environment/square_growing.heldout.json",
+      "source_sha256": "c98d82f4ae33074e80c56810dd5f3f4a948c95b1b9f572e86a59d37c8ae383b9",
+      "config_sha256": "502f6e0c8f8978ca74bfc59f257eac3da5909e4f206b9222458c697952695341",
+      "samples": [
+        {
+          "sample": 1,
+          "stage": 0,
+          "source_index": 87,
+          "file": "square_growing/sample_01.gif",
+          "contact_steps": 13,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "8f4e36bdf69579139ef0c2959c79877edc023d39508ba71cbd65bca8fc88c1ec",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 2,
+          "stage": 1,
+          "source_index": 10,
+          "file": "square_growing/sample_02.gif",
+          "contact_steps": 9,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "9e6013d7b884a2d769d7dc645814f3ab0b30b81b11fc6cdf05288bbfe82e98e1",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": [
+                [
+                  [
+                    -40.0,
+                    40.0
+                  ],
+                  [
+                    -109.28203230275508,
+                    0.0
+                  ],
+                  [
+                    -40.0,
+                    -40.0
+                  ]
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "sample": 3,
+          "stage": 2,
+          "source_index": 21,
+          "file": "square_growing/sample_03.gif",
+          "contact_steps": 3,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "73f1789b485a8f14a9b81c90517c4fab4a684904ec63aca5c19b45174ab89669",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": [
+                [
+                  [
+                    -40.0,
+                    40.0
+                  ],
+                  [
+                    -109.28203230275508,
+                    0.0
+                  ],
+                  [
+                    -40.0,
+                    -40.0
+                  ]
+                ],
+                [
+                  [
+                    40.0,
+                    -40.0
+                  ],
+                  [
+                    109.28203230275508,
+                    0.0
+                  ],
+                  [
+                    40.0,
+                    40.0
+                  ]
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "sample": 4,
+          "stage": 3,
+          "source_index": 2,
+          "file": "square_growing/sample_04.gif",
+          "contact_steps": 12,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "b4737276d15da2ef1be5ac94302bfff6a13a3c5b528db7a977142c500d7fa8e3",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": [
+                [
+                  [
+                    -40.0,
+                    40.0
+                  ],
+                  [
+                    -109.28203230275508,
+                    0.0
+                  ],
+                  [
+                    -40.0,
+                    -40.0
+                  ]
+                ],
+                [
+                  [
+                    40.0,
+                    -40.0
+                  ],
+                  [
+                    109.28203230275508,
+                    0.0
+                  ],
+                  [
+                    40.0,
+                    40.0
+                  ]
+                ],
+                [
+                  [
+                    -40.0,
+                    -40.0
+                  ],
+                  [
+                    0.0,
+                    -109.28203230275508
+                  ],
+                  [
+                    40.0,
+                    -40.0
+                  ]
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "sample": 5,
+          "stage": 0,
+          "source_index": 4,
+          "file": "square_growing/sample_05.gif",
+          "contact_steps": 17,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "7cb2218dcdc3afb83ab010f26b0a610ed81342c18cf51af02f1d42a62e4ec251",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 6,
+          "stage": 1,
+          "source_index": 59,
+          "file": "square_growing/sample_06.gif",
+          "contact_steps": 15,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "559ecefdf9b18ef96a62984a34082a4945b42e3d4a433e5d0b3269a7d0d89a0a",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": [
+                [
+                  [
+                    -40.0,
+                    40.0
+                  ],
+                  [
+                    -109.28203230275508,
+                    0.0
+                  ],
+                  [
+                    -40.0,
+                    -40.0
+                  ]
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "sample": 7,
+          "stage": 2,
+          "source_index": 4,
+          "file": "square_growing/sample_07.gif",
+          "contact_steps": 11,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "37aab69ecf4f94e182e628e2ee69b4b4dbbb015be7176ea14b3c9165b212d52a",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": [
+                [
+                  [
+                    -40.0,
+                    40.0
+                  ],
+                  [
+                    -109.28203230275508,
+                    0.0
+                  ],
+                  [
+                    -40.0,
+                    -40.0
+                  ]
+                ],
+                [
+                  [
+                    40.0,
+                    -40.0
+                  ],
+                  [
+                    109.28203230275508,
+                    0.0
+                  ],
+                  [
+                    40.0,
+                    40.0
+                  ]
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "sample": 8,
+          "stage": 3,
+          "source_index": 98,
+          "file": "square_growing/sample_08.gif",
+          "contact_steps": 12,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "a3f029e5c22b0b49b1bf527396d9403aa88e7ebe10561e140556051babf25166",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": [
+                [
+                  [
+                    -40.0,
+                    40.0
+                  ],
+                  [
+                    -109.28203230275508,
+                    0.0
+                  ],
+                  [
+                    -40.0,
+                    -40.0
+                  ]
+                ],
+                [
+                  [
+                    40.0,
+                    -40.0
+                  ],
+                  [
+                    109.28203230275508,
+                    0.0
+                  ],
+                  [
+                    40.0,
+                    40.0
+                  ]
+                ],
+                [
+                  [
+                    -40.0,
+                    -40.0
+                  ],
+                  [
+                    0.0,
+                    -109.28203230275508
+                  ],
+                  [
+                    40.0,
+                    -40.0
+                  ]
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "sample": 9,
+          "stage": 0,
+          "source_index": 50,
+          "file": "square_growing/sample_09.gif",
+          "contact_steps": 17,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "13e8d25ffeef12a3a7ba635ab13fe10c5d64bd22d2d99a811c7762254f546bb2",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 10,
+          "stage": 1,
+          "source_index": 51,
+          "file": "square_growing/sample_10.gif",
+          "contact_steps": 7,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "004d06fbd717ed700c0c33773086ef65f329ebddfad7dff078e60caefc58498b",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": [
+                [
+                  [
+                    -40.0,
+                    40.0
+                  ],
+                  [
+                    -109.28203230275508,
+                    0.0
+                  ],
+                  [
+                    -40.0,
+                    -40.0
+                  ]
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "square_circle_triangle": {
+      "title": "Square + circle becoming triangle",
+      "source": "/scratch/hx2707/CVCourse/curiosity-prederror-contact-run/conf/online/environment/square_circle_triangle.heldout.json",
+      "source_sha256": "606b981c4df7b644278dd67fe2a7e8d79b758afe93ed096e8dd72f89800d1c57",
+      "config_sha256": "0d1c96a82e48a68409add119ef2aa6cd1f8fca19f49294f18e5220c042d95e2e",
+      "samples": [
+        {
+          "sample": 1,
+          "stage": 0,
+          "source_index": 66,
+          "file": "square_circle_triangle/sample_01.gif",
+          "contact_steps": 12,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "ac1e5d7af36478eddb125325008505752c6957005680c1282e5820e0a92f8dc6",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 2,
+          "stage": 1,
+          "source_index": 71,
+          "file": "square_circle_triangle/sample_02.gif",
+          "contact_steps": 13,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "0f1bd90a996850da9f9e191a349fce7a446ef7cc9f56f6ec52ce3b5135ac1094",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "triangle",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 3,
+          "stage": 0,
+          "source_index": 78,
+          "file": "square_circle_triangle/sample_03.gif",
+          "contact_steps": 18,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "af43bddc5f760f360f529dcb9ffdafa410cebd028acad54c178de2a6f3936fee",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 4,
+          "stage": 1,
+          "source_index": 13,
+          "file": "square_circle_triangle/sample_04.gif",
+          "contact_steps": 8,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "8801eeef6db5afd27a18a44b438cec2fb0b1e96704bd8813fa33378047108e0b",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "triangle",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 5,
+          "stage": 0,
+          "source_index": 54,
+          "file": "square_circle_triangle/sample_05.gif",
+          "contact_steps": 13,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "506ec981e9a3ab3b5082620c2beaffedd7d061b8a833504e15ee2fffec75ed84",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 6,
+          "stage": 1,
+          "source_index": 4,
+          "file": "square_circle_triangle/sample_06.gif",
+          "contact_steps": 10,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "96467d59d6c43ba76fe30c0d0f52051ff09c4c2e12602bd5d6708c7871e452eb",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "triangle",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 7,
+          "stage": 0,
+          "source_index": 30,
+          "file": "square_circle_triangle/sample_07.gif",
+          "contact_steps": 6,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "861a67451b4d15d166210047c667d2691b7be50094ee0418882c0a5015d27d19",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 8,
+          "stage": 1,
+          "source_index": 16,
+          "file": "square_circle_triangle/sample_08.gif",
+          "contact_steps": 14,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "d446669865a36e829c76fe3dce00159ab23b30cfa12df5a548212fb75231f025",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "triangle",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 9,
+          "stage": 0,
+          "source_index": 51,
+          "file": "square_circle_triangle/sample_09.gif",
+          "contact_steps": 16,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "891146bdd41095acbe1d0c44c20d376b0dd18cd36cbcbd766e6345c967786cd8",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "circle",
+              "grown": []
+            }
+          ]
+        },
+        {
+          "sample": 10,
+          "stage": 1,
+          "source_index": 9,
+          "file": "square_circle_triangle/sample_10.gif",
+          "contact_steps": 15,
+          "kick_steps": 0,
+          "replay_exact_repeat": true,
+          "reference_hiding_preserves_states": true,
+          "state_sha256": "adc9236b68a3b8171d5ffbe3fe8e2964886442faec98750129b55103a6f8a173",
+          "objects": [
+            {
+              "shape": "square",
+              "grown": []
+            },
+            {
+              "shape": "triangle",
+              "grown": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "files": [
+    "square/sample_01.gif",
+    "square/sample_02.gif",
+    "square/sample_03.gif",
+    "square/sample_04.gif",
+    "square/sample_05.gif",
+    "square/sample_06.gif",
+    "square/sample_07.gif",
+    "square/sample_08.gif",
+    "square/sample_09.gif",
+    "square/sample_10.gif",
+    "square_overview.gif",
+    "square_preview.png",
+    "square_circle/sample_01.gif",
+    "square_circle/sample_02.gif",
+    "square_circle/sample_03.gif",
+    "square_circle/sample_04.gif",
+    "square_circle/sample_05.gif",
+    "square_circle/sample_06.gif",
+    "square_circle/sample_07.gif",
+    "square_circle/sample_08.gif",
+    "square_circle/sample_09.gif",
+    "square_circle/sample_10.gif",
+    "square_circle_overview.gif",
+    "square_circle_preview.png",
+    "square_circle_kick/sample_01.gif",
+    "square_circle_kick/sample_02.gif",
+    "square_circle_kick/sample_03.gif",
+    "square_circle_kick/sample_04.gif",
+    "square_circle_kick/sample_05.gif",
+    "square_circle_kick/sample_06.gif",
+    "square_circle_kick/sample_07.gif",
+    "square_circle_kick/sample_08.gif",
+    "square_circle_kick/sample_09.gif",
+    "square_circle_kick/sample_10.gif",
+    "square_circle_kick_overview.gif",
+    "square_circle_kick_preview.png",
+    "square_growing/sample_01.gif",
+    "square_growing/sample_02.gif",
+    "square_growing/sample_03.gif",
+    "square_growing/sample_04.gif",
+    "square_growing/sample_05.gif",
+    "square_growing/sample_06.gif",
+    "square_growing/sample_07.gif",
+    "square_growing/sample_08.gif",
+    "square_growing/sample_09.gif",
+    "square_growing/sample_10.gif",
+    "square_growing_overview.gif",
+    "square_growing_preview.png",
+    "square_circle_triangle/sample_01.gif",
+    "square_circle_triangle/sample_02.gif",
+    "square_circle_triangle/sample_03.gif",
+    "square_circle_triangle/sample_04.gif",
+    "square_circle_triangle/sample_05.gif",
+    "square_circle_triangle/sample_06.gif",
+    "square_circle_triangle/sample_07.gif",
+    "square_circle_triangle/sample_08.gif",
+    "square_circle_triangle/sample_09.gif",
+    "square_circle_triangle/sample_10.gif",
+    "square_circle_triangle_overview.gif",
+    "square_circle_triangle_preview.png",
+    "render.py",
+    "index.html",
+    "manifest.json",
+    "heldout_samples.zip"
+  ]
+}
