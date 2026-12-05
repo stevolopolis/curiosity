@@ -70,7 +70,9 @@ load and load_steps. Four groups, a subcommand each.
      dots, then their paths through the model steps' ends; each panel with the plan's marks (the
      executed model step thick, the rest thin, a ring at its end). A row CEM did not plan shows
      the agent's path over the next frameskip ** 2 env steps instead, drawn as a plan, labelled
-     in a run that planned elsewhere. Without --cem, one panel: the env;
+     in a run that planned elsewhere. A table without cem_* (record_trajectory off, or a run
+     converted without planned) has no CEM to draw: every row shows its executed path, and
+     nothing says whether CEM planned it. Without --cem, one panel: the env;
    - with --goal, the goal in each panel (orange outlines and agent ring), and a green border
      from the end of the episode's first row that reached it to the episode's end;
    - a red border for KICK_STEPS env steps after each kick (a run's kicks);
@@ -633,7 +635,8 @@ class _Column:
         self.title = title or self.policy
         self.checkpoint = int(self.t["ckpt_step"]) if self.eval else None
         n = len(self.t["step"])
-        self.planned = self.t["planned"]
+        self.planned = self.t["planned"] if "planned" in self.t else np.zeros(n, bool)
+        self.recorded = "cem_pos" in self.t  # CEM's record, to draw; else whether CEM planned
         self.cem = np.cumsum(self.planned) - 1  # row i's cem_* index, where planned
         ep, reached = self.t["episode"], self.t["reached"]
         self.episodes = np.unique(ep)
@@ -812,7 +815,9 @@ class _Video:
             rows += [[("scale", "dot: its score percentile in the call")],
                      [("thick", "executed step"), ("thin", "rest of plan")],
                      [("ring", "plan end"), (None, "path: its model-step ends")]]
-            if not col.planned.all():
+            if not col.recorded:
+                rows.append([(None, f"path: the next {self.fs ** 2} env steps' executed path")])
+            elif not col.planned.all():
                 rows.append([(None, f"no CEM call: the next {self.fs ** 2} env steps' path")])
         if a.chart == "contact":
             rows += [[(None, "contact ratio: share of env steps touching it")],
@@ -889,7 +894,7 @@ class _Video:
             return [_draw(img, None, None, None, goal)]
         if i not in cache:
             agent = col.t["states"][i, 0, :2]
-            if col.planned[i]:
+            if col.recorded and col.planned[i]:
                 k = col.cem[i]
                 pos, score = col.t["cem_pos"][k], col.t["cem_score"][k]
                 cache[i] = (_layer(pos, score, agent, "dots"), _layer(pos, score, agent, "paths"),
@@ -899,7 +904,7 @@ class _Video:
         dots, paths, path, agent = cache[i]
         top = _draw(img, dots, path, agent, goal)
         if dots is None:
-            if col.planned.any():
+            if col.recorded and col.planned.any():
                 _text(top, NO_CALL, 18, 0.4, MUTED, 8)
             return [top, top]
         return [top, _draw(img, paths, path, agent, goal)]

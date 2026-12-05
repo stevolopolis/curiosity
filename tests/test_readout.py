@@ -348,6 +348,31 @@ def test_the_executed_path_stops_where_the_env_restarts(tmp_path):
     assert per_task.executed(0)[:, 0].tolist() == [102 + 2.0 * e for e in range(10)] + [120.0] * 15
 
 
+@pytest.mark.parametrize("planned", ["none", "all"])
+def test_a_run_without_cem_record_draws_every_rows_executed_path(tmp_path, monkeypatch, planned):
+    """A run without cem_*, converted without planned or recorded with record_trajectory off
+    (every row planned): every row draws its executed path; the legend says nothing of calls."""
+    table = _table(4, 4)
+    if planned == "none":
+        del table["planned"]
+    else:
+        table["planned"][:] = True
+    run = _video_run(tmp_path / "run", table)
+    paths, draw = [], R._draw
+
+    def record(frame, layer, path, agent, goal):
+        paths.append(path)
+        return draw(frame, layer, path, agent, goal)
+
+    monkeypatch.setattr(R, "_draw", record)
+    video, _ = R.video(["x.mp4", str(run), "--cem", "--stride", str(FS)])  # a frame per row
+    assert len(list(video.frames(0, video.n))) == 4 and len(paths) == 4
+    assert all(np.array_equal(path, video.col.executed(i)) for i, path in enumerate(paths))
+    labels = [label for row in video.rows for _, label in row]
+    assert "path: the next 25 env steps' executed path" in labels
+    assert not any("CEM call" in label for label in labels)
+
+
 def _border(frame, video, colour):
     """The column's panel has a border of colour all round."""
     box = frame[video.y_panels : video.y_chart, : R.SIZE]
