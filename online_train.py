@@ -186,7 +186,7 @@ def main(cfg: OmegaConf):
     recorder, rows = None, []  # the CEM calls; the trajectory's rows not yet saved
     if hasattr(policy, "cem"):  # a policy without CEM plans no row
         recorder = CEMRecorder(env, preprocessor, frameskip, where, clip=not per_task,
-                               fields=cfg.record_trajectory)
+                               fields=cfg.record_trajectory, horizon=policy.cem.horizon)
         policy.cem.recorder = recorder
 
     config = OmegaConf.to_container(cfg, resolve=True)
