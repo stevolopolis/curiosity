@@ -1,0 +1,8 @@
+# Hanqi's stream replay (online/buffer_hanqi.py's StreamReplayBuffer): each update trains on
+# `windows` windows drawn uniformly from every chunk of the stream so far; the policy still sees
+# the last N chunks since the last break
+_target_: online.buffer_hanqi.StreamReplayBuffer
+replay_buffer: recent66       # the policy's view, chunks(): 'recent<N>', as recent66.yaml
+windows: 64                   # windows per update, as many as recent66's 66 chunks give
+window: 4                     # frames per window: the model's num_hist + num_pred
+seed: ${seed}                 # the draws, from the run's seed
