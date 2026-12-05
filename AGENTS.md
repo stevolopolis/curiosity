@@ -59,6 +59,8 @@ and merged like any other change.
     architecture, which train after each update on its batch, with its loss and optimizer.
     `online_train.py` passes each chunk to a policy's `observe`, and each update's batch to its
     `update`, and logs what they return (the disagreement, the progress, the members' loss).
+    Their CEM, novelty's and empowerment's (`_ScoreCEM` and its subclasses) replay each rollout
+    from a CUDA graph on a GPU, captured once per input shape (`_rollout`).
   - `infogain.py`: `InfoGainPolicy`, CEM maximizing the information gain of a linear-Gaussian
     belief over the input of the predictor's last feed-forward layer (the layer AdaJEPA adapts),
     less an action prior (`action_prior`), after contact play. The belief assumes a frozen

@@ -60,11 +60,13 @@ _ENCODE_FRAMES = 128  # frames per encoder call in PredErrorPolicy: ~15 MB of ac
 
 class _ScoreCEM(CEMPlanner):
     """CEMPlanner that maximizes score_fn(z, a), summed over each rollout's (latent, action)
-    pairs, instead of a goal objective: plan's obs_g is unused."""
+    pairs, instead of a goal objective: plan's obs_g is unused. Its rollouts, and its
+    subclasses', go through _rollout, which replays them from CUDA graphs on a GPU."""
 
     def __init__(self, score_fn, **kwargs):
         super().__init__(objective_fn=None, **kwargs)
         self.score_fn = score_fn
+        self._graphs = {}  # per input shape: the graph, its static inputs and its output
 
     def _rollout_loss(self, z_obs_0, z_obs_g, action, g, step):
         """Minus the summed score of every sample of goals g: (len(g), num_samples)."""
@@ -72,9 +74,43 @@ class _ScoreCEM(CEMPlanner):
         z_0 = {k: v[g].repeat_interleave(n, dim=0) for k, v in z_obs_0.items()}
         act = action.flatten(0, 1)
         with torch.no_grad():
-            i_z_obses, _ = self.wm.rollout(obs_0=None, act=act, z_obs_0=z_0)
+            i_z_obses, _ = self.wm.separate_emb(self._rollout(act, z_0))
             score = self.score_fn(i_z_obses["visual"][:, :-1].flatten(2), act)  # frame t, act t
         return -score.sum(dim=1).view(len(g), n)
+
+    @torch.no_grad()
+    def _rollout(self, act, z_0):
+        """wm.rollout's z from the encoded frames z_0 under the actions act. On a GPU, a replay of
+        the CUDA graph captured at the first call of each input shape: the same kernels on the
+        same weights (the update steps them in place), so the same z, without a launch per
+        kernel. Eager on the CPU, and with the predictor's dropout on, whose draws a replay
+        would not repeat."""
+        if act.device.type != "cuda" or self.wm.predictor.training:
+            return self.wm.rollout(obs_0=None, act=act, z_obs_0=z_0)[1]
+        key = (act.shape, *(v.shape for v in z_0.values()))
+        if key not in self._graphs:
+            self._graphs[key] = self._capture(act, z_0)
+        graph, static_act, static_z, z = self._graphs[key]
+        static_act.copy_(act)
+        for k, v in z_0.items():
+            static_z[k].copy_(v)
+        graph.replay()
+        return z.clone()  # the next replay overwrites z
+
+    def _capture(self, act, z_0):
+        """A CUDA graph of wm.rollout on static copies of act and z_0, after warm-up runs on a
+        side stream, as torch.cuda.graph asks: the graph, its static inputs and its output z."""
+        static_act, static_z = act.clone(), {k: v.clone() for k, v in z_0.items()}
+        side = torch.cuda.Stream()
+        side.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(side):
+            for _ in range(3):
+                self.wm.rollout(obs_0=None, act=static_act, z_obs_0=static_z)
+        torch.cuda.current_stream().wait_stream(side)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            z = self.wm.rollout(obs_0=None, act=static_act, z_obs_0=static_z)[1]
+        return graph, static_act, static_z, z
 
 
 class _PredictionScoreCEM(_ScoreCEM):
@@ -109,7 +145,7 @@ class _PredictionScoreCEM(_ScoreCEM):
 
     def _rollout_score(self, z_0, act):
         """score_fn of each predicted token: (samples, horizon)."""
-        _, z = self.wm.rollout(obs_0=None, act=act, z_obs_0=z_0)
+        z = self._rollout(act, z_0)
         return self.score_fn(self.wm.visual_prop(z[:, -self.horizon :]).flatten(2))
 
 
@@ -119,7 +155,7 @@ class _WindowScoreCEM(_PredictionScoreCEM):
 
     def _rollout_score(self, z_0, act):
         """score_fn of each predicted token: (samples, horizon)."""
-        _, z = self.wm.rollout(obs_0=None, act=act, z_obs_0=z_0)
+        z = self._rollout(act, z_0)
         return self.score_fn(z, self.horizon)
 
 
