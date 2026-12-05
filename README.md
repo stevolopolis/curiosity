@@ -173,7 +173,7 @@ frames = run:  (L, j) for L in steps for j < frameskip      # row L's states[j]
                                                   # holding its last row's end after it
 for each frame:
     env = the state placed in its row's stage's world  # no physics step; the fixed target hidden
-    --cem: the row's CEM candidates by score percentile: end dots, paths; the plan's marks
+    --cem: the row's CEM candidates' paths by score percentile; the plan's marks
            (a row CEM did not plan: the agent's executed path over the next 25 env steps)
     --goal: the goal's outlines; a green border from the reaching row's end to the episode's end
     a red border for 25 env steps after a kick

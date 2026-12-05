@@ -15,8 +15,8 @@
    states, holding its last row's end past it, so two evals rendered apart stitch into the
    slot-aligned grid; a row's executed path, stopping where the env restarts; the green border
    from the end of the row that reached the goal to its episode's end, the red one for 25 env
-   steps after a kick; and the candidates in ascending score rank, the best on top, one off the
-   panel or not finite skipped;
+   steps after a kick; with --cem one env panel: a planned row's candidates' paths in ascending
+   score rank, the best on top, one not finite skipped, and the plan's marks;
 3. the distance to the goal: the env's success check's own;
 4. images and videos stitched into a grid, a short video holding its last frame, a missing input
    a blank cell.
@@ -272,15 +272,17 @@ def _table(n, episode_len, reached=(), kicks=(), x0=100, eval_=False):
     return table
 
 
-def _video_run(path, table, eval_=False, reset="never", max_iter=None):
+def _video_run(path, table, eval_=False, reset="never", max_iter=None, cem=None):
     """A square world's run dir: its config, and the table as its trajectory (as an eval's
-    success/step10.npz: that file's path; with max_iter, a variant's that sets it)."""
+    success/step10.npz: that file's path; with max_iter, a variant's that sets it); cem: {row:
+    its cem_* fields}."""
     (path / ".hydra").mkdir(parents=True)
     cfg = {"seed": 0, "policy": {"name": "contact"}, "environment": SQUARE, "reset": reset}
     (path / ".hydra" / "config.yaml").write_text(yaml.safe_dump(cfg))
     env = {"name": "pushobj", "args": [], "kwargs": {"with_velocity": True, "with_target": True}}
     (path / "hydra.yaml").write_text(yaml.safe_dump({"env": env, "frameskip": FS}))
-    rows = [{k: v[i] for k, v in table.items()} for i in range(len(table["step"]))]
+    rows = [{k: v[i] for k, v in table.items()} | (cem or {}).get(i, {})
+            for i in range(len(table["step"]))]
     if not eval_:
         save_trajectory(path, rows)
         return path
@@ -373,6 +375,36 @@ def test_a_run_without_cem_record_draws_every_rows_executed_path(tmp_path, monke
     assert not any("CEM call" in label for label in labels)
 
 
+def test_a_cem_frame_draws_the_candidates_paths_in_one_panel(tmp_path, monkeypatch):
+    """With --cem, one env panel, SIZE px between the title and the chart: a planned row's
+    candidates' paths and its plan's marks; a row CEM did not plan, its executed path."""
+    table = _table(2, 2)
+    table["planned"][0] = True
+    cem = {"cem_objective": "policy/contact", "cem_score": np.float32([[0, 1, 2]]),
+           "cem_pos": np.tile(np.float16([400, 100]), (1, 3, FS, 1)),  # to (400, 100) from x 100
+           "cem_plan": np.zeros((FS, 2 * FS), np.float32),
+           "cem_plan_path": np.full((FS * FS, 2), 300, np.float32)}
+    run = _video_run(tmp_path / "run", table, cem={0: cem})
+    calls, draw = [], R._draw
+
+    def record(*args):
+        calls.append((args, draw(*args)))
+        return calls[-1][1]
+
+    monkeypatch.setattr(R, "_draw", record)
+    video, _ = R.video(["x.mp4", str(run), "--cem", "--stride", str(FS)])  # a frame per row
+    frames = list(video.frames(0, video.n))
+    assert video.y_chart - video.y_panels == R.SIZE and len(calls) == len(frames) == 2
+    for frame, (_, img) in zip(frames, calls):
+        assert (frame[video.y_panels : video.y_chart] == img).all()
+    (_, layer, path, _, _), _ = calls[0]
+    y, x = np.round(np.array([100, 250]) * R.SIZE / R.ARENA_PX).astype(int)
+    assert layer[y, x, 3] < 1 and np.array_equal(path, cem["cem_plan_path"])  # a path's middle
+    (_, layer, path, _, _), _ = calls[1]
+    assert layer is None and np.array_equal(path, video.col.executed(1))
+    assert video.rows[0] == [("scale", "path: its score percentile in the call")]
+
+
 def _border(frame, video, colour):
     """The column's panel has a border of colour all round."""
     box = frame[video.y_panels : video.y_chart, : R.SIZE]
@@ -402,15 +434,15 @@ def test_the_contact_chart_is_the_share_of_env_steps_touching(tmp_path):
                            / (e - np.maximum(e - 10, 0)), equal_nan=True)
 
 
-def test_candidates_go_in_ascending_score_and_off_the_panel_are_skipped():
-    pos = np.full((1, 5, 1, 2), 256, np.float16)  # candidates ending at the panel's centre
+def test_candidates_go_in_ascending_score_and_unfinite_ones_are_skipped():
+    pos = np.full((1, 5, 1, 2), (384, 256), np.float16)  # paths across the panel's centre
     score = np.array([[2.0, 3.0, 1.0, 0.0, -1.0]], np.float32)
-    pos[0, 3], pos[0, 4] = -40, np.nan  # off the panel; not finite
-    c, a = R.SIZE // 2, R.OPACITY * R._stamp()[3, 3]  # the centre's px; a dot's opacity there
-    for kind in ("dots", "paths"):
-        R._layer(pos, score, np.full(2, 256.0), kind)  # draws, skipping the last two
-    layer = R._layer(pos, score, np.zeros(2), "dots")
+    pos[0, 3], pos[0, 4] = -40, np.nan  # off the panel, away from the centre; not finite
+    agent, c = np.array([128.0, 256.0]), R.SIZE // 2  # the centre's px
+    a = 1 - R._layer(pos[:, :1], score[:, :1], agent)[c, c, 3]  # a path's opacity there
+    layer = R._layer(pos, score, agent)
     r = R._ramp(np.array([3, 4, 5]) / 5)  # the drawn three's colours, ascending rank
+    assert a > 0
     want = (r[0] * a * (1 - a) + r[1] * a) * (1 - a) + r[2] * a
     assert np.allclose(layer[c, c], [*want, (1 - a) ** 3])
 

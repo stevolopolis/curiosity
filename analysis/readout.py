@@ -65,15 +65,15 @@ load and load_steps. Four groups, a subcommand each.
      or the goal and env step;
    - the title: <policy>, seed <s>; with --goal, <policy> (<reached> / <episodes>) over the
      episodes so far, the seed on the right. <path>=<title> puts the title for the policy;
-   - the env: with --cem two panels, the row's CEM candidates (its cem_* fields) drawn in
-     ascending score rank over the frame, coloured by their percentile in the call: their end
-     dots, then their paths through the model steps' ends; each panel with the plan's marks (the
-     executed model step thick, the rest thin, a ring at its end). A row CEM did not plan shows
-     the agent's path over the next frameskip ** 2 env steps instead, drawn as a plan, labelled
-     in a run that planned elsewhere. A table without cem_* (record_trajectory off, or a run
-     converted without planned) has no CEM to draw: every row shows its executed path, and
-     nothing says whether CEM planned it. Without --cem, one panel: the env;
-   - with --goal, the goal in each panel (orange outlines and agent ring), and a green border
+   - the env: with --cem, the row's CEM candidates (its cem_* fields) drawn in ascending score
+     rank over the frame, coloured by their percentile in the call: their paths through the
+     model steps' ends, with the plan's marks (the executed model step thick, the rest thin, a
+     ring at its end). A row CEM did not plan shows the agent's path over the next
+     frameskip ** 2 env steps instead, drawn as a plan, labelled in a run that planned
+     elsewhere. A table without cem_* (record_trajectory off, or a run converted without
+     planned) has no CEM to draw: every row shows its executed path, and nothing says whether
+     CEM planned it. Without --cem, the env alone;
+   - with --goal, the goal in the env (orange outlines and agent ring), and a green border
      from the end of the episode's first row that reached it to the episode's end;
    - a red border for KICK_STEPS env steps after each kick (a run's kicks);
    - the chart, with a cursor at the frame: --chart contact (runs), per object, the share of env
@@ -161,7 +161,6 @@ GREEN, RED, BORDER = (0, 160, 60), (220, 30, 30), 4  # the reached goal's, a kic
 LINES = {"agent": "#2a78d6", 0: "#e34948", 1: "#6250d6"}  # the distance lines, by object
 RAMP = np.array([[253, 226, 207], [248, 172, 128], [244, 114, 48], [196, 74, 14],
                  [122, 40, 4]], np.float64)  # the candidates' one-hue ramp, light to dark (RGB)
-RADIUS, OPACITY = 2.0 * SIZE / 448, 0.85  # px, a dot's radius; its opacity at its centre
 LINE_OPACITY = 0.25  # a candidate path's opacity, a 1-px AA line
 KICK_STEPS = 25  # env steps a kick's border shows
 NO_CALL = "no CEM call yet: executed path"
@@ -464,44 +463,23 @@ def _ramp(t):
     return RAMP[i] * (1 - f) + RAMP[i + 1] * f
 
 
-def _stamp():
-    """A dot's coverage (k, k) in [0, 1], centred on the middle pixel: a disc drawn with
-    cv2.LINE_AA at 8x and area-averaged down (cv2's AA disc at r ~ 2 px is lopsided)."""
-    k = 2 * int(np.ceil(RADIUS)) + 3
-    img = np.zeros((8 * k, 8 * k), np.uint8)
-    c = int(round((8 * k / 2 - 0.5) * 16))
-    cv2.circle(img, (c, c), int(round(RADIUS * 8 * 16)), 255, -1, cv2.LINE_AA, 4)
-    return cv2.resize(img / 255.0, (k, k), interpolation=cv2.INTER_AREA)
-
-
-def _layer(pos, score, agent, kind):
+def _layer(pos, score, agent):
     """A CEM call's candidates (pos (iters, samples, T, 2) px, score (iters, samples)) as a layer
-    (SIZE, SIZE, 4) for the frame: colour, then transmittance. In ascending score rank, ties by
-    index, so the best lie on top; each coloured by its percentile in the call. dots: a dot at
-    each candidate's end; paths: a polyline from the agent through each model step's end. A
-    candidate wholly off the panel, or not finite, is skipped: the eval plans without the arena
-    clip, so its candidates can land far outside."""
+    (SIZE, SIZE, 4) for the frame: colour, then transmittance. Each a polyline from the agent
+    through its model steps' ends, in ascending score rank, ties by index, so the best lie on
+    top; each coloured by its percentile in the call. A candidate not finite is skipped, and one
+    leaving the panel is cut at its edge: the eval plans without the arena clip, so its
+    candidates can land far outside."""
     r = (rankdata(score.ravel()) / score.size).ravel()
     order = np.argsort(r, kind="stable")
     colours = np.c_[_ramp(r[order]), np.zeros(len(order))]
     ends = pos.reshape(-1, *pos.shape[-2:]).astype(np.float64)[order]
     finite = np.isfinite(ends).all((1, 2))
-    if kind == "paths":
-        ends = np.concatenate([np.broadcast_to(agent, (len(ends), 1, 2)), ends], 1)
+    ends = np.concatenate([np.broadcast_to(agent, (len(ends), 1, 2)), ends], 1)
     with np.errstate(invalid="ignore"):
         pts = np.round(ends * (SIZE / ARENA_PX)).astype(np.int32)
     img = np.zeros((SIZE, SIZE, 4))
     img[..., 3] = 1
-    if kind == "dots":
-        stamp = _stamp()
-        h = len(stamp) // 2
-        for (x, y), c, ok in zip(pts[:, -1], colours, finite):
-            y0, y1 = max(y - h, 0), min(y + h + 1, SIZE)
-            x0, x1 = max(x - h, 0), min(x + h + 1, SIZE)
-            if ok and y1 > y0 and x1 > x0:
-                a = OPACITY * stamp[y0 - y + h : y1 - y + h, x0 - x + h : x1 - x + h, None]
-                img[y0:y1, x0:x1] = img[y0:y1, x0:x1] * (1 - a) + c * a
-        return img
     for p, c, ok in zip(pts, colours, finite):
         x0, y0 = np.maximum(p.min(0) - 2, 0)
         x1, y1 = np.minimum(p.max(0) + 3, SIZE)
@@ -757,8 +735,7 @@ def _mark(img, mark, x, y):
     if mark == "scale":  # the candidates' colour scale, 0 to 100
         _text(img, "0", y, 0.36, MUTED, x)
         x += 10
-        bar = 255 * (1 - OPACITY) + _ramp(np.linspace(0, 1, 60)) * OPACITY
-        img[y - 9 : y - 1, x : x + 60] = np.round(bar)[None].astype(np.uint8)
+        img[y - 9 : y - 1, x : x + 60] = np.round(_ramp(np.linspace(0, 1, 60))).astype(np.uint8)
         _text(img, "100", y, 0.36, MUTED, x + 64)
         return x + 70 + _text_w("100", 0.36)
     if mark in ("thick", "thin"):  # a plan's executed model step, its rest
@@ -787,7 +764,7 @@ class _Video:
         stage_ = int(col.t["stage"][first])  # the shapes the charts name: the first frame's
         self.objects = [o["shape"] for o in stage_world(col.env_cfg, stage_)["objects"]]
         self.y_panels = HEADER + TITLE
-        self.y_chart = self.y_panels + (2 if args.cem else 1) * SIZE
+        self.y_chart = self.y_panels + SIZE
         chart, n = 0, len(self.objects)
         if args.chart == "contact":
             chart = TOP + n * CHART_PH[n] + (n - 1) * GAP + BOTTOM
@@ -812,7 +789,7 @@ class _Video:
         """The legend's rows, by what the frames draw: each a list of (mark, label)."""
         a, col, rows = self.a, self.col, []
         if a.cem:
-            rows += [[("scale", "dot: its score percentile in the call")],
+            rows += [[("scale", "path: its score percentile in the call")],
                      [("thick", "executed step"), ("thin", "rest of plan")],
                      [("ring", "plan end"), (None, "path: its model-step ends")]]
             if not col.recorded:
@@ -885,29 +862,26 @@ class _Video:
         pa.xticks(img, list(range(0, self.S + 1, 25)))
         return img
 
-    def _panels(self, i, img, cache):
-        """The panels at row i's frame img: with --cem, the candidates' dots and paths (the
-        row's layers drawn once, kept in cache) or the executed path; else the env."""
+    def _panel(self, i, img, cache):
+        """The env at row i's frame img: with --cem, the candidates' paths (the row's layer
+        drawn once, kept in cache) or the executed path; else the env alone."""
         col = self.col
         goal = col.goal_shapes(i) if self.a.goal else None
         if not self.a.cem:
-            return [_draw(img, None, None, None, goal)]
+            return _draw(img, None, None, None, goal)
         if i not in cache:
             agent = col.t["states"][i, 0, :2]
             if col.recorded and col.planned[i]:
                 k = col.cem[i]
-                pos, score = col.t["cem_pos"][k], col.t["cem_score"][k]
-                cache[i] = (_layer(pos, score, agent, "dots"), _layer(pos, score, agent, "paths"),
-                            col.t["cem_plan_path"][k], agent)
+                layer = _layer(col.t["cem_pos"][k], col.t["cem_score"][k], agent)
+                cache[i] = layer, col.t["cem_plan_path"][k], agent
             else:
-                cache[i] = None, None, col.executed(i), agent
-        dots, paths, path, agent = cache[i]
-        top = _draw(img, dots, path, agent, goal)
-        if dots is None:
-            if col.recorded and col.planned.any():
-                _text(top, NO_CALL, 18, 0.4, MUTED, 8)
-            return [top, top]
-        return [top, _draw(img, paths, path, agent, goal)]
+                cache[i] = None, col.executed(i), agent
+        layer, path, agent = cache[i]
+        panel = _draw(img, layer, path, agent, goal)
+        if layer is None and col.recorded and col.planned.any():
+            _text(panel, NO_CALL, 18, 0.4, MUTED, 8)
+        return panel
 
     def _frame(self, base, header, i, j, x, plots, cache):
         """The frame of row i's state j (j = frameskip: the row's end), the cursor at x."""
@@ -915,9 +889,7 @@ class _Video:
         _text(frame, header[0], 16, 0.45)
         _text(frame, header[1], 33, 0.4, MUTED)
         img = col.render(i, col.t["states"][i, j])
-        for k, panel in enumerate(self._panels(i, img, cache)):
-            y0 = self.y_panels + k * SIZE
-            frame[y0 : y0 + SIZE] = panel
+        frame[self.y_panels : self.y_chart] = self._panel(i, img, cache)
         border = bool(col.before[i] or (j == self.fs and col.t["reached"][i]))
         frame[HEADER : self.y_panels] = self._title(i, border)
         h = self.y_chart - self.y_panels
