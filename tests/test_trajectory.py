@@ -537,6 +537,16 @@ def test_a_shrinking_call_pads_its_iterations_to_the_horizon():
     assert np.isinf(table["cem_dns"]).any()  # the saved dtype keeps the inf
 
 
+def test_a_full_width_call_beside_a_shrinking_one_gets_its_horizons():
+    env = SimpleNamespace(sim_hz=100, control_hz=10, k_p=100, k_v=20, action_scale=100)
+    rec = CEMRecorder(env, _preprocessor(), FRAMESKIP, lambda: (3, np.zeros((3, 4))), clip=True,
+                      horizon=4)
+    _shrinking_call(rec, extras=False, horizons=(4, 4))
+    _shrinking_call(rec, extras=False, horizons=(4, 2))
+    log = stack(rec.pop())
+    assert log["cem_horizon"].tolist() == [[4, 4]] * 2 + [[4, 2]] * 2
+
+
 def test_a_call_at_one_horizon_without_extras_logs_the_old_fields_alone():
     env = SimpleNamespace(sim_hz=100, control_hz=10, k_p=100, k_v=20, action_scale=100)
     proprio = np.zeros((3, 4))

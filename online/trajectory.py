@@ -215,7 +215,12 @@ def _pad(action, width):
 
 def stack(rows):
     """The rows as one table: each field stacked over the rows that hold it (cem_*: the planned
-    rows)."""
+    rows). Where some recorded rows hold cem_horizon and others not (a call without a shorter
+    iteration), those others get their full width, so cem_horizon[j] stays planned row j's."""
+    if any("cem_horizon" in row for row in rows):
+        full = lambda pos: np.full(pos.shape[0], pos.shape[2], np.int32)  # noqa: E731
+        rows = [{**row, "cem_horizon": full(row["cem_pos"])}
+                if "cem_pos" in row and "cem_horizon" not in row else row for row in rows]
     keys = dict.fromkeys(k for row in rows for k in row)
     return {k: np.stack([row[k] for row in rows if k in row]) for k in keys}
 
