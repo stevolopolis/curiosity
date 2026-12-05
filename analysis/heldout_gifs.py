@@ -86,31 +86,44 @@ def save_gif(frames, path, durations):
         assert check.size == frames[0].size
 
 
-def individual(frame, title, label, t, contact, kick):
-    canvas = Image.new("RGB", (448, 554), "white")
+def endpoint(canvas, frame, xy, size, label, color):
+    x, y = xy
+    d = ImageDraw.Draw(canvas)
+    d.text((x, y), label, font=font(14, True), fill=color)
+    picture = Image.fromarray(frame).resize((size, size), Image.Resampling.NEAREST)
+    canvas.paste(picture, (x, y + 24))
+    d.rectangle((x, y + 24, x + size - 1, y + 24 + size - 1), outline=color, width=3)
+
+
+def individual(frame, start, stop, title, label, t, contact, kick):
+    canvas = Image.new("RGB", (736, 360), "white")
     d = ImageDraw.Draw(canvas)
     d.text((12, 10), title, font=font(17, True), fill="#152231")
     d.text((12, 36), label, font=font(15), fill="#465362")
-    canvas.paste(Image.fromarray(frame).resize((448, 448), Image.Resampling.NEAREST), (0, 64))
+    endpoint(canvas, start, (12, 64), 224, "START | 0.0 s", "#1769c2")
+    endpoint(canvas, frame, (256, 64), 224, f"MOTION | {t:.1f} s", "#465362")
+    endpoint(canvas, stop, (500, 64), 224, "STOP | 2.5 s", "#c83232")
     status = "KICK" if kick else "contact" if contact else "no contact"
     d.text(
-        (12, 519),
-        f"t = {t:.1f} s   |   {status}   |   1x speed",
-        font=font(15),
+        (12, 328),
+        f"{status} | 1x speed | Stop is the observed endpoint, not an assigned goal",
+        font=font(14),
         fill="#aa3b08" if kick else "#465362",
     )
     return canvas
 
 
-def tile(frame, sample, stage, source, contact, kick):
-    canvas = Image.new("RGB", (256, 312), "white")
+def tile(frame, start, stop, sample, stage, source, contact, kick):
+    canvas = Image.new("RGB", (256, 444), "white")
     d = ImageDraw.Draw(canvas)
     d.text((10, 7), f"Sample {sample:02d}  |  stage {stage}", font=font(15, True), fill="#152231")
     d.text((10, 29), f"held-out index {source}", font=font(13), fill="#64717f")
     canvas.paste(Image.fromarray(frame), (16, 52))
     status = "KICK" if kick else "agent-object contact" if contact else "no contact"
-    d.text((10, 284), status, font=font(13), fill="#aa3b08" if kick else "#64717f")
-    d.rectangle((0, 0, 255, 311), outline="#e3e8ed")
+    d.text((10, 282), status, font=font(13), fill="#aa3b08" if kick else "#64717f")
+    endpoint(canvas, start, (16, 307), 104, "START 0.0 s", "#1769c2")
+    endpoint(canvas, stop, (136, 307), 104, "STOP 2.5 s", "#c83232")
+    d.rectangle((0, 0, 255, 443), outline="#e3e8ed")
     return canvas
 
 
@@ -128,7 +141,9 @@ manifest = {
     "fps": 10,
     "duration_note": "25 actions = 2.5 simulated seconds. GIF holds first frame 0.4 s "
     "and final frame 0.6 s; total loop 3.4 s.",
-    "legend": "Blue: agent; gray: movable objects. No goal is assigned to these clips.",
+    "legend": "Blue border/label: start; red border/label: observed stop. "
+    "Blue disk: agent; gray: movable objects. No goal is assigned to these clips.",
+    "endpoint_panels": {"start_frame": 0, "stop_frame": 25, "persistent": True},
     "environments": {},
     "files": [],
 }
@@ -175,7 +190,7 @@ for env_index, (name, title) in enumerate(ENVIRONMENTS.items()):
         durations = [400] + [100] * 24 + [600]
         label = f"Sample {i+1:02d} | stage {stage} | held-out index {source_index}"
         rendered = [
-            individual(frame, title, label, k / 10, contacts[k], kicks[k])
+            individual(frame, frames[0], frames[-1], title, label, k / 10, contacts[k], kicks[k])
             for k, frame in enumerate(frames)
         ]
         path = dest / f"sample_{i+1:02d}.gif"
@@ -197,21 +212,22 @@ for env_index, (name, title) in enumerate(ENVIRONMENTS.items()):
         manifest["files"].append(record["file"])
     overview = []
     for f in range(26):
-        canvas = Image.new("RGB", (1280, 710), "#f4f7fa")
+        canvas = Image.new("RGB", (1280, 966), "#f4f7fa")
         d = ImageDraw.Draw(canvas)
         d.text((16, 9), title + " — 10 held-out motion clips", font=font(23, True), fill="#152231")
         d.text(
             (16, 42),
-            f"Blue = agent | gray = objects | no assigned goal | t = {f/10:.1f} s | 1x speed",
+            f"Blue border = start | red border = stop | no assigned goal | t = {f/10:.1f} s",
             font=font(16),
             fill="#465362",
         )
         for i, (frames, contacts, kicks, record) in enumerate(clips):
             canvas.paste(
                 tile(
-                    frames[f], i + 1, record["stage"], record["source_index"], contacts[f], kicks[f]
+                    frames[f], frames[0], frames[-1], i + 1, record["stage"],
+                    record["source_index"], contacts[f], kicks[f]
                 ),
-                ((i % 5) * 256, 78 + (i // 5) * 312),
+                ((i % 5) * 256, 78 + (i // 5) * 444),
             )
         overview.append(canvas)
     grid = OUT / f"{name}_overview.gif"
@@ -265,7 +281,9 @@ summary{cursor:pointer;padding:18px 0;font-weight:600}figcaption{color:#526170;f
 </style><h1>Held-out motion samples</h1><p>
 50 original held-out action sequences: 10 per environment, sampled across all curriculum stages.
 These are prediction-loss evaluation clips, not trained-policy rollouts or planning-success tasks.
-Stages are fixed within each clip.</p><p>Blue = agent; gray = movable objects.
+Stages are fixed within each clip.</p><p>Blue borders and labels mark the start state;
+red borders and labels mark the observed stop state. Both stay visible during motion.
+The blue disk is the agent; gray shapes are movable objects.
 The fixed reference marker is hidden. These clips have no assigned goal:
 they replay saved actions from a saved start state. Each clip contains 2.5 seconds of motion
 at real speed, with short holds at the endpoints. Source indices are zero-based.
