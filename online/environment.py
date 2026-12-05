@@ -17,7 +17,9 @@ A stage is the world between two curriculum changes. A state is the agent's xy, 
 angle per object, then the agent's velocity, as the env's state; a grown object's pose is its
 body frame's, the setup object's own.
 
-validate() checks a world before a run uses it: online_train.py and online_eval.py call it."""
+validate() checks a world before a run uses it: online_train.py and online_eval.py call it.
+In a world that never resets, the online loop keeps the objects inside the walls (WALLS): put_back
+moves each escaped object back (escape_shift)."""
 
 import itertools
 import json
@@ -36,7 +38,6 @@ from shapely.ops import nearest_points, unary_union
 
 from env.pusht.pusht_env import PushTEnv, pymunk_to_shapely
 from env.pusht.pusht_wrapper import PushTWrapper
-from online.policies import ARENA, WALL_WIDTH, WALLS, wall_shift
 
 ENV_DIR = Path(__file__).resolve().parents[1] / "conf" / "online" / "environment"
 PARTS = ("name", "setup", "curriculum", "collector", "goals", "heldout")
@@ -47,6 +48,9 @@ CONTACT_PX = 5.0  # px the agent, or an object, may sink into an object: contact
 AGENT_RADIUS = 15  # px, as PushTEnv._setup builds the agent
 EPISODE_SEED = 0  # the env seed collect.py plays each episode with, and its replays: kicks replay
 OBJECT_FIELDS = {"shape", "kick"}
+WALLS = (7.0, 504.0)  # inner faces of the arena walls, px
+WALL_WIDTH = 4.0  # the walls' thickness: segments at 5 and 506 px, of radius 2
+ARENA = (25.0, 487.0)  # agent-centre bounds: the walls less the agent's radius (15) and 3 px
 
 
 def load(env_cfg, part):
@@ -340,3 +344,50 @@ def _is_shape(shape):
     except ValueError:
         return False
     return True
+
+
+def put_back(env):
+    """Move each object (env.blocks) that escape_shift finds outside the walls back inside,
+    keeping its angle, and by the same shift each object it would land in (deeper than
+    WALL_WIDTH), so the moved ones keep their layout and the physics pushes none apart. Returns
+    [(object index, shift)], empty if none escaped."""
+    shifts = []
+    for i, block in enumerate(env.blocks):
+        shift = escape_shift(block)
+        moving = [] if shift is None else [i]
+        while moving:  # move the object, then each one it lands in
+            j = moving.pop()
+            env.blocks[j].position += tuple(shift)
+            env.space.reindex_shapes_for_body(env.blocks[j])  # reindex: frames show the new pose
+            shifts.append((j, shift))
+            moving += _landed_in(env, j, [k for k, _ in shifts] + moving)
+    return shifts
+
+
+def _landed_in(env, j, moved):
+    """The objects not in moved that object j overlaps by more than WALL_WIDTH px."""
+    footprints = [pymunk_to_shapely(b, b.shapes) for b in env.blocks]
+    inner = footprints[j].buffer(-WALL_WIDTH)
+    return [k for k, f in enumerate(footprints) if k not in moved and inner.intersects(f)]
+
+
+def escape_shift(block):
+    """If a vertex of the block (a body) is outside the walls (past an outer face), the smallest
+    translation that puts every vertex back inside the inner faces; else None. A resting contact
+    sits about 0.1 px inside a wall (pymunk's collision slop), and hard pushes go deeper and
+    recover."""
+    shift = wall_shift(_block_vertices(block))
+    return shift if np.abs(shift).max() > WALL_WIDTH else None
+
+
+def wall_shift(verts):
+    """The smallest translation that puts every vertex (n, 2) inside the walls' inner faces: zero
+    when they all are."""
+    return np.maximum(WALLS[0] - verts.min(0), 0) + np.minimum(WALLS[1] - verts.max(0), 0)
+
+
+def _block_vertices(block):
+    """The block's outline points, px: a polygon's vertices, as pymunk holds them; a circle's,
+    its footprint's 64."""
+    geom = pymunk_to_shapely(block, block.shapes)
+    return np.array([xy for g in geom.geoms for xy in g.exterior.coords[:-1]])  # open rings

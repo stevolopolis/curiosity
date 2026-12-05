@@ -61,7 +61,7 @@ and merged like any other change.
   - `policies.py`: the data-collection policies: `GoalPolicy` (CEM toward the target's goal
     frame), `RandomPolicy`, `ContactPolicy` (scripted contact play: pick an object, go behind
     it, push it, repeat). In a never-reset world, `arena_projection` makes CEM plan only the
-    actions the env executes, and `put_back` moves each object pushed out through a wall back.
+    actions the env executes.
     `max_action` (px; null, the default, is off) caps each env action a planning policy samples,
     plans or draws at random (`cap_projection`, before the arena clip); the eval stays uncapped.
   - `curiosity.py`: exploration policies, CEM on a learned intrinsic score (`PredErrorPolicy`),
@@ -87,7 +87,8 @@ and merged like any other change.
     windows drawn from the whole stream per update (`buffer/stream_replay_hanqi.yaml`, its frames
     kept on the GPU; #45). The decoder never trains.
   - `environment.py`: the environment standard: reads an environment's goal and held-out files,
-    and `validate`, which `online_train.py` and `online_eval.py` run first.
+    and `validate`, which `online_train.py` and `online_eval.py` run first. In a never-reset
+    world, `put_back` moves each object pushed out through a wall back.
   - `collect.py`: writes an environment's goal and held-out files from its collector's play.
   - `stream.py`: the stream's targets, drawn from the environment's train goals, and the
     held-out segments' replay.

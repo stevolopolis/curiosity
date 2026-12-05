@@ -12,7 +12,7 @@ from shapely.geometry import Point
 
 from env.pusht.pusht_env import PushTEnv, pymunk_to_shapely
 from env.pusht.pusht_wrapper import PushTWrapper
-from online.policies import escape_shift, put_back
+from online.environment import escape_shift, put_back
 
 OBJECTS = [{"shape": "square"}, {"shape": "circle"}]
 STATE = np.array([100, 420, 150, 160, 0.3, 350, 300, 1.0, 0, 0], np.float32)  # apart, at rest

@@ -11,8 +11,9 @@ from shapely.geometry import Point, Polygon
 
 from env.pusht.pusht_env import pymunk_to_shapely
 from env.pusht.pusht_wrapper import PushTWrapper
-from online.environment import AGENT_RADIUS, ENV_DIR, clear_change, stage, stage_world
-from online.policies import ARENA, WALLS
+from online.environment import (
+    AGENT_RADIUS, ARENA, ENV_DIR, WALLS, clear_change, stage, stage_world,
+)
 from online.stream import stream_targets
 
 TRIANGLE_ENV = OmegaConf.load(ENV_DIR / "square_circle_triangle.yaml")

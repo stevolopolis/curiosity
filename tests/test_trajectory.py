@@ -54,9 +54,9 @@ from env.pusht.pusht_wrapper import PushTWrapper
 from env.venv import SubprocVectorEnv
 from models.proprio import ProprioceptiveEmbedding
 from models.visual_world_model import VWorldModel
-from online.environment import ENV_DIR, stage_world
+from online.environment import ENV_DIR, put_back, stage_world
 from online.evals import heldout_losses, wm_losses
-from online.policies import _agent_path, put_back
+from online.policies import _agent_path
 from online.stream import probe_segments
 from online.success_eval import make_workspace, replay_goal_latent_dist, success_eval
 from online.trajectory import (
@@ -610,13 +610,13 @@ def _probe(path):
     as JSON at path."""
     import wandb
 
-    import online.policies
+    import online.environment
     from online.curiosity import PredErrorPolicy
 
     probe = {"wandb": [], "put_back": [], "estimates": []}
     atexit.register(lambda: Path(path).write_text(json.dumps(probe)))
     real_init, real_train = wandb.init, PredErrorPolicy._train
-    real_put_back = online.policies.put_back
+    real_put_back = online.environment.put_back
 
     def init(*args, **kwargs):
         run = real_init(*args, **kwargs)
@@ -633,7 +633,7 @@ def _probe(path):
         real_train(self)
         probe["estimates"].append((action, float(self._stats[LOG_Z_LOSS])))
 
-    wandb.init, online.policies.put_back, PredErrorPolicy._train = init, put_back_, train
+    wandb.init, online.environment.put_back, PredErrorPolicy._train = init, put_back_, train
 
 
 if __name__ == "__main__":  # online_train.py with the tiny world model, as the runs fixture runs it

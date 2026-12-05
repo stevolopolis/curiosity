@@ -12,8 +12,7 @@ from shapely.geometry import Point, Polygon, box
 from shapely.ops import unary_union
 
 from env.pusht.pusht_wrapper import PushTWrapper
-from online.environment import AGENT_RADIUS, ENV_DIR, clear_change, stage_world
-from online.policies import ARENA, WALLS
+from online.environment import AGENT_RADIUS, ARENA, ENV_DIR, WALLS, clear_change, stage_world
 
 SQUARE_GROWING = OmegaConf.load(ENV_DIR / "square_growing.yaml")
 SIDE = 80.0  # px: the square's side at the env's scale 40

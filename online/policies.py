@@ -7,8 +7,8 @@ action_dim, seed, arena_clip, max_action); each policy takes the ones it needs a
 through **kwargs.
 
 In a world that never resets, the online loop also keeps the agent and the objects in the arena:
-clip_to_arena clips any policy's action, and put_back moves each escaped object back
-(escape_shift).
+clip_to_arena clips any policy's action, and online/environment.py's put_back moves each escaped
+object back.
 There (arena_clip), a planning policy plans only actions the env executes: arena_projection
 maps each sampled plan to the one the clip turns it into, so the clip leaves its actions alone.
 With max_action (px), a planning policy's plans and random draws are capped first: cap_projection
@@ -25,11 +25,9 @@ from omegaconf import OmegaConf
 from shapely.geometry import LineString, Point
 
 from env.pusht.pusht_env import pymunk_to_shapely
+from online.environment import ARENA, WALLS, _block_vertices
 from plan import DummyWandbRun
 
-WALLS = (7.0, 504.0)  # inner faces of the arena walls, px
-WALL_WIDTH = 4.0  # the walls' thickness: segments at 5 and 506 px, of radius 2
-ARENA = (25.0, 487.0)  # agent-centre bounds: the walls less the agent's radius (15) and 3 px
 ARENA_MARGIN = 1e-3  # px a projected target keeps inside ARENA, so float32 round-off stays in
 MAX_PHASE_STEPS = 30  # give up an approach or a push after this many env steps
 
@@ -294,46 +292,6 @@ def _agent_path(env, env_actions, start=None, clip=True):
     return torch.stack(executed, -2), torch.stack(path, -2)
 
 
-def put_back(env):
-    """Move each object (env.blocks) that escape_shift finds outside the walls back inside,
-    keeping its angle, and by the same shift each object it would land in (deeper than
-    WALL_WIDTH), so the moved ones keep their layout and the physics pushes none apart. Returns
-    [(object index, shift)], empty if none escaped."""
-    shifts = []
-    for i, block in enumerate(env.blocks):
-        shift = escape_shift(block)
-        moving = [] if shift is None else [i]
-        while moving:  # move the object, then each one it lands in
-            j = moving.pop()
-            env.blocks[j].position += tuple(shift)
-            env.space.reindex_shapes_for_body(env.blocks[j])  # reindex: frames show the new pose
-            shifts.append((j, shift))
-            moving += _landed_in(env, j, [k for k, _ in shifts] + moving)
-    return shifts
-
-
-def _landed_in(env, j, moved):
-    """The objects not in moved that object j overlaps by more than WALL_WIDTH px."""
-    footprints = [pymunk_to_shapely(b, b.shapes) for b in env.blocks]
-    inner = footprints[j].buffer(-WALL_WIDTH)
-    return [k for k, f in enumerate(footprints) if k not in moved and inner.intersects(f)]
-
-
-def escape_shift(block):
-    """If a vertex of the block (a body) is outside the walls (past an outer face), the smallest
-    translation that puts every vertex back inside the inner faces; else None. A resting contact
-    sits about 0.1 px inside a wall (pymunk's collision slop), and hard pushes go deeper and
-    recover."""
-    shift = wall_shift(_block_vertices(block))
-    return shift if np.abs(shift).max() > WALL_WIDTH else None
-
-
-def wall_shift(verts):
-    """The smallest translation that puts every vertex (n, 2) inside the walls' inner faces: zero
-    when they all are."""
-    return np.maximum(WALLS[0] - verts.min(0), 0) + np.minimum(WALLS[1] - verts.max(0), 0)
-
-
 def _approach(env, agent, start, speed):
     """The agent's PD-target displacement (px) toward start, at most speed px, orbiting the
     block where the straight line would touch it. Of several in the way (the pushed one or
@@ -383,13 +341,6 @@ def _touching(footprints, i):
 
 def _block_centre(block):
     return np.array(block.local_to_world(block.center_of_gravity))
-
-
-def _block_vertices(block):
-    """The block's outline points, px: a polygon's vertices, as pymunk holds them; a circle's,
-    its footprint's 64."""
-    geom = pymunk_to_shapely(block, block.shapes)
-    return np.array([xy for g in geom.geoms for xy in g.exterior.coords[:-1]])  # open rings
 
 
 def _agent_radius(env):

@@ -25,10 +25,9 @@ from shapely.ops import unary_union
 
 from env.pusht.pusht_wrapper import PushTWrapper
 from online.environment import (
-    AGENT_RADIUS, ENV_DIR, EPISODE_SEED, MIN_EVAL, MIN_HELDOUT, block_polygons, check_state,
-    stage_world, write,
+    AGENT_RADIUS, ARENA, ENV_DIR, EPISODE_SEED, MIN_EVAL, MIN_HELDOUT, WALLS, block_polygons,
+    check_state, stage_world, write,
 )
-from online.policies import ARENA, WALLS
 
 SEGMENT_STEPS = 25  # env steps per held-out segment, as the release's
 START_MARGIN = 20  # px a rest's objects keep from the walls' inner faces

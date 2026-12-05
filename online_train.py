@@ -53,9 +53,9 @@ import torch
 import wandb
 from omegaconf import OmegaConf
 
-from online.environment import clear_change, load, stage_world, to_prepare, validate
+from online.environment import clear_change, load, put_back, stage_world, to_prepare, validate
 from online.evals import heldout_losses
-from online.policies import clip_to_arena, put_back
+from online.policies import clip_to_arena
 from online.stream import model_segment, probe_segments, stream_targets
 from online.trajectory import (
     LOG_Z_LOSS,
