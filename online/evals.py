@@ -13,8 +13,16 @@ def wm_losses(trainer, obs, act):
     """The world model's own loss terms, averaged over the segment's (num_hist + num_pred)-frame
     windows, less the frozen decoder's decoder_* terms; with wm.train_decoder on, loss still adds
     decoder_loss_reconstructed. The dummy last action that finetune pads enters no term."""
-    losses = trainer.wm(*wm_windows(trainer, obs, act))[-1]  # windows batched: equal sizes
-    return {k: float(v) for k, v in losses.items() if not k.startswith("decoder_")}
+    obs, act = wm_windows(trainer, obs, act)
+    batch = getattr(trainer, "microbatch", None) or len(act)
+    losses = {}
+    for start in range(0, len(act), batch):
+        end = min(start + batch, len(act))
+        terms = trainer.wm({k: v[start:end] for k, v in obs.items()}, act[start:end])[-1]
+        for key, value in terms.items():
+            if not key.startswith("decoder_"):
+                losses[key] = losses.get(key, 0.0) + float(value) * (end - start) / len(act)
+    return losses
 
 
 def buffer_losses(trainer, obs_seqs, act_seqs):
@@ -46,21 +54,27 @@ def latent_stats(z):
 def heldout_losses(trainer, probes):
     """Each loss term's mean over the held-out segments, and latent_stats of the visual latents
     of the segments' frames, per stage; and z_loss per segment, per stage. The latents come from
-    the losses' own encode: the output of SmallResNetGeM's projection head, the one visual token
-    per frame."""
+    the losses' own encoder output, spatially averaged to one vector per frame for these
+    diagnostics only. Prediction losses retain every spatial token."""
     wm = trainer.wm
     n = wm.num_hist + wm.num_pred
     means, z_losses, latents = {}, {}, {}
     for stage, (obs_seqs, act_seqs) in probes.items():
-        windows = []  # per segment, the latents of its windows' frames: (windows * n, dim)
-        hook = wm.encoder.projection.register_forward_hook(lambda m, i, out: windows.append(out))
+        windows, frames = [], []  # hooks may emit several microbatches per segment
+        hook = wm.encoder.register_forward_hook(
+            lambda m, i, out: windows.append(out.mean(dim=1).detach().cpu())
+        )
         try:
-            rows = [wm_losses(trainer, o, a) for o, a in zip(obs_seqs, act_seqs)]
+            rows = []
+            for obs, act in zip(obs_seqs, act_seqs):
+                windows.clear()
+                rows.append(wm_losses(trainer, obs, act))
+                frames.append(_frames(torch.cat(windows), n))
         finally:  # never leave the hook on: finetune and the policies encode too
             hook.remove()
         means[stage] = {k: float(np.mean([r[k] for r in rows])) for k in rows[0]}
         z_losses[stage] = [r["z_loss"] for r in rows]
-        latents[stage] = latent_stats(torch.cat([_frames(z, n) for z in windows]))
+        latents[stage] = latent_stats(torch.cat(frames))
     return means, z_losses, latents
 
 

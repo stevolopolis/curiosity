@@ -51,6 +51,7 @@ class FullFinetuner(AdaJEPATrainer):
         steps: int = 1,
         persistent_optimizer: bool = False,  # keep the optimizers across finetune() until reset()
         ckpt_path: str = None,  # resume its saved optimizer states; None: all start fresh
+        microbatch: int = None,  # split independent windows; preserve one optimizer step
     ):
         super().__init__(
             wm,
@@ -61,6 +62,13 @@ class FullFinetuner(AdaJEPATrainer):
             persistent_optimizer=persistent_optimizer,
         )
         self.action_encoder_lr = action_encoder_lr
+        if microbatch is not None and microbatch < 1:
+            raise ValueError("microbatch must be positive")
+        self.microbatch = microbatch
+        if microbatch is not None and self._ada_encoder_params:
+            raise ValueError("microbatch requires a frozen encoder")
+        if microbatch is not None and wm.vcreg:
+            raise ValueError("microbatch would change VCReg batch statistics")
         self._saved_states = {}
         if ckpt_path is not None:
             payload = torch.load(ckpt_path, map_location="cpu")  # load modules too: no weights_only
@@ -159,11 +167,24 @@ class FullFinetuner(AdaJEPATrainer):
         for step in range(self.steps):
             for optimizer in optimizers.values():
                 optimizer.zero_grad()
-            loss = torch.stack([self.wm(o, a)[3] for o, a in windows]).mean()
-            loss.backward()
+            if self.microbatch is None:
+                loss = torch.stack([self.wm(o, a)[3] for o, a in windows]).mean()
+                loss.backward()
+                loss_value = loss.item()
+            else:
+                loss_value = 0.0
+                for obs, act in windows:
+                    for start in range(0, len(act), self.microbatch):
+                        end = min(start + self.microbatch, len(act))
+                        weight = (end - start) / len(act) / len(windows)
+                        loss = self.wm(
+                            {k: v[start:end] for k, v in obs.items()}, act[start:end]
+                        )[3] * weight
+                        loss.backward()
+                        loss_value += loss.item()
             for optimizer in optimizers.values():
                 optimizer.step()
-            step_losses.append(loss.item())
+            step_losses.append(loss_value)
             log.info("Full finetune step %d/%d  loss=%.6f", step + 1, self.steps, step_losses[-1])
 
         self.wm.train_decoder = train_decoder  # restore it: the evals' terms keep the decoder's

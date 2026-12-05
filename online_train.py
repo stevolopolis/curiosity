@@ -143,7 +143,9 @@ def main(cfg: OmegaConf):
     )
     wm.eval()  # as BasePlanner leaves it; finetune() switches the adapted modules in and out
     wm.requires_grad_(False)  # likewise; finetune() enables the adapted parameters
-    shutil.copy(model_path / "hydra.yaml", run_dir / "hydra.yaml")  # plan.py reads it beside
+    if cfg.environment.get("gym_id") is not None:
+        model_cfg.env.name = cfg.environment.gym_id
+    OmegaConf.save(model_cfg, run_dir / "hydra.yaml")  # eval uses the same world wrapper
     frameskip = model_cfg.frameskip
     dset = segments_dset(model_cfg)
     preprocessor = Preprocessor(

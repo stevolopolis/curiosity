@@ -1,0 +1,10 @@
+# Same square dynamics and disjoint goal pairs. Replaying the square oracle's action segments
+# through the noisy-TV wrapper adds its seeded colours to held-out observations.
+name: square_noisy_tv
+gym_id: pushobj_noisy_tv
+setup:
+  objects: [{shape: square}]
+curriculum: []
+collector: contact
+goals: square.goals.json
+heldout: square.oracle.heldout.json

@@ -613,7 +613,7 @@ def segments_dset(model_cfg):
         if dataset_transform_cfg is not None
         else default_transform()
     )
-    if model_cfg.env.name not in ("pusht", "pushobj"):
+    if model_cfg.env.name not in ("pusht", "pushobj", "pushobj_noisy_tv"):
         raise ValueError(f"segments mode not supported for env '{model_cfg.env.name}'")
     from datasets.pusht_dset import (
         ACTION_MEAN, ACTION_STD, STATE_MEAN, STATE_STD, PROPRIO_MEAN, PROPRIO_STD,
