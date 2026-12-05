@@ -1,0 +1,12 @@
+# prederror alternating its own play with contact play; optionally the head trains in contact alone
+defaults:
+  - prederror                 # every prederror setting, the contact policy's included
+  - _self_
+
+_target_: online.curiosity.ContactPredErrorPolicy
+name: prederror_contact
+explore_chunks: 25            # chunks of prederror's own play (random draws, then CEM) per cycle
+contact_chunks: 25            # then chunks of contact play; counted across targets
+head_contact_only: false      # true: the head's Adam steps only at contact chunks' starts, on its
+                              # replay of both phases; the world model trains in both either way
+warmup: 0                     # the alternation replaces the warm-up

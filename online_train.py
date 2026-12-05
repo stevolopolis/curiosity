@@ -58,8 +58,9 @@ from online.evals import heldout_losses
 from online.policies import clip_to_arena, put_back
 from online.stream import model_segment, probe_segments, stream_targets
 from online.trajectory import (
-    LOG_Z_LOSS,
+    CHUNK_STATS,
     TRAJECTORY_STEPS_PER_FILE,
+    TRANSITION_STATS,
     CEMRecorder,
     heldout_means,
     save_heldout,
@@ -319,7 +320,9 @@ def main(cfg: OmegaConf):
             stats = {}
             if hasattr(policy, "observe"):  # takes the chunk just executed; may return stats
                 stats = policy.observe(*buffer.chunks()) or {}
-            estimate = stats.pop(LOG_Z_LOSS, None)  # prederror's, of the last row's transition
+            # prederror's row fields: of the last row's transition, and of this row's chunk
+            transition = {k: stats.pop(k) for k in TRANSITION_STATS if k in stats}
+            chunk_stats = {k: stats.pop(k) for k in CHUNK_STATS if k in stats}
 
             step += 1
             logged = {"step": step, **stats}
@@ -344,6 +347,7 @@ def main(cfg: OmegaConf):
                 "reached": bool(env.eval_state(goal, state)["success"]),
                 "planned": bool(calls),
                 **{k: v for c in calls for k, v in c.items() if k.startswith("cem_")},
+                **chunk_stats,
             }
             if "cem_pos" in row:  # the recorded call's objective
                 row["cem_objective"] = f"policy/{cfg.policy.name}"
@@ -355,10 +359,10 @@ def main(cfg: OmegaConf):
                         put_backs[e, i] += shift
                 row.update(contacts=np.stack([i["contacts"] for i in infos]), kicks=kicks,
                            put_backs=put_backs)
-            if estimate is not None:  # it lands on the last row; this row's comes next step
-                row[LOG_Z_LOSS] = np.float32(np.nan)
+            if transition:  # they land on the last row; this row's come next step
+                row.update(dict.fromkeys(transition, np.float32(np.nan)))
                 if rows:
-                    rows[-1][LOG_Z_LOSS] = np.float32(estimate)
+                    rows[-1].update({k: np.float32(v) for k, v in transition.items()})
             rows.append(row)
             if len(rows) > TRAJECTORY_STEPS_PER_FILE:  # keep the newest for its estimate
                 save_rows(TRAJECTORY_STEPS_PER_FILE)

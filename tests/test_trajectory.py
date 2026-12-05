@@ -5,7 +5,11 @@ bit.
   - prederror in a never-reset square world under the sweep's 50 px cap, recorded or not: the
     rows but cem_*, the held-out files and the checkpoints are equal; each planned row's plan
     path starts from its states[0], and its first model step is the path the agent took; the
-    head's estimate of a transition sits on its own row; wandb holds the SPEC's keys alone;
+    head's estimate of a transition sits on its own row, its realized log error the mean of its
+    visual and proprio dims'; wandb holds the SPEC's keys alone;
+  - prederror_contact with head_contact_only, two chunks of each phase in turn: its rows
+    alternate; the head's weights change only at contact chunks' starts, the world model's in
+    updates of both phases;
   - contact play in square_circle_kick (kicks; never reset, where it puts the circle back once,
     and per task) and in square_growing (three grows): every column in its dtype and shape;
     put_backs are put_back's shifts.
@@ -30,6 +34,7 @@ usage (repo root, ts env, CPU): python -m pytest tests
 
 import atexit
 import copy
+import hashlib
 import json
 import os
 import runpy
@@ -59,9 +64,14 @@ from online.policies import _agent_path, put_back
 from online.stream import probe_segments
 from online.success import make_workspace, success_eval
 from online.trajectory import (
+    CHUNK_STATS,
     COLUMNS,
+    CONTACT_PLAY,
+    HEAD_STEPS,
     HELDOUT_TERMS,
     LOG_Z_LOSS,
+    REALIZED,
+    TRANSITION_STATS,
     CEMRecorder,
     heldout_means,
     load,
@@ -98,9 +108,14 @@ MODEL_CFG = {  # the released model's hydra.yaml, the part online_train.py reads
 PREDERROR = ["policy=prederror", "environment=square", "steps=8", "chunks_per_target=4",
              "policy.min_replay=3", "policy.hidden=16", "max_action=50", "eval.every=4"]
 CONTACT = ["policy=contact", "steps=40", "chunks_per_target=10", "eval.every=null"]
+ALTERNATING = ["policy=prederror_contact", "environment=square", "steps=12",
+               "chunks_per_target=4", "policy.min_replay=3", "policy.hidden=16", "max_action=50",
+               "eval.every=null", "policy.explore_chunks=2", "policy.contact_chunks=2",
+               "policy.head_contact_only=true"]
 RUNS = {  # online_train.py's overrides, past ckpt_base_path and the run dir
     "prederror": PREDERROR,
     "prederror_plain": PREDERROR + ["record_trajectory=false"],
+    "prederror_contact": ALTERNATING,
     "kick": ["policy=contact", "environment=square_circle_kick", "steps=100",
              "chunks_per_target=25", "eval.every=null"],  # puts the circle back at env step 241
     "kick_per_task": CONTACT + ["environment=square_circle_kick", "reset=per_task"],
@@ -287,6 +302,38 @@ def test_the_head_estimate_sits_on_its_own_row(runs):
         assert np.allclose(action, _normalized(log["actions"][k]), atol=1e-6), k
 
 
+def test_the_realized_error_is_the_mean_of_its_parts(runs):
+    """Each realized log error is finite where the head's estimate is, and is the log of the mean
+    of its EMB visual dims' and its 10 proprio dims' squared errors, which its parts hold."""
+    log = load(runs["prederror"][0])
+    made = np.isfinite(log[LOG_Z_LOSS])
+    for key in REALIZED.values():
+        assert np.array_equal(np.isfinite(log[key]), made), key
+    total, visual, proprio = (np.exp(log[REALIZED[t]][made].astype(np.float64))
+                              for t in ("z_loss", "z_visual_loss", "z_proprio_loss"))
+    assert np.allclose(total * (EMB + 10), visual * EMB + proprio * 10, rtol=1e-4)
+    assert not np.allclose(visual, proprio)  # the split is not a copy
+
+
+def test_contact_phases_alone_train_the_head(runs):
+    """prederror_contact, head_contact_only, explore_chunks = contact_chunks = 2: the rows
+    alternate, from two rows of the policy's own play; the head takes its steps at every contact
+    chunk's start past the first row, and at no other, and its weights change across exactly
+    those starts; the world model's change in the updates of both phases."""
+    run, probe = runs["prederror_contact"]
+    log = load(run)
+    contact = log[CONTACT_PLAY]
+    assert contact.tolist() == [k % 4 >= 2 for k in range(12)]
+    assert not log["planned"][contact].any() and log["planned"][~contact].any()
+    heads, wms = (np.array(h) for h in zip(*probe["weights"]))  # at each row's observe
+    assert len(heads) == 12
+    head_moved = heads[1:] != heads[:-1]  # rows 1-11: the steps at the row's start
+    assert np.array_equal(head_moved, contact[1:]), (head_moved, contact[1:])
+    assert np.array_equal(log[HEAD_STEPS], 4 * (contact & (np.arange(12) > 0)))
+    wm_moved = wms[1:] != wms[:-1]  # rows 0-10: the update at the row's end
+    assert (wm_moved & contact[:-1]).any() and (wm_moved & ~contact[:-1]).any()
+
+
 def test_wandb_logs_the_spec_keys_alone(runs):
     """Per update, the train/* terms and prederror's head loss; per held-out file, each term and
     the latents' statistics of the stage."""
@@ -305,7 +352,8 @@ def test_wandb_logs_the_spec_keys_alone(runs):
     assert all(set(r) <= TRAIN_KEYS for r in probe["wandb"][1:])
 
 
-@pytest.mark.parametrize("name", ["prederror", "kick", "kick_per_task", "growing"])
+@pytest.mark.parametrize("name", ["prederror", "prederror_contact", "kick", "kick_per_task",
+                                  "growing"])
 def test_every_column_in_its_dtype_and_shape(runs, name):
     run, _ = runs[name]
     log = load(run)
@@ -316,8 +364,8 @@ def test_every_column_in_its_dtype_and_shape(runs, name):
               "actions": (FRAMESKIP, 2), "goal": (d,), "start": (d,), "seed": (), "pair": (),
               "reached": (), "planned": (), "contacts": (FRAMESKIP, objects + 2, objects + 2, 2),
               "kicks": (FRAMESKIP, objects, 2), "put_backs": (FRAMESKIP, objects, 2)}
-    if name == "prederror":
-        shapes[LOG_Z_LOSS] = ()
+    if name.startswith("prederror"):
+        shapes.update(dict.fromkeys((*TRANSITION_STATS, *CHUNK_STATS), ()))
     assert sorted(k for k in log if not k.startswith("cem_")) == sorted(shapes)
     for key, shape in shapes.items():
         assert log[key].shape == (n, *shape) and log[key].dtype == COLUMNS["trajectory"][key], key
@@ -541,7 +589,8 @@ def test_a_dir_keeps_one_config(tmp_path):
     assert OmegaConf.to_container(OmegaConf.load(tmp_path / "config.yaml")) == config
 
 
-@pytest.mark.parametrize("name", ["kick", "kick_per_task", "growing", "prederror", "eval"])
+@pytest.mark.parametrize("name", ["kick", "kick_per_task", "growing", "prederror",
+                                  "prederror_contact", "eval"])
 def test_a_trajectory_replays_from_its_starts(request, name):
     if name == "eval":
         _, (_, rows), _ = request.getfixturevalue("evals")
@@ -557,17 +606,19 @@ def test_a_trajectory_replays_from_its_starts(request, name):
 
 
 def _probe(path):
-    """Keep, until the run exits, what the run logged to wandb, put_back's shifts at each call
-    and, per prederror training, the newest transition's action and the head's estimate of it,
-    as JSON at path."""
+    """Keep, until the run exits, what the run logged to wandb, put_back's shifts at each call,
+    per prederror training the newest transition's action and the head's estimate of it, and at
+    each prederror observe a hash of the head's weights and of the world model's, as JSON at
+    path."""
     import wandb
 
     import online.policies
     from online.curiosity import PredErrorPolicy
 
-    probe = {"wandb": [], "put_back": [], "estimates": []}
+    probe = {"wandb": [], "put_back": [], "estimates": [], "weights": []}
     atexit.register(lambda: Path(path).write_text(json.dumps(probe)))
     real_init, real_train = wandb.init, PredErrorPolicy._train
+    real_observe = PredErrorPolicy.observe
     real_put_back = online.policies.put_back
 
     def init(*args, **kwargs):
@@ -585,7 +636,18 @@ def _probe(path):
         real_train(self)
         probe["estimates"].append((action, float(self._stats[LOG_Z_LOSS])))
 
+    def digest(module):
+        h = hashlib.sha256()
+        for v in module.state_dict().values():
+            h.update(v.detach().cpu().numpy().tobytes())
+        return h.hexdigest()
+
+    def observe(self, *args):
+        probe["weights"].append((digest(self.heads), digest(self.wm)))
+        return real_observe(self, *args)
+
     wandb.init, online.policies.put_back, PredErrorPolicy._train = init, put_back_, train
+    PredErrorPolicy.observe = observe
 
 
 if __name__ == "__main__":  # online_train.py with the tiny world model, as the runs fixture runs it

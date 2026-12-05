@@ -27,7 +27,12 @@ summed over each imagined rollout from the current frame:
 prederror's observe returns the loss of its head's training at the chunk's start
 (policy/prederror/head_loss, which online_train.py logs) and the head's estimate, before that
 training, of the log error of the transition recorded there, the last chunk's
-(policy/prederror/log_z_loss, which online_train.py puts on that chunk's row).
+(policy/prederror/log_z_loss, which online_train.py puts on that chunk's row), beside that
+transition's realized log errors, total, visual and proprio, under the same model; and, for this
+chunk's row, the head's Adam steps at its start and whether it was contact play.
+- prederror_contact: prederror alternating explore_chunks chunks of its own play with
+  contact_chunks of contact play; with head_contact_only, the head takes its Adam steps only at
+  contact chunks' starts, on its replay of both phases, while the world model trains in both.
 disagree_ensemble's update returns each member's loss (policy/ensemble/member_loss/<k>).
 For the first `warmup` steps (none by default) the policy plays contact (contact.yaml's
 ContactPolicy, the same seed); each contact chunk's model action is made from the env actions
@@ -54,6 +59,7 @@ from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 
 from online.policies import _ChunkPolicy, clip_to_arena
 from online.stream import model_segment
+from online.trajectory import CONTACT_PLAY, HEAD_STEPS, LOG_Z_LOSS, REALIZED, TRANSITION_STATS
 from plan import DummyWandbRun
 from planning.cem import CEMPlanner
 from utils import aggregate_dct, move_to_device
@@ -232,6 +238,7 @@ class _CuriosityPolicy(_ChunkPolicy):
         self._y = torch.zeros(0, out_dim, device=self.device)
         self._memo, self._frames, self._acts = None, [], []
         self._env_step, self._contact = 0, []  # the contact chunk played: (obs, env action)s
+        self._in_contact = False  # the chunk in progress is contact play
 
     def set_task(self, task):
         super().set_task(task)
@@ -255,17 +262,27 @@ class _CuriosityPolicy(_ChunkPolicy):
         self._contact = []
 
     def act(self, env, obs):
-        """Contact play for the first warmup steps, then _ChunkPolicy's; every chunk start
-        records the last chunk's transition and trains the heads."""
-        if self._env_step >= self.warmup * self.frameskip:
+        """Contact play in the chunks _contact_chunk picks (the first warmup), else
+        _ChunkPolicy's; every chunk start records the last chunk's transition and trains the
+        heads."""
+        chunk, k = divmod(self._env_step, self.frameskip)
+        self._env_step += 1
+        if k == 0:
+            self._in_contact = self._contact_chunk(chunk)
+        if not self._in_contact:
             return super().act(env, obs)
-        if self._env_step % self.frameskip == 0:
+        if k == 0:
+            self._memo = None  # a plan made before this contact chunk is stale after it
             self._start_chunk(obs)
         action = self.contact.act(env, obs)
         executed = clip_to_arena(env, action) if self.arena_clip else action  # as the loop does
         self._contact.append((obs, executed))
-        self._env_step += 1
         return action
+
+    def _contact_chunk(self, chunk):
+        """Whether the policy plays contact in the chunk (counted from 0), asked once, at its
+        start: the first warmup chunks."""
+        return chunk < self.warmup
 
     def _start_chunk(self, obs):
         """Close the last chunk (a contact chunk's model action from its env actions), keep the
@@ -363,10 +380,18 @@ class PredErrorPolicy(_CuriosityPolicy):
     (policy/prederror/head_loss; none without steps), and the head's estimate before the steps,
     held out from the head, of the log error of the transition it recorded, the last chunk's
     (policy/prederror/log_z_loss: online_train.py puts it on that chunk's row); NaN where no
-    training ran (the first chunk, and the next after a jump or a put-back)."""
+    training ran (the first chunk, and the next after a jump or a put-back). Beside the
+    estimate, the same transition's realized log error under the same model, the head's
+    training target (policy/prederror/realized_log_z_loss), and its visual and proprio parts'
+    (realized_log_z_visual_loss, realized_log_z_proprio_loss: the log of the mean squared error
+    over each part's dims): on that chunk's row too, NaN where the estimate is. On this chunk's
+    row: the head's Adam steps at its start (policy/prederror/head_steps) and whether it was
+    contact play (policy/prederror/contact_play). _head_trains gates the steps; the estimate
+    and the realized error are taken either way."""
 
     def __init__(self, **kwargs):
         super().__init__(n_heads=1, out_dim=1, **kwargs)
+        self._head_steps = 0  # the head's Adam steps at this chunk's start
         self._store = {}  # the chunk-start frames: visual (uint8), proprio, action executed
         self._end = torch.zeros(0, dtype=torch.long, device=self.device)  # windows' last frames
         self._len = torch.zeros_like(self._end)  # the windows' frames before their last
@@ -375,12 +400,16 @@ class PredErrorPolicy(_CuriosityPolicy):
 
     def observe(self, obs_buffer, act_buffer):
         """As the parent does; then the stats of the training at this chunk's start: the last
-        chunk's estimate, NaN if no training ran, and the head's loss if it took steps."""
+        chunk's estimate and realized errors, NaN if no training ran, and the head's loss if it
+        took steps; and this chunk's head steps and contact flag."""
         super().observe(obs_buffer, act_buffer)
+        chunk = {HEAD_STEPS: self._head_steps, CONTACT_PLAY: self._in_contact}
+        self._head_steps = 0
         if self._stats is None:
-            return {"policy/prederror/log_z_loss": float("nan")}
+            return {**dict.fromkeys(TRANSITION_STATS, float("nan")), **chunk}
         stats, self._stats = self._stats, None
-        return dict(zip(stats, torch.stack(list(stats.values())).tolist()))  # one sync
+        values = torch.stack(list(stats.values())).tolist()  # one sync
+        return {**dict(zip(stats, values)), **chunk}
 
     def _drop_transition(self):
         """As the parent does; the frames past the newest window can join no window now, as
@@ -418,17 +447,30 @@ class PredErrorPolicy(_CuriosityPolicy):
 
     def _train(self):
         """Encode the store once for the chunk's batches; take the head's estimate of the newest
-        transition's log error; then train as the parent does. Keeps it, and the mean loss if
-        any step ran, for observe."""
+        transition's log error, and its realized log errors; then, if _head_trains, train as
+        the parent does. Keeps them, and the mean loss if any step ran, for observe."""
         self._tokens = self._encode_store()
-        x, _ = self._batch(self._end.new_tensor([len(self._end) - 1]))  # the newest
+        x, err = self._errors(self._end.new_tensor([len(self._end) - 1]))  # the newest
         with torch.no_grad():
             estimate = self.heads[0](x)  # before this call's steps: held out from the head
-        loss = super()._train()
+        loss = None
+        if self._head_trains():
+            loss = super()._train()
+            self._head_steps = self.train_steps
         self._tokens = None  # stale after the next update
-        self._stats = {"policy/prederror/log_z_loss": estimate[0, 0]}
-        if loss is not None:  # none without steps (train_steps 0)
+        p = self.wm.proprio_dim  # each token's last dims (concat_dim 1)
+        self._stats = {
+            LOG_Z_LOSS: estimate[0, 0],
+            REALIZED["z_loss"]: _log(err.flatten(1).mean(dim=1))[0],  # the head's target
+            REALIZED["z_visual_loss"]: _log(err[..., :-p].mean()),
+            REALIZED["z_proprio_loss"]: _log(err[..., -p:].mean()),
+        }
+        if loss is not None:  # none without steps (train_steps 0, or gated off)
             self._stats["policy/prederror/head_loss"] = loss
+
+    def _head_trains(self):
+        """Whether the head takes its Adam steps at this chunk's start: always."""
+        return True
 
     @torch.no_grad()
     def _encode_store(self):
@@ -450,22 +492,68 @@ class PredErrorPolicy(_CuriosityPolicy):
         """The transitions idx under the current world model: the head's inputs (z_t, a_t) and
         targets, the log one-step prediction error of z_{t+1} from the window's frames before it,
         as AdaJEPA's prediction loss computes it: on the visual and proprio tokens."""
+        x, err = self._errors(idx)
+        return x, _log(err.flatten(1).mean(dim=1))[:, None]
+
+    @torch.no_grad()
+    def _errors(self, idx):
+        """The transitions idx under the current world model: the head's inputs (z_t, a_t), and
+        the squared error of each visual and proprio dim of z_{t+1}'s one-step prediction from
+        the window's frames before it: (b, tokens, dims)."""
         n = self.wm.num_hist
         end, c = self._end[idx], self._len[idx]
         frames = (end - c)[:, None] + torch.arange(n + 1, device=self.device)  # right-padded
         z = self._tokens[frames.clamp_max(len(self._tokens) - 1)]  # padding past the newest
         rows = torch.arange(len(idx), device=self.device)
-        z_next = self.wm.visual_prop(z)[rows, c].flatten(1)
-        err = F.mse_loss(self._predict(z[:, :n], c), z_next, reduction="none").mean(dim=1)
+        z_next = self.wm.visual_prop(z)[rows, c]
+        err = F.mse_loss(self._predict(z[:, :n], c), z_next.flatten(1), reduction="none")
         z_t = self.wm.visual_only(z)[rows, c - 1].flatten(1)
         x = torch.cat([z_t, self._store["action"][end - 1]], dim=1)
-        return x, err.clamp_min(1e-12).log()[:, None]  # a zero error would poison the head
+        return x, err.view_as(z_next)
 
     def _loss(self, x, y):
         return F.mse_loss(self.heads[0](x), y)
 
     def _score(self, z, a):
         return self.heads[0](torch.cat([z, a], dim=-1))[..., 0]
+
+
+class ContactPredErrorPolicy(PredErrorPolicy):
+    """PredErrorPolicy alternating explore_chunks chunks of its own play (the random draws until
+    the replay holds min_replay transitions, then CEM) with contact_chunks chunks of contact play
+    (contact.yaml's ContactPolicy), from the first chunk, counted across targets. Each contact
+    phase starts a new push from where the agent stands. Both phases' transitions join the head's
+    replay, and the loop's buffer, so the world model trains on both. With head_contact_only, the
+    head takes its Adam steps only at contact chunks' starts, on that same replay of both
+    phases; the estimate and the realized error of every transition are still taken. It needs
+    warmup 0: the alternation replaces the warm-up."""
+
+    def __init__(self, explore_chunks, contact_chunks, head_contact_only=False, **kwargs):
+        if explore_chunks < 1 or contact_chunks < 1:
+            raise ValueError("explore_chunks and contact_chunks must both be positive")
+        if kwargs.get("warmup", 0) != 0:
+            raise ValueError("the alternation replaces the warm-up: set warmup 0")
+        super().__init__(**kwargs)
+        self.explore_chunks = explore_chunks
+        self.contact_chunks = contact_chunks
+        self.head_contact_only = head_contact_only
+
+    def _contact_chunk(self, chunk):
+        """The last contact_chunks of each explore_chunks + contact_chunks; the first of them
+        drops the contact policy's push, drawn before the explore phase moved the agent."""
+        phase = chunk % (self.explore_chunks + self.contact_chunks)
+        if phase == self.explore_chunks:
+            self.contact.set_task({"jumped": True})
+        return phase >= self.explore_chunks
+
+    def _head_trains(self):
+        """Always, or with head_contact_only in contact chunks alone."""
+        return not self.head_contact_only or self._in_contact
+
+
+def _log(err):
+    """The log of a mean squared error; a zero error would poison the head."""
+    return err.clamp_min(1e-12).log()
 
 
 class DisagreePolicy(_CuriosityPolicy):
