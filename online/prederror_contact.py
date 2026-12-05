@@ -14,7 +14,7 @@ class ContactPredErrorPolicy(PredErrorPolicy):
     the chunk. This is a one-step calibration score, not CEM's summed imagined-rollout score.
     """
 
-    def __init__(self, planning_steps, contact_steps, **kwargs):
+    def __init__(self, planning_steps, contact_steps, head_contact_only=False, **kwargs):
         if planning_steps < 1 or contact_steps < 1:
             raise ValueError("planning_steps and contact_steps must both be positive")
         if kwargs.get("warmup", 0) != 0:
@@ -22,9 +22,12 @@ class ContactPredErrorPolicy(PredErrorPolicy):
         super().__init__(**kwargs)
         self.planning_steps = planning_steps
         self.contact_steps = contact_steps
+        self.head_contact_only = head_contact_only
         self._completed_env_steps = 0
         self._using_contact = False
         self._history_length = 0
+        self._head_updates = 0
+        self._head_updates_chunk = 0
 
     def _contact_phase(self):
         chunk = self._completed_env_steps // self.frameskip
@@ -33,6 +36,8 @@ class ContactPredErrorPolicy(PredErrorPolicy):
     def act(self, env, obs):
         first = self._completed_env_steps % self.frameskip == 0
         contact = self._contact_phase()
+        if first:
+            self._head_updates_chunk = 0
         if first and contact != self._using_contact:
             self._memo = None  # Do not reuse a plan made before a contact excursion.
             self._queue = []
@@ -52,6 +57,13 @@ class ContactPredErrorPolicy(PredErrorPolicy):
         self._completed_env_steps += 1
         return action
 
+    def _train(self):
+        if self.head_contact_only and not self._using_contact:
+            return  # Keep collecting both phases; only the head's optimizer is gated.
+        super()._train()
+        self._head_updates_chunk += self.train_steps
+        self._head_updates += self.train_steps
+
     @torch.no_grad()
     def observe(self, obs_buffer, act_buffer):
         stats = {
@@ -60,6 +72,8 @@ class ContactPredErrorPolicy(PredErrorPolicy):
                                      and self._replay_len() >= self.min_replay),
             "policy/replay_size": self._replay_len(),
             "policy/history_valid": int(len(obs_buffer) >= self._history_length > 0),
+            "policy/head_gradient_steps": self._head_updates_chunk,
+            "policy/head_gradient_steps_total": self._head_updates,
         }
         if not stats["policy/history_valid"]:  # Exclude windows crossing a put-back intervention.
             return stats
@@ -99,6 +113,8 @@ class ContactPredErrorPolicy(PredErrorPolicy):
             "completed_env_steps": self._completed_env_steps,
             "planning_steps": self.planning_steps,
             "contact_steps": self.contact_steps,
+            "head_contact_only": self.head_contact_only,
+            "head_gradient_steps_total": self._head_updates,
             "hidden": self.heads[0][0].out_features,
             "input_dim": self.heads[0][0].in_features,
             "target": "natural log of mean visual-plus-proprio feature prediction MSE",
