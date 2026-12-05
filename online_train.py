@@ -64,7 +64,7 @@ from preprocessor import Preprocessor
 from utils import aggregate_dct, seed
 
 log = logging.getLogger(__name__)
-CEM_CALLS_PER_FILE = 500  # record_cem: CEM calls per cem_log file, ~45 MB
+CEM_CALLS_PER_FILE = 500  # record_cem: CEM calls per cem_log file, ~24 MB
 
 
 def _grad_norm(params):

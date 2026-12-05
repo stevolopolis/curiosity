@@ -2,8 +2,8 @@
 - A short prederror run in a never-reset PushT world under the sweep's 50 px cap acts the same,
   bit for bit, recorded or not; each logged plan's first model step is the agent's executed path.
 - The logged scores are minus the losses CEM ranked, the plan the one it returned, and each
-  candidate's positions and PD targets its own agent's, per goal, with the goals split over two
-  rollout batches and one goal not planned, as the eval replans.
+  candidate's positions its own agent's, per goal, with the goals split over two rollout batches
+  and one goal not planned, as the eval replans.
 - A recorded eval scores every goal as the unrecorded one does, bit for bit; its states hold each
   goal's scored state from its success on, and each logged plan's first model step is the path
   its goal's agent took.
@@ -179,11 +179,8 @@ def test_the_log_holds_what_cem_scored_and_returned():
         env_a = action.reshape(10, 200, -1, 2).double() * ACTION_STD.double() + ACTION_MEAN
         start = torch.tensor(position[goal]), torch.tensor(velocity[goal])
         _, path = _agent_path(env, env_a, start=start, clip=False)
-        prev = torch.cat([start[0].expand(10, 200, 1, 2), path[..., :-1, :]], dim=-2)
         ends = slice(FRAMESKIP - 1, None, FRAMESKIP)
         assert np.array_equal(log["pos"][k], path[..., ends, :].numpy().astype(np.float16))
-        target = (prev + env_a * 100)[..., ends, :].numpy().astype(np.float16)
-        assert np.array_equal(log["target"][k], target)
         assert np.array_equal(log["agent"][k], np.concatenate([position[goal], velocity[goal]]))
 
 

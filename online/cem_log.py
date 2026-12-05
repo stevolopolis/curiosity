@@ -3,11 +3,11 @@
 A CEMPlanner with a recorder (cem.recorder) hands it every batch it scores (record: the goals,
 their candidates as scored, the losses) and the plan it returns (planned). Per goal planned, a
 call holds:
-- pos, target: (iters, samples, T, 2) float16 px, each candidate's agent position and PD target
-  at the end of each model step, from the agent at the call (_agent_path);
-- score: (iters, samples), minus the loss CEM ranked, in its dtype;
-- plan: (T, frameskip * 2) float32, the plan returned (normalized); plan_path, plan_target:
-  (T * frameskip, 2) float32 px, its agent position and PD target per env step;
+- pos: (iters, samples, T, 2) float16 px, each candidate's agent position at the end of each
+  model step, from the agent at the call (_agent_path);
+- score: (iters, samples) float32, minus the loss CEM ranked;
+- plan: (T, frameskip * 2) float32, the plan returned (normalized); plan_path:
+  (T * frameskip, 2) float32 px, its agent position after each env step;
 - agent: (4,) float64, the agent's position and velocity at the call;
 - step: the caller's (online_train.py: the loop step; online_eval.py: the replan); goal: the
   goal's index among the plan's (0 in training).
@@ -52,16 +52,13 @@ class CEMRecorder:
         idx = goals.cpu().numpy()
         start = [torch.as_tensor(np.asarray(x)[idx], dtype=torch.float64, device=plan.device)
                  for x in (position, velocity)]  # (goals, 2) each
-        path, target = self._paths(action, [x[:, None, None] for x in start])
-        plan_path, plan_target = self._paths(plan[goals], start)
+        path = self._path(action, [x[:, None, None] for x in start])
         ends = slice(self.frameskip - 1, None, self.frameskip)  # each model step's last env step
         arrays = {
             "pos": path[..., ends, :].cpu().numpy().astype(np.float16),
-            "target": target[..., ends, :].cpu().numpy().astype(np.float16),
-            "score": (-loss).cpu().numpy(),
+            "score": (-loss).cpu().numpy().astype(np.float32),
             "plan": plan[goals].detach().cpu().numpy().astype(np.float32),
-            "plan_path": plan_path.cpu().numpy().astype(np.float32),
-            "plan_target": plan_target.cpu().numpy().astype(np.float32),
+            "plan_path": self._path(plan[goals], start).cpu().numpy().astype(np.float32),
             "agent": torch.cat(start, dim=-1).cpu().numpy(),
         }
         for j, goal in enumerate(idx):
@@ -73,12 +70,9 @@ class CEMRecorder:
         calls, self.calls = self.calls, []
         return {k: np.stack([c[k] for c in calls]) for k in calls[0]}
 
-    def _paths(self, action, start):
-        """The agent's path and PD targets, (..., T * frameskip, 2) px float64, under normalized
-        actions (..., T, frameskip * 2), from start's (position, velocity)."""
+    def _path(self, action, start):
+        """The agent's position after each env step, (..., T * frameskip, 2) px float64, under
+        normalized actions (..., T, frameskip * 2), from start's (position, velocity)."""
         a = rearrange(action, "... t (f d) -> ... (t f) d", f=self.frameskip).double()
         env_a = a * self.std.to(a.device) + self.mean.to(a.device)
-        executed, path = _agent_path(self.env, env_a, start=start, clip=self.clip)
-        p0 = start[0].unsqueeze(-2).expand_as(path[..., :1, :])
-        prev = torch.cat([p0, path[..., :-1, :]], dim=-2)  # the agent before each env step
-        return path, prev + executed * self.env.action_scale
+        return _agent_path(self.env, env_a, start=start, clip=self.clip)[1]
