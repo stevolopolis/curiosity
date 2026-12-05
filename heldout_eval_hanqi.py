@@ -20,7 +20,6 @@ from pathlib import Path
 
 import gym
 import hydra
-import numpy as np
 import torch
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
@@ -28,7 +27,7 @@ from omegaconf import OmegaConf
 from online.environment import ENV_DIR, stage_world
 from online.evals import heldout_losses
 from online.stream import probe_segments
-from online.trajectory import save_heldout
+from online.trajectory import heldout_means, load, save_heldout
 from plan import load_model, segments_dset
 from preprocessor import Preprocessor
 
@@ -79,10 +78,9 @@ def main():
         probes = probe_segments(env, preprocessor, model_cfg.frameskip, heldout, worlds)
         rows, latents = heldout_losses(trainer, probes)
         stages = sorted(latents)
-        path = save_heldout(out / f"{Path(name).stem}.npz", rows, *(
-            [latents[s][k] for s in stages] for k in ("latent_std", "latent_erank")))
-        visual = {s: np.nanmean([r["z_visual_loss"] for r in rows if r["stage"] == s])
-                  for s in stages}
+        stats = {k: [latents[s][k] for s in stages] for k in ("latent_std", "latent_erank")}
+        path = save_heldout(out / f"{Path(name).stem}.npz", rows, **stats)
+        visual = heldout_means(load(path))["z_visual_loss"]
         print(f"{args.environment} {name}: " + " ".join(
             f"stage{s} z_visual_loss={v:.4f}" for s, v in visual.items())
             + f" -> {path} ({time.perf_counter() - t0:.1f}s)", flush=True)

@@ -58,13 +58,14 @@ from online.evals import heldout_losses
 from online.policies import clip_to_arena, put_back
 from online.stream import model_segment, probe_segments, stream_targets
 from online.trajectory import (
-    HELDOUT_TERMS,
     LOG_Z_LOSS,
     TRAJECTORY_STEPS_PER_FILE,
     CEMRecorder,
+    heldout_means,
     save_heldout,
     save_trajectory,
 )
+from online.trajectory import load as load_log
 from plan import ALL_MODEL_KEYS, load_model, segments_dset
 from preprocessor import Preprocessor
 from utils import aggregate_dct, seed
@@ -217,13 +218,13 @@ def main(cfg: OmegaConf):
             t0 = time.perf_counter()
             held, latents = heldout_losses(trainer, probes)
             stages = sorted(latents)
-            save_heldout(run_dir / "heldout" / f"step{step}.npz", held,
-                         *([latents[s][k] for s in stages] for k in ("latent_std", "latent_erank")))
-            terms = [t for t in HELDOUT_TERMS if t in held[0]]
-            means = {s: {t: float(np.nanmean([r[t] for r in held if r["stage"] == s]))
-                         for t in terms} for s in stages}  # over the stage's rows with a window
-            wandb.log({"step": step, **{f"heldout/stage{s}/{k}": v for s in stages
-                                        for k, v in {**means[s], **latents[s]}.items()}})
+            stats = {k: [latents[s][k] for s in stages] for k in ("latent_std", "latent_erank")}
+            path = save_heldout(run_dir / "heldout" / f"step{step}.npz", held, **stats)
+            means = heldout_means(load_log(path))  # per stage, as the readouts take them
+            wandb.log({"step": step, **{f"heldout/stage{s}/{t}": v for t, per in means.items()
+                                        for s, v in per.items()},
+                       **{f"heldout/stage{s}/{k}": v for s in stages
+                          for k, v in latents[s].items()}})
             log.info(f"heldout step={step} z_loss "
                      + " ".join(f"stage{s}={means[s]['z_loss']:.5f}" for s in stages)
                      + f" ({time.perf_counter() - t0:.1f}s)")
