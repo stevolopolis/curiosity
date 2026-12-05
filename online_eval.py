@@ -11,7 +11,9 @@ goal's up to its success; with record_trajectory the rows also hold CEM's candid
 file exists is skipped, so one SLURM array task per step can be requeued. An eval variant
 (`variant`: a name for settings other than the defaults, e.g. a CEM budget) writes under
 <run_dir>/success/<variant>/, beside its config.yaml, the settings it ran (seed, plan_cfg,
-planner, record_trajectory); a variant whose config.yaml holds other settings fails. A new result of
+planner, record_trajectory); a variant whose config.yaml holds other settings fails. Without a
+variant, seed, plan_cfg and planner must be conf/online/eval.yaml's (record_trajectory alone may
+change: it adds cem_* and changes no result). A new result of
 the default settings is also logged into the training's wandb run, while it trains or after: the
 success rate on the stage's goals (success/stage<k>), at its step, as one more writer in wandb's
 shared mode. Not when WANDB_MODE is disabled or offline, or the run did not log online. Then it
@@ -176,11 +178,22 @@ def _watch(cfg, run_dir, run_cfg):
             time.sleep(POLL_S)
 
 
+def _changed(cfg):
+    """The settings that change the result (seed, plan_cfg, planner) set apart from
+    conf/online/eval.yaml's."""
+    defaults = OmegaConf.load(Path(__file__).resolve().parent / "conf" / "online" / "eval.yaml")
+    return [k for k in ("seed", "plan_cfg", "planner") if cfg[k] != defaults[k]]
+
+
 @hydra.main(config_path="conf/online", config_name="eval")
 def main(cfg: OmegaConf):
     run_dir = Path(cfg.run_dir)
     run_cfg = OmegaConf.load(run_dir / ".hydra" / "config.yaml")
     validate(run_cfg.environment, run_cfg.steps, run_cfg.chunks_per_target)
+    changed = _changed(cfg)
+    if cfg.variant is None and changed:
+        raise ValueError(f"{', '.join(changed)} differ from conf/online/eval.yaml's: name a "
+                         "variant=<name> for them")
     out = success_path(run_dir, 0, cfg.variant).parent
     if cfg.variant is not None:  # its settings, or a check against those its dir holds
         save_config(out / "config.yaml", {k: cfg[k] for k in VARIANT_KEYS})

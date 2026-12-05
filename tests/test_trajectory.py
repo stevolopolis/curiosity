@@ -46,6 +46,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from omegaconf import OmegaConf
 
+import online_eval
 import plan
 from datasets.pusht_dset import ACTION_MEAN, ACTION_STD, PROPRIO_MEAN, PROPRIO_STD
 from env.pusht.pusht_wrapper import PushTWrapper
@@ -516,6 +517,18 @@ def test_a_recorded_eval_scores_as_the_unrecorded_one(evals, tmp_path):
     assert saved["success"].tolist() == successes and saved["ckpt_step"] == 400
     assert saved["gpu"] == "cpu" and saved["cem_objective"].dtype.kind == "U"
     assert all(np.array_equal(saved[k], v) for k, v in table.items())
+
+
+def test_the_default_dir_takes_the_default_settings_alone():
+    """Without a variant, the settings that change the result stay eval.yaml's; recording alone
+    adds cem_* and may change. A recorded eval needs skip_done: its rows end at each success."""
+    defaults = OmegaConf.load(Path(online_eval.__file__).parent / "conf/online/eval.yaml")
+    assert online_eval._changed(OmegaConf.merge(defaults, {"record_trajectory": True})) == []
+    for k, v in (("seed", 101), ("plan_cfg", "x.yaml"), ("planner", {"max_iter": 30})):
+        assert online_eval._changed(OmegaConf.merge(defaults, {k: v})) == [k]
+    ws = SimpleNamespace(planner=SimpleNamespace(n_taken_actions=1, skip_done=False))
+    with pytest.raises(ValueError, match="skip_done"):
+        success_eval(ws, 100, record=True)
 
 
 def test_a_dir_keeps_one_config(tmp_path):

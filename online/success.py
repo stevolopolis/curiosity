@@ -74,6 +74,8 @@ def success_eval(ws, seed, record=False):
     which the result scores. With record, the rows hold CEM's candidates (cem_*)."""
     if ws.planner.n_taken_actions != 1:
         raise ValueError("the eval's rows are its replans: one model step each")
+    if record and not ws.planner.skip_done:  # rows stop at a goal's success; CEM would not
+        raise ValueError("a recorded eval needs planner.skip_done: rows end at each success")
     cem = ws.planner.sub_planner
     if record:
         env = SimpleNamespace(**{k: ws.env.get_env_attr(k, 0)[0] for k in PD})
