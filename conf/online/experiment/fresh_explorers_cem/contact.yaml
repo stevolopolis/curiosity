@@ -1,0 +1,15 @@
+# @package _global_
+# Fresh Hanqi-owned run of contact for the CEM-search comparison (exp branch
+# codex/exp-fresh-explorers-cem-search): the current matched recipe, env_suite/adapting_10k
+# (10000 steps, updater full, oracle-played held-out set, a checkpoint every 500) under a 50 px
+# action cap. Every arm of the experiment shares these settings; only the policy and, in the
+# planner arms, the exploration CEM's search option differ. The environment and seed come from
+# the command line: environment=<name> seed=<k>.
+defaults:
+  - /experiment/env_suite/adapting_10k  # absolute: resolves the same where included
+  - override /policy: contact
+  - _self_
+
+max_action: 50                # px: as every arm; scripted contact never samples an action, so a no-op
+wandb:
+  group: codex-exp-fresh-explorers-cem-search
