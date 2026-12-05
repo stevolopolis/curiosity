@@ -579,6 +579,16 @@ def test_the_default_dir_takes_the_default_settings_alone():
         success_eval(ws, 100, record=True)
 
 
+def test_load_steps_reads_the_step_files_alone(tmp_path):
+    """<name><k>.npz in k order; an old eval's step<k>.trajectory.npz beside them is left out."""
+    for k in (10000, 200):
+        save_success(tmp_path / f"step{k}.npz", [True], ckpt_step=k)
+    (tmp_path / "step10000.trajectory.npz").write_bytes(b"")
+    assert {k: int(t["ckpt_step"]) for k, t in load_steps(tmp_path).items()} == {
+        200: 200, 10000: 10000}
+    assert list(load_steps(tmp_path)) == [200, 10000] and load_steps(tmp_path / "none") == {}
+
+
 def test_a_dir_keeps_one_config(tmp_path):
     """An eval variant's or the oracle's settings: written, accepted again, others refused."""
     config = {"seed": 100, "planner": {"max_iter": MAX_ITER}, "world": {0: WORLD, 1: WORLD}}

@@ -82,6 +82,7 @@ steps no env and runs no model.
 """
 
 import os
+import re
 from pathlib import Path
 
 import numpy as np
@@ -283,10 +284,12 @@ def load(path):
 
 def load_steps(path, name="step"):
     """The <name><k>.npz files of a dir (a run's heldout/, success/ or success/<variant>/; the
-    oracle's success/ with name stage), in k order: {k: its table}."""
-    files = Path(path).glob(f"{name}*.npz")
-    return {int(f.stem[len(name):]): load(f)
-            for f in sorted(files, key=lambda f: int(f.stem[len(name):]))}
+    oracle's success/ with name stage), in k order: {k: its table}. Other files, e.g. an old
+    eval's step<k>.trajectory.npz, are left out."""
+    pattern = re.compile(rf"{re.escape(name)}(\d+)\.npz")
+    found = (pattern.fullmatch(f.name) for f in Path(path).iterdir()) if Path(path).is_dir() else ()
+    steps = sorted(int(m[1]) for m in found if m)
+    return {k: load(Path(path) / f"{name}{k}.npz") for k in steps}
 
 
 def _table(rows, kind):
