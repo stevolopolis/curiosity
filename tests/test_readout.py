@@ -328,12 +328,12 @@ def test_evals_rendered_apart_stitch_in_their_goals_slots(tmp_path, monkeypatch)
     run = [100 + 2.0 * s for s in range(21)]  # goal 1's rows played on, state by state
     assert xa == run[:6] + [110.0] * 15 + [130 + 2.0 * s for s in range(16)] + [160.0] * 5
     assert xb == run[:16] + [130.0] * 5 + [130 + 2.0 * s for s in range(11)] + [150.0] * 10
-    grid = list(R._grid([fa, fb, None], 3))
+    grid = list(R._grid([fa, None, fb], 3))  # a missing eval between them
     w = R.SIZE
     assert len(grid) == len(fa) == len(fb) == 2 * 21
     for f, img in enumerate(grid):
-        assert (img[:, :w] == fa[f]).all() and (img[:, w : 2 * w] == fb[f]).all()
-        assert (img[:, 2 * w :] == 255).all()
+        assert (img[:, :w] == fa[f]).all() and (img[:, 2 * w :] == fb[f]).all()
+        assert (img[:, w : 2 * w] == 255).all()
     _, xa = _render(monkeypatch, [str(a), "--stride", "5"])  # a frame per model step
     assert xa == [100.0, 110.0, 110.0, 110.0, 110.0, 130.0, 140.0, 150.0, 160.0, 160.0]
 
@@ -432,12 +432,13 @@ def test_stitching_lays_the_inputs_out_in_a_grid(tmp_path):
     for k, n in enumerate((2, 4)):  # a short video holds its last frame
         videos.append(str(tmp_path / f"{k}.gif"))
         R._write(videos[-1], [np.full((16, 16, 3), 30 * (k * 4 + t), np.uint8) for t in range(n)])
-    R.stitch_videos([*videos, str(tmp_path / "none.gif")], str(tmp_path / "grid.gif"), 3)
+    R.stitch_videos([videos[0], str(tmp_path / "none.gif"), videos[1]],
+                    str(tmp_path / "grid.gif"), 3)
     frames = [np.asarray(f.convert("RGB")) for f in _gif_frames(tmp_path / "grid.gif")]
     assert len(frames) == 4 and frames[0].shape == (16, 48, 3)
     assert [int(f[8, 4, 0]) for f in frames] == [0, 30, 30, 30]
-    assert [int(f[8, 20, 0]) for f in frames] == [120, 150, 180, 210]
-    assert all((f[:, 32:] == 255).all() for f in frames)  # the missing one: a blank cell
+    assert [int(f[8, 36, 0]) for f in frames] == [120, 150, 180, 210]
+    assert all((f[:, 16:32] == 255).all() for f in frames)  # the missing one: a blank cell
     (half,) = R._scaled([np.zeros((101, 64, 3), np.uint8)], 0.5)
     assert half.shape == (50, 32, 3)  # even sides, for yuv420p
 
