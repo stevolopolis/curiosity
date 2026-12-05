@@ -151,10 +151,10 @@ class _WindowScoreCEM(_PredictionScoreCEM):
 
 class _CuriosityPolicy(_ChunkPolicy):
     """Records transitions, trains the heads after each chunk and plans with CEM on their
-    score. Subclasses implement _target(z) (the head's target from the encoded window, whose
-    last two frames are z_t and z_{t+1}), _loss(x, y) and _score(z, a). The heads read (z, a);
-    _batch(idx) gives the inputs and targets of the replay's transitions idx. A new target in a
-    world that did not change leaves the policy as it was; only a jump (task["jumped"]) drops
+    score. Subclasses implement the replay, _add_frame(obs) (keep a chunk-start frame),
+    _record() (add the last transition), _replay_len() and _batch(idx) (the inputs (z, a) and
+    targets of the transitions idx), and the heads' _loss(x, y) and _score(z, a). A new target
+    in a world that did not change leaves the policy as it was; only a jump (task["jumped"]) drops
     the plan's memo and the transition in progress. A put-back, which leaves the loop's buffer
     empty at observe, drops the transition in progress."""
 
@@ -210,10 +210,7 @@ class _CuriosityPolicy(_ChunkPolicy):
         self.optimizer = torch.optim.Adam(self.heads.parameters(), lr=lr)
         self._rng = torch.Generator().manual_seed(seed)  # the heads' batches
         self._act_rng = torch.Generator().manual_seed(seed)  # warm-up draws, as RandomPolicy's
-        self._z = torch.zeros(0, z_dim, device=self.device)  # the replay
-        self._a = torch.zeros(0, action_dim, device=self.device)
-        self._y = torch.zeros(0, out_dim, device=self.device)
-        self._memo, self._frames, self._acts = None, [], []
+        self._memo, self._acts = None, []
         self._env_step, self._contact = 0, []  # the contact chunk played: (obs, env action)s
 
     def set_task(self, task):
@@ -232,9 +229,8 @@ class _CuriosityPolicy(_ChunkPolicy):
         return {}
 
     def _drop_transition(self):
-        """Forget the frames and actions of the transition in progress, and the warm-up's
-        contact chunk."""
-        self._frames, self._acts = [], []
+        """Forget the actions of the transition in progress, and the warm-up's contact chunk."""
+        self._acts = []
         self._contact = []
 
     def act(self, env, obs):
@@ -259,17 +255,11 @@ class _CuriosityPolicy(_ChunkPolicy):
             _, action = model_segment(self.preprocessor, obses, env_actions, self.frameskip)
             self._acts.append(action.to(self.device))
             self._contact = []
-        del self._frames[: -self.wm.num_hist]
         del self._acts[: -self.wm.num_hist]
         self._add_frame(obs)
         if self._acts:  # the last chunk's transition is complete
             self._record()
             self._train()
-
-    def _add_frame(self, obs):
-        """Keep the chunk-start frame for the windows of the next transitions."""
-        frame = self.preprocessor.transform_obs({k: v[None, None] for k, v in obs.items()})
-        self._frames.append(move_to_device(frame, self.device))
 
     def _plan(self, obs):
         self._start_chunk(obs)
@@ -291,24 +281,6 @@ class _CuriosityPolicy(_ChunkPolicy):
             self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
             action = actions.detach()[:, :1].cpu()
         return action
-
-    @torch.no_grad()
-    def _record(self):
-        """Add the last transition to the replay, encoding the frames since the last jump or
-        put-back (up to num_hist + 1) with their actions, as finetune does."""
-        obs = {k: torch.cat([f[k] for f in self._frames], dim=1) for k in self._frames[0]}
-        act = torch.cat(self._acts + [torch.zeros_like(self._acts[0])], dim=1)  # a dummy last
-        z = self.wm.encode(obs, act)
-        z_t = self.wm.visual_only(z)[:, -2].flatten(1)
-        self._z = torch.cat([self._z, z_t])[-self.replay_size :]
-        self._a = torch.cat([self._a, self._acts[-1].flatten(1)])[-self.replay_size :]
-        self._y = torch.cat([self._y, self._target(z)])[-self.replay_size :]
-
-    def _replay_len(self):
-        return len(self._y)
-
-    def _batch(self, idx):
-        return torch.cat([self._z[idx], self._a[idx]], dim=1), self._y[idx]
 
     def _train(self):
         """train_steps Adam steps, each on a batch of the replay (all of it while smaller).
