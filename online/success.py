@@ -81,9 +81,12 @@ def success_eval(ws, seed, record=False):
         env = SimpleNamespace(**{k: ws.env.get_env_attr(k, 0)[0] for k in PD})
 
         def where():
-            """The replan and the agents as they stand, from the evaluator's start states."""
-            state = ws.evaluator.state_0
-            return ws.planner.iter, state[:, :2], state[:, -2:]
+            """The replan and the agents as they stand: position and velocity from the
+            evaluator's start observations. At the first replan its start states are the
+            pairs', before prepare's physics step moved the agents; its observations come
+            after it, as the env runs from them."""
+            proprio = ws.evaluator.obs_0["proprio"][:, 0]
+            return ws.planner.iter, proprio[:, :2], proprio[:, 2:]
 
         cem.recorder = CEMRecorder(env, ws.data_preprocessor, ws.frameskip, where, clip=False)
     with torch.random.fork_rng():

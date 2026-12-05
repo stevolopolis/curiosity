@@ -5,8 +5,9 @@
   candidate's positions its own agent's, per goal, with the goals split over two rollout batches
   and one goal not planned, as the eval replans.
 - A recorded eval scores every goal as the unrecorded one does, bit for bit; its states hold each
-  goal's scored state from its success on, and each logged plan's first model step is the path
-  its goal's agent took.
+  goal's scored state from its success on; each call's agent is its goal's state at the replan,
+  the first replan's after prepare's physics step (the starts move); and each logged plan's
+  first model step is the path its goal's agent took.
 The world model is a tiny VWorldModel on the CPU (a linear encoder of the frame pooled to 8 x 8,
 a frame-causal linear predictor), in eval mode as the loop runs it.
 
@@ -208,8 +209,8 @@ def _eval(pairs, record):
 
 def test_a_recorded_eval_scores_as_the_unrecorded_one():
     goal = [120.0, 120.0, 256.0, 256.0, 0.0, 0.0, 0.0]  # the block where it stands
-    pairs = [{"start": [120 + d * np.cos(a), 120 + d * np.sin(a), 256, 256, 0, 0, 0],
-              "goal": goal} for d in (21, 30) for a in np.arange(4) * np.pi / 2]
+    pairs = [{"start": [120 + d * np.cos(a), 120 + d * np.sin(a), 256, 256, 0, 60, -40],
+              "goal": goal} for d in (21, 30) for a in np.arange(4) * np.pi / 2]  # moving starts
     result, rec = _eval(pairs, True)
     plain, none = _eval(pairs, False)
     assert result == plain and none is None
@@ -224,6 +225,7 @@ def test_a_recorded_eval_scores_as_the_unrecorded_one():
     planned = [(r, g) for r in range(last // FRAMESKIP) for g in range(len(pairs))
                if end[g] < 0 or r * FRAMESKIP < end[g]]  # the goals not reached at each replan
     assert list(zip(rec["step"].tolist(), rec["goal"].tolist())) == planned
-    for (r, g), path in zip(planned, rec["plan_path"]):  # the first model step, as executed
+    for (r, g), path, agent in zip(planned, rec["plan_path"], rec["agent"]):
+        assert np.array_equal(agent, states[g, r * FRAMESKIP, [0, 1, -2, -1]])  # as it stands
         executed = states[g, r * FRAMESKIP + 1 : (r + 1) * FRAMESKIP + 1, :2]
-        assert np.abs(path[:FRAMESKIP] - executed).max() < TOL
+        assert np.abs(path[:FRAMESKIP] - executed).max() < TOL  # the first model step
