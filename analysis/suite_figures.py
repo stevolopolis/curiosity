@@ -187,7 +187,7 @@ def _panel(ax, metric, runs, levels, cfg):
                     marker="o" if len(x) == 1 else "None",  # lines alone, a lone point marked
                     mfc=SURFACE if child else color, mec=color if child else SURFACE,
                     label=policy if i == 0 else None)
-            if n > 1:  # the seeds' min to max
+            if n > 1:  # shade the seeds' min to max
                 ax.fill_between(x, lo, hi, color=color, alpha=0.15, lw=0, zorder=1)
         if segments:
             x, y = segments[-1][1][0][-1], segments[-1][1][1][-1]
@@ -290,7 +290,7 @@ def main():
             levels = released(value)
         else:
             points, levels = curves(value)
-            env["runs"].setdefault(kind, []).append(points)  # a policy's seeds
+            env["runs"].setdefault(kind, []).append(points)  # group a policy's seeds
         for metric, level in levels.items():
             env["levels"][metric] |= level
         cfg = OmegaConf.load(Path(value) / ".hydra" / "config.yaml")

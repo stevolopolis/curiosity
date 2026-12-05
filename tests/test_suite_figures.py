@@ -42,7 +42,8 @@ def _move(j):
 
 def _run(path, shapes=("square", "circle"), counts=(1, 2, 3), scale=1):
     """A 400-step run whose world changes at step 200: its config, success rows (counts of 4
-    successes at STEPS), held-out rows (HELD, x scale after step 0) and stream rows."""
+    successes at STEPS), held-out rows (HELD, x scale after step 0) and stream rows (the agent's
+    moves x scale)."""
     (path / ".hydra").mkdir(parents=True)
     change = {"at": 0.5, "change": "grow", "object": 0, "seed": 0}
     environment = {"name": "square_growing", "setup": {"objects": [{"shape": s} for s in shapes]},
@@ -59,7 +60,8 @@ def _run(path, shapes=("square", "circle"), counts=(1, 2, 3), scale=1):
             loss = {f"stage{s}": {"z_visual_loss": v * (scale if step else 1)}
                     for s, v in enumerate(losses)}
             f.write(json.dumps({"step": step, "loss": loss}) + "\n")
-    xy = np.cumsum([(0, 0)] + [_move(j) for j in range(5 * cfg["steps"])], axis=0).tolist()
+    moves = [(0, 0)] + [_move(j) for j in range(5 * cfg["steps"])]
+    xy = np.cumsum(scale * np.array(moves), axis=0).tolist()
     with open(path / "stream.jsonl", "w") as f:
         for first, last in RECORDS:
             js = range(5 * (first - 1), 5 * last)
@@ -180,15 +182,19 @@ def test_seeds_draw_their_mean_in_a_min_max_band(tmp_path, monkeypatch):
                         + [f"contact:square_growing={run}" for run in seeds]
                         + [f"novelty:square_growing={one}"])
     suite_figures.main()
-    success, heldout, *windows = figs[-1].axes
+    success, heldout, mean, std, contact1, contact2 = figs[-1].axes
     assert [t.get_text() for t in success.texts] == ["grow", "2 (n=3)", "3 (n=1)"]
     assert _means(success) == [([0], [1]), ([200, 400], [3, 2])]  # contact: the seeds' mean
     assert _bands(success) == [{0: (1, 1)}, {200: (2, 4), 400: (1, 4)}]  # min, max; novelty none
     assert _means(heldout) == [([0], [0.1]), ([200, 400], [1.2, 1.4])]
     assert _bands(heldout) == [{0: (0.1, 0.1)}, {200: (0.6, 1.8), 400: (0.7, 2.1)}]
-    for ax in windows:  # the seeds' streams are the same: a band per stage, of no width
-        assert [{x: lo for x, (lo, hi) in band.items() if lo == hi} for band in _bands(ax)] == [
-            dict(zip(x, y)) for x, y in _means(ax)]
+    assert _means(mean) == [([100, 200], [2, 20]), ([300, 400], [10, 20])]  # moves x1, x2, x3
+    assert _bands(mean) == [{100: (1, 3), 200: (10, 30)}, {300: (5, 15), 400: (10, 30)}]
+    assert _bands(std) == [{100: (2, 6), 200: (5, 15)}, {300: (0, 0), 400: (5, 15)}]
+    for ax, ys in ((contact1, ([0.35, 0.1], [0.2, 0])), (contact2, ([0, 0], [0.5, 1]))):
+        curve = [([100, 200], ys[0]), ([300, 400], ys[1])]  # the same contacts in every seed
+        assert _means(ax) == curve
+        assert _bands(ax) == [{x: (y, y) for x, y in zip(*c)} for c in curve]  # of no width
     (seeds[2] / "success" / "step400.json").unlink()  # a seed still scoring
     with pytest.raises(AssertionError, match="seeds with other steps: success"):
         suite_figures.main()
