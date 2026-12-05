@@ -115,9 +115,9 @@ and merged like any other change.
   environment, to `<out>/<file stem>.npz` in the held-out format.
 - `analysis/readout.py`: the readouts of runs, evals and the oracle, from their npz files
   through `online/trajectory.py`'s loader, a subcommand each (its docstring has the details).
-  Its outputs go under `results/` (gitignored): figures in `results/figures/`, videos in
-  `results/videos/<experiment>/train/<env>/<policy>/` (with their grids) and
-  `results/videos/<experiment>/eval/<env>/step<k>/`.
+  Its outputs go under `results/` (gitignored): figures in `results/figures/`, training videos
+  in `results/videos/<policy>/train/steps<a>-<b>/<env>/seed<s>.mp4`, eval videos in
+  `results/videos/<policy>/eval/step<k>/<env>/goal<NNN>.mp4`, one per goal.
   - `figure`: the environment suite's figure, a column per environment and a curve per policy
     (`<policy>:<env>=<run dir> ...`), in six rows, each point on its step's stage. Per
     checkpoint: MPC success, beside the released model's level and the oracle's success per
