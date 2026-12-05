@@ -92,9 +92,9 @@ and merged like any other change.
   - `collect.py`: writes an environment's goal and held-out files from its collector's play.
   - `stream.py`: the stream's targets, drawn from the environment's train goals, and the
     held-out segments' replay.
-  - `evals.py`: the world model's loss terms on the update buffer (without the frozen decoder's
-    forward, as the update skips it) and on held-out segments, and the held-out latents' std and
-    effective rank.
+  - `prediction_eval.py`: the world model's loss terms on the update buffer (without the frozen
+    decoder's forward, as the update skips it) and on held-out segments, and the held-out
+    latents' std and effective rank.
   - `trajectory.py`: the run logs, npz files of rows, a row per model step (states, actions, the
     goal check, contacts, kicks, put-backs, CEM's candidates and plan; the held-out loss terms):
     the training's trajectory, the held-out and the success files; their writers, their loader

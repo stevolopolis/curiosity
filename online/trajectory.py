@@ -47,7 +47,7 @@ objects; the shapes are a row's):
 - policy/prederror/log_z_loss () float32: prederror's head estimate of the log one-step
   prediction error of the row's transition; NaN where it made none. Training, prederror only;
 - z_loss, z_visual_loss, z_proprio_loss, curvature_loss_used_for_training, loss () float32: the
-  world model's loss terms (online/evals.py's wm_losses, in eval mode) on the window of
+  world model's loss terms (online/prediction_eval.py's wm_losses, in eval mode) on the window of
   num_hist + num_pred frames that ends at the row's end frame; NaN for the segment's first rows,
   which have none. The held-out file;
 - cem_objective () str: the objective CEM planned on, policy/<policy> in training, eval/last or
@@ -62,7 +62,7 @@ Training records them unless record_trajectory is off; the eval only with record
 A file without a planned row (contact) has none.
 
 File fields:
-- held-out: latent_std and latent_erank (stages,) float32, per stage (online/evals.py's
+- held-out: latent_std and latent_erank (stages,) float32, per stage (online/prediction_eval.py's
   latent_stats). A file converted from an old run's heldout.jsonl has no rows, and instead
   stage_<term> (stages,) float32, each loss term's mean per stage (heldout_means' reduction), and
   segment_z_loss (stages, segments) float32, z_loss per segment;

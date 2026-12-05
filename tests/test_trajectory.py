@@ -55,7 +55,7 @@ from env.venv import SubprocVectorEnv
 from models.proprio import ProprioceptiveEmbedding
 from models.visual_world_model import VWorldModel
 from online.environment import ENV_DIR, put_back, stage_world
-from online.evals import heldout_losses, wm_losses
+from online.prediction_eval import heldout_losses, wm_losses
 from online.policies import _agent_path
 from online.stream import probe_segments
 from online.success_eval import make_workspace, replay_goal_latent_dist, success_eval

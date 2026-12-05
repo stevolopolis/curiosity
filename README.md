@@ -57,7 +57,7 @@ policy = instantiate(cfg.policy, wm=wm)           # conf/online/policy/ -> onlin
 validate(cfg.environment)                         # online/environment.py
 targets = stream_targets(environment.goals)       # online/stream.py: its train pairs, shuffled
 obs = env.prepare(seed, targets[0].start)         # never reset: the world starts once
-write(heldout/step0.npz, heldout_losses())       # online/evals.py; its stage means to wandb
+write(heldout/step0.npz, heldout_losses())       # online/prediction_eval.py; stage means to wandb
 save(checkpoints/model_step0.pth)                 # not with eval.every null
 for step in 1..steps:
     if a new target starts: policy.set_task(render(target.goal))  # every chunks_per_target

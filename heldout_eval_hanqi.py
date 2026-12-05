@@ -25,7 +25,7 @@ from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 
 from online.environment import ENV_DIR, stage_world
-from online.evals import heldout_losses
+from online.prediction_eval import heldout_losses
 from online.stream import probe_segments
 from online.trajectory import heldout_means, load, save_heldout
 from plan import load_model, segments_dset
