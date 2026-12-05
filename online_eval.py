@@ -41,7 +41,9 @@ POLL_S = 30  # watch: seconds between looks at the run dir
 
 
 def _evaluate(cfg, run_dir, run_cfg, step):
-    out = run_dir / "success" / f"step{step}.json"
+    selected_stage = cfg.get("stage")
+    out = (run_dir / "success" / f"step{step}.json" if selected_stage is None else
+           run_dir / "stage_baselines" / f"step{step}_stage{selected_stage}.json")
     if out.exists():
         log.info(f"{out} exists, skipped")
         return False
@@ -58,7 +60,10 @@ def _evaluate(cfg, run_dir, run_cfg, step):
     for key in ("defaults", "hydra"):
         plan_dict.pop(key)
     env_cfg = run_cfg.environment
-    s = stage(env_cfg.curriculum, step, run_cfg.steps)
+    s = (stage(env_cfg.curriculum, step, run_cfg.steps) if selected_stage is None
+         else int(selected_stage))
+    if not 0 <= s <= len(env_cfg.curriculum):
+        raise ValueError(f"Unknown stage {s}")
     pairs = load(env_cfg, "goals")["stages"][s]["eval"]
     envs = SubprocVectorEnv(
         [
@@ -157,7 +162,7 @@ def _log_success(run_dir, run_cfg, step, result):
 
 def _score(cfg, run_dir, run_cfg, step):
     """Evaluate the step, unless its file exists, and log a new result into the training's run."""
-    if _evaluate(cfg, run_dir, run_cfg, step):
+    if _evaluate(cfg, run_dir, run_cfg, step) and cfg.get("stage") is None:
         _log_success(run_dir, run_cfg, step, read_successes(run_dir)[step])
 
 
@@ -180,6 +185,8 @@ def main(cfg: OmegaConf):
     run_dir = Path(cfg.run_dir)
     run_cfg = OmegaConf.load(run_dir / ".hydra" / "config.yaml")
     validate(run_cfg.environment, run_cfg.steps, run_cfg.chunks_per_target)
+    if cfg.get("stage") is not None and cfg.step in (None, "watch"):
+        raise ValueError("A stage override requires one checkpoint step")
     if cfg.step == "watch":
         _watch(cfg, run_dir, run_cfg)
     elif cfg.step is not None:
