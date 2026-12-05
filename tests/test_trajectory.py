@@ -483,6 +483,75 @@ def test_the_log_holds_what_cem_scored_and_returned():
         assert np.array_equal(log["cem_pos"][k], path[..., ends, :].numpy().astype(np.float16))
 
 
+def _shrinking_call(recorder, extras, horizons=(4, 3, 2, 1, 1), samples=6):
+    """One call of a shrinking CEM on goals 0 and 2 of 3, in one batch per iteration: each
+    iteration's candidates (goals, samples, T, action dim) at its horizon, a plan of the last
+    iteration's horizon. Returns the batches given."""
+    gen = torch.Generator().manual_seed(0)
+    goals, batches = torch.tensor([0, 2]), []
+    for t in horizons:
+        action = torch.randn(2, samples, t, 2 * FRAMESKIP, generator=gen)
+        loss = torch.randn(2, samples, generator=gen)
+        kw = {}
+        if extras:
+            kw = {"elite": loss <= loss.median(1, keepdim=True).values,
+                  "dns": torch.where(loss < 0, torch.tensor(float("inf")), loss)}
+        batches.append((action, loss, kw))
+        recorder.record(goals, action, loss, **kw)
+    plan_ = torch.randn(3, horizons[-1], 2 * FRAMESKIP, generator=gen)
+    recorder.planned(plan_, goals)
+    return batches, plan_
+
+
+def test_a_shrinking_call_pads_its_iterations_to_the_horizon():
+    env = SimpleNamespace(sim_hz=100, control_hz=10, k_p=100, k_v=20, action_scale=100)
+    proprio = np.array([[100.0, 200.0, 0, 0], [0, 0, 0, 0], [480.0, 30.0, 90.0, -40.0]])
+    rec = CEMRecorder(env, _preprocessor(), FRAMESKIP, lambda: (3, proprio), clip=True,
+                      horizon=4)
+    batches, plan_ = _shrinking_call(rec, extras=True)
+    log = stack(rec.pop())
+    assert log["cem_pos"].shape == (2, 5, 6, 4, 2) and log["cem_plan"].shape == (2, 4, 10)
+    assert log["cem_horizon"].tolist() == [[4, 3, 2, 1, 1]] * 2
+    for k, goal in enumerate((0, 2)):
+        start = torch.tensor(proprio[goal, :2]), torch.tensor(proprio[goal, 2:])
+        for i, (action, loss, kw) in enumerate(batches):
+            t = action.shape[2]
+            env_a = action[k].reshape(6, -1, 2).double() * ACTION_STD.double() + ACTION_MEAN
+            _, path = _agent_path(env, env_a, start=start, clip=True)
+            pos = log["cem_pos"][k, i]
+            assert np.array_equal(pos[:, :t], path[:, FRAMESKIP - 1 :: FRAMESKIP].numpy()
+                                  .astype(np.float16))  # the scored prefix, as unpadded
+            assert np.isnan(pos[:, t:]).all()  # NaN past the iteration's horizon
+            assert np.array_equal(log["cem_score"][k, i], -loss[k].numpy())
+            assert np.array_equal(log["cem_elite"][k, i], kw["elite"][k].numpy())
+            assert np.array_equal(log["cem_dns"][k, i], kw["dns"][k].numpy())  # inf kept
+        assert np.isinf(log["cem_dns"][k]).any() and log["cem_elite"].dtype == np.bool_
+        assert np.array_equal(log["cem_plan"][k, :1], plan_[goal].numpy())
+        assert np.isnan(log["cem_plan"][k, 1:]).all()
+        assert np.isfinite(log["cem_plan_path"][k, :FRAMESKIP]).all()
+        assert np.isnan(log["cem_plan_path"][k, FRAMESKIP:]).all()
+    table = {k: np.asarray(v, COLUMNS["trajectory"][k]) for k, v in log.items()
+             if k.startswith("cem_")}
+    assert np.isinf(table["cem_dns"]).any()  # the saved dtype keeps the inf
+
+
+def test_a_call_at_one_horizon_without_extras_logs_the_old_fields_alone():
+    env = SimpleNamespace(sim_hz=100, control_hz=10, k_p=100, k_v=20, action_scale=100)
+    proprio = np.zeros((3, 4))
+    old = {"cem_pos", "cem_score", "cem_plan", "cem_plan_path"}
+    for horizon in (None, 3):
+        rec = CEMRecorder(env, _preprocessor(), FRAMESKIP, lambda: (3, proprio), clip=True,
+                          horizon=horizon)
+        _shrinking_call(rec, extras=False, horizons=(3, 3, 3))
+        assert {k for k in rec.pop()[0] if k.startswith("cem_")} == old
+    rec = CEMRecorder(env, _preprocessor(), FRAMESKIP, lambda: (3, proprio), clip=True,
+                      horizon=2)
+    with pytest.raises(ValueError, match="past the width"):
+        _shrinking_call(rec, extras=False, horizons=(3, 3, 3))
+    with pytest.raises(KeyError, match="extras"):
+        rec.record(torch.tensor([0]), torch.zeros(1, 2, 2, 10), torch.zeros(1, 2), bogus=None)
+
+
 def test_a_recorded_eval_scores_as_the_unrecorded_one(evals, tmp_path):
     pairs, (result, rows), (plain, bare) = evals
     assert result == plain
