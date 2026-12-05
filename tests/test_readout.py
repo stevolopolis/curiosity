@@ -402,7 +402,7 @@ def test_a_cem_frame_draws_the_candidates_paths_in_one_panel(tmp_path, monkeypat
     assert layer[y, x, 3] < 1 and np.array_equal(path, cem["cem_plan_path"])  # a path's middle
     (_, layer, path, _, _), _ = calls[1]
     assert layer is None and np.array_equal(path, video.col.executed(1))
-    assert video.rows[0] == [("scale", "path: its score percentile in the call")]
+    assert video.rows[0] == [("scale", "path: score percentile in call")]
 
 
 def _border(frame, video, colour):

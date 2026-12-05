@@ -789,7 +789,7 @@ class _Video:
         """The legend's rows, by what the frames draw: each a list of (mark, label)."""
         a, col, rows = self.a, self.col, []
         if a.cem:
-            rows += [[("scale", "path: its score percentile in the call")],
+            rows += [[("scale", "path: score percentile in call")],
                      [("thick", "executed step"), ("thin", "rest of plan")],
                      [("ring", "plan end"), (None, "path: its model-step ends")]]
             if not col.recorded:
