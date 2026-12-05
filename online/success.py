@@ -1,11 +1,13 @@
 """Success of an online run's checkpoints: frozen MPC on its environment's eval goals, and a
-paired sign test of each step against step 0 on the same goals."""
+paired sign test of each step against step 0 on the same goals. Each state's latent distance to
+its goal as the planner scores it (goal_latent_dist), live, or replayed for an older eval's rows."""
 
 import copy
 import os
 import tempfile
 from types import SimpleNamespace
 
+import hydra
 import numpy as np
 import torch
 from einops import rearrange
@@ -14,6 +16,9 @@ from scipy.stats import binomtest
 from online.environment import to_prepare
 from online.trajectory import CEMRecorder
 from plan import PlanWorkspace
+from utils import move_to_device
+
+CHUNK = 256  # frames encoded at once
 
 PD = ("sim_hz", "control_hz", "k_p", "k_v", "action_scale")  # the env's constants _agent_path reads
 
@@ -71,7 +76,8 @@ def success_eval(ws, seed, record=False):
     every checkpoint plans with the same draws. Also the rows (online/trajectory.py's eval rows,
     but stage, which the caller knows): a row per goal and replan that ran, by goal, then
     replan, each goal's up to its success; their states are those of eval_actions' replay,
-    which the result scores. With record, the rows hold CEM's candidates (cem_*)."""
+    which the result scores, and each state's goal_latent_dist. With record, the rows hold CEM's
+    candidates (cem_*)."""
     if ws.planner.n_taken_actions != 1:
         raise ValueError("the eval's rows are its replans: one model step each")
     if record and not ws.planner.skip_done:  # rows stop at a goal's success; CEM would not
@@ -94,7 +100,8 @@ def success_eval(ws, seed, record=False):
     if record:  # the planner outlives the eval; a GD sub-planner has no recorder
         cem.recorder = None
     ev = ws.evaluator
-    _, succ, _, e_states = ev.eval_actions(actions.detach(), action_len)
+    _, succ, e_obs, e_states = ev.eval_actions(actions.detach(), action_len)
+    dist = goal_latent_dist(ws, e_obs)
     final = ev._get_traj_last(e_states, action_len * ev.frameskip + 1)[:, 0]  # as eval_actions
     result = {
         "success": [bool(s) for s in succ],
@@ -119,6 +126,7 @@ def success_eval(ws, seed, record=False):
                 "start": ev.state_0[g],  # prepare's, as eval_actions replays from it
                 "seed": ev.seed[g],
                 "states": e_states[g, r * fs : (r + 1) * fs + 1],
+                "goal_latent_dist": dist[g, r * fs : (r + 1) * fs + 1],
                 "actions": executed[g, r * fs : (r + 1) * fs],
                 "reached": bool(reached[r][g]),
                 "planned": True,
@@ -130,6 +138,56 @@ def success_eval(ws, seed, record=False):
             rows.append(row)
     assert not calls, f"CEM planned past a goal's rows: {sorted(calls)}"  # skip_done stops them
     return result, rows
+
+
+def goal_latent_dist(ws, obs):
+    """Per frame of obs (the env's: visual (goals, T, H, W, C), proprio (goals, T, P)), the
+    planner's last objective (objectives.py's, with plan_cfg's alpha) between the world model's
+    encoding of the frame and of its goal's (ws.obs_g): (goals, T) float32. Each frame is encoded
+    alone, as CEM encodes the goal; the model as it is (frozen, eval mode), without grad."""
+    objective = hydra.utils.call({**ws.cfg_dict["objective"], "mode": "last"})
+    pre = ws.data_preprocessor
+    n, T = obs["proprio"].shape[:2]
+    frames = {k: obs[k].reshape(n * T, 1, *obs[k].shape[2:]) for k in ("visual", "proprio")}
+    goal = np.repeat(np.arange(n), T)  # each frame's goal
+    out = []
+    with torch.no_grad():
+        z_g = ws.wm.encode_obs(move_to_device(pre.transform_obs(ws.obs_g), ws.device))
+        for i in range(0, n * T, CHUNK):
+            part = {k: v[i : i + CHUNK] for k, v in frames.items()}
+            z = ws.wm.encode_obs(move_to_device(pre.transform_obs(part), ws.device))
+            target = {k: v[goal[i : i + CHUNK]] for k, v in z_g.items()}
+            out.append(objective(z, target).float().cpu())
+    return torch.cat(out).view(n, T).numpy()
+
+
+def replay_goal_latent_dist(ws, table):
+    """goal_latent_dist (rows, frameskip + 1) of an eval's rows written without it (table: its
+    success file's columns): each goal's actions replayed from prepare(seed, start) in ws's envs,
+    as eval_actions replays them, so the frames are the eval's. ws: the eval's workspace, from its
+    pairs, seed and plan_cfg. Raises if a row's goal, start or seed is not ws's, or a replayed
+    state is not the row's."""
+    fs, goals, replans = ws.frameskip, table["episode"], table["step"]
+    seeds = np.asarray(ws.eval_seed)
+    if not (np.array_equal(table["goal"], ws.state_g[goals])
+            and np.array_equal(table["start"], ws.state_0[goals])
+            and np.array_equal(table["seed"], seeds[goals])):
+        raise ValueError("the rows' goals, starts or seeds are not the eval's")
+    n = len(ws.state_0)
+    actions = np.zeros((n, (replans.max() + 1) * fs, 2), np.float32)
+    ends = np.zeros(n, int)
+    for k, (g, r) in enumerate(zip(goals, replans)):
+        actions[g, r * fs : (r + 1) * fs] = table["actions"][k]
+        ends[g] = max(ends[g], (r + 1) * fs)
+    for g, e in enumerate(ends):  # past a goal's rows: its last action held, never read
+        actions[g, e:] = actions[g, e - 1] if e else 0
+    obs, states = ws.env.rollout(ws.eval_seed, ws.state_0, actions)
+    windows = [np.s_[g, r * fs : (r + 1) * fs + 1] for g, r in zip(goals, replans)]
+    for k, w in enumerate(windows):
+        if not np.array_equal(states[w], table["states"][k]):
+            raise ValueError(f"row {k}: the replay's states are not the row's")
+    dist = goal_latent_dist(ws, obs)
+    return np.stack([dist[w] for w in windows])
 
 
 def _objective(mode, frames):

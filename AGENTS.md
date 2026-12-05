@@ -114,7 +114,10 @@ and merged like any other change.
   `heldout_eval_hanqi.py`: a checkpoint's held-out terms on any held-out file of an
   environment, to `<out>/<file stem>.npz` in the held-out format.
 - `analysis/readout.py`: the readouts of runs, evals and the oracle, from their npz files
-  through `online/trajectory.py`'s loader, a subcommand each (its docstring has the details):
+  through `online/trajectory.py`'s loader, a subcommand each (its docstring has the details).
+  Its outputs go under `results/` (gitignored): figures in `results/figures/`, training videos
+  in `results/videos/<policy>/train/steps<a>-<b>/<env>/seed<s>.mp4`, eval videos in
+  `results/videos/<policy>/eval/step<k>/<env>/goal<NNN>.mp4`, one per goal.
   - `figure`: the environment suite's figure, a column per environment and a curve per policy
     (`<policy>:<env>=<run dir> ...`), in six rows, each point on its step's stage. Per
     checkpoint: MPC success, beside the released model's level and the oracle's success per
@@ -130,8 +133,6 @@ and merged like any other change.
     sync.
   - `distance`: per eval goal, its final state's position and angle error to the goal, as the
     env's success check measures them.
-  - `stitch`: images or videos into one grid, `--cols` per row; a short video holds its last
-    frame, a missing input is a blank cell.
 - `planning/`:
   - `adajepa.py`: `AdaJEPATrainer`, the test-time update. Each `finetune` call builds a fresh
     optimizer, unless `persistent_optimizer` keeps one across calls until `reset()`.
@@ -149,8 +150,8 @@ and merged like any other change.
 - `datasets/`: dataset loaders, one per env.
 - `tests/`: CPU tests, `python -m pytest tests` from the repo root: every environment meets the
   standard.
-- Checkpoints go in `checkpoints/`, data in `data/`, outputs in `eval_outputs/`; all are
-  gitignored. `README.md` links the downloads.
+- Checkpoints go in `checkpoints/`, data in `data/`, outputs in `eval_outputs/`, readouts in
+  `results/`; all are gitignored. `README.md` links the downloads.
 
 ## Running
 
@@ -363,8 +364,7 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
   3. the experiment's key figures;
   4. a link to the wandb group and the `fig/` tag.
 - An exploration experiment's PR shows how its arms behave: a video of each arm's stream
-  (`analysis/readout.py video <out> <run dir> --cem --chart contact`), stitched into one grid
-  with contact (the baseline) in the leftmost column (`readout.py stitch`).
+  (`analysis/readout.py video <out> <run dir> --cem --chart contact`), one video per policy.
 - Every number in a readout is checked at its source: the intended run, checkpoint and metric,
   recomputed. A scheduler's COMPLETED is not proof: check the exit code and the job's log.
 - Once an experiment PR merges, its body keeps `## What` and `## Results`; GitHub's edit
