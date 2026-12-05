@@ -31,6 +31,10 @@ objects; the shapes are a row's):
   Training and eval;
 - planned () bool: CEM planned the row (not contact play, a warm-up or a random draw). Training
   and eval;
+- goal_latent_dist (frameskip + 1,) float32: per state, the planner's last objective (plan_cfg's
+  alpha) between the checkpoint's encoding of the state's frame and of the goal's: the mean
+  squared error over the visual latents + alpha x that over the proprio latents. The eval
+  (online/success.py's goal_latent_dist; replay_goal_latent_dist back-fills an older eval's rows);
 - contacts (frameskip, N + 2, N + 2, 2) float32 px: per env step and pair of entities (the
   agent, the objects in env order, the walls), the mean location of the contact points pymunk
   reported for the pair in the step's physics substeps (PushTEnv's info); NaN where the pair did
@@ -98,7 +102,7 @@ COLUMNS = {  # each file's columns, by kind, and their dtypes
     "trajectory": {**ROW, **EPISODE, "pair": np.int32, "contacts": np.float32,
                    "kicks": np.float32, "put_backs": np.float32, LOG_Z_LOSS: np.float32, **CEM},
     "heldout": {**ROW, **{t: np.float32 for t in HELDOUT_TERMS}},
-    "success": {**ROW, **EPISODE, **CEM},
+    "success": {**ROW, **EPISODE, "goal_latent_dist": np.float32, **CEM},
 }
 HELDOUT = {"latent_std": np.float32, "latent_erank": np.float32, "segment_z_loss": np.float32,
            **{f"stage_{t}": np.float32 for t in HELDOUT_TERMS}}  # file fields
@@ -229,6 +233,19 @@ def save_success(path, success, rows=(), **fields):
         raise KeyError(f"not success file fields: {sorted(unknown)}")
     _save(path, {**_table(rows, "success"),
                  **{k: np.asarray(v, SUCCESS[k]) for k, v in fields.items()}})
+    return path
+
+
+def add_columns(path, **columns):
+    """Rewrite an eval's success file with the columns given added (of the success columns', a
+    value per row, absent from the file), every other field as it was, in one go. Returns the
+    path."""
+    path, table = Path(path), load(path)
+    rows = len(table["episode"])
+    for k, v in columns.items():
+        if k not in COLUMNS["success"] or k in table or len(v) != rows:
+            raise KeyError(f"{k}: not a success column, already in {path}, or not {rows} rows")
+    _save(path, {**table, **{k: np.asarray(v, COLUMNS["success"][k]) for k, v in columns.items()}})
     return path
 
 
