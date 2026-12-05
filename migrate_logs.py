@@ -21,16 +21,16 @@ check and what it moved.
   growing object, the report counts the contact steps whose part (nearest to the contact's
   location, in the body frame) is not among the stream's touched parts. Moves stream.jsonl,
   updates.jsonl, video/ and a #63 trajectory/.
-- heldout <run dir> ... [--tol]: each checkpoints/model_step<k>.pth re-scored (GPU) with
-  online_train.py's held-out code to heldout/step<k>.npz. Check against heldout.jsonl's row:
-  per stage, the term means (each the mean over the segments of the segment's mean), each
-  segment's z_loss and the latents' statistics; the report gives the largest absolute and
-  relative deviation, the re-score's GPU and the training's. Moves heldout.jsonl when every
-  checkpoint has its row and the relative deviation is within --tol.
+- heldout <run dir> ...: each heldout.jsonl row (a checkpoint's) to heldout/step<k>.npz,
+  without rows (the old run logged none): per stage s, at index s, the latents' statistics and
+  each loss term's mean (stage_<term>), and each segment's z_loss (segment_z_loss, NaN-padded to
+  the stage with the most segments); the row's target is dropped. No checkpoint is scored
+  again. Check: every field equals the row's value as float32, and every stage, term and latent
+  of the row is in the file. Moves heldout.jsonl.
 - success <run dir> ...: each success/step<k>.json to success/step<k>.npz: per goal success and
   margin, gpu, t_eval_s, the checkpoint's step and stage; each goal's final state, or the rows of
   a #63-recorded eval (step<k>.trajectory.npz) with their CEM objective. Check: every field
-  equals the JSON's (and the #63 rows), per goal. Moves the JSON (and the rows).
+  equals the JSON's (and the #63 rows), per goal. Moves the rows (if any), then the JSON.
 - oracle <in dir> <out dir>: oracle_eval_hanqi.py's old <env>/stage<k>.json, through the
   writers it now uses, to <out dir>/<env>/success/stage<k>.npz (per goal success, ckpt_stage) and
   <env>/config.yaml (planner, objective, seed, workers, future_kicks, commit; the world of every
@@ -45,8 +45,8 @@ check and what it moved.
   contact-10k-recorded/<run> (recorded, into the 10k sweep's group). config.yaml is online_eval.py's
   (VARIANT_KEYS): --eval-config (conf/online/eval.yaml at the old eval's commit) with the
   variant's overrides; the released model's variants add checkpoint: model_step0.pth. A variant
-  in several jobs must score the same per goal at their common steps; the copy with the most
-  steps is kept. Then the copies dir moves to its parent's legacy/.
+  in several jobs must score the same per goal at their common steps; each step converts from
+  the copy with the most steps that scored it. Then the copies dir moves to its parent's legacy/.
 - restarts <set dir> ... --out <dir>: #58's restarts (explore-cem-heatmap[-cap]/runs[-from<F>]/
   <arm>/log: play.json, cem_log.npz) to <dir>/<arm>-square[-cap50]_from<F>/{config.yaml,
   trajectory/}: the source run's stream replayed to step F, then the restart's actions; episode,
@@ -55,7 +55,7 @@ check and what it moved.
   agent's contacts against #58's grid58 contacts.npz, and the unlogged controls nolog-a/-b
   against the logged play. Moves the arm's dir to <dir>/.../legacy/, a link left in its place.
 
-usage (repo root, ts env; heldout on a GPU): python migrate_logs.py <command> <args> [--keep]
+usage (repo root, ts env, CPU): python migrate_logs.py <command> <args> [--keep]
 """
 
 import argparse
@@ -66,32 +66,28 @@ from collections import defaultdict
 from pathlib import Path
 
 import gym
-import hydra
 import numpy as np
-import torch
 from omegaconf import OmegaConf
 from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
 from online.environment import ENV_DIR, block_polygons, stage_world
 from online.environment import load as load_env
-from online.evals import heldout_losses
 from online.policies import put_back
-from online.stream import probe_segments, stream_targets
+from online.stream import stream_targets
 from online.success import _objective
-from online.trajectory import CEM, COLUMNS, LOG_Z_LOSS, TRAJECTORY_STEPS_PER_FILE, load
+from online.trajectory import CEM, COLUMNS, HELDOUT, HELDOUT_TERMS, LOG_Z_LOSS, load
+from online.trajectory import TRAJECTORY_STEPS_PER_FILE
 from online.trajectory import save_config, save_heldout, save_success, save_trajectory
 from online.trajectory import success_path
 from online_eval import VARIANT_KEYS
 from online_train import _change
-from plan import load_model, segments_dset
-from preprocessor import Preprocessor
 
 ORACLE_CONFIG = ("planner", "objective", "commit", "seed", "workers", "future_kicks")
 BUDGET = re.compile(r"budget-s(\d+)-i(\d+)-r(\d+)(-adajepa)?(-base)?$")
 ADAJEPA = {"_target_": "planning.adajepa_mpc.AdaJEPAMPCPlanner",
            "replay_env": True}  # the budget grid's adajepa.sbatch
-LATENTS = ("latent_std", "latent_erank")  # the held-out file's, per stage
+LATENTS = ("latent_std", "latent_erank")  # a heldout.jsonl row's, per stage
 RELEASED = "model_step0.pth"  # the run's step-0 checkpoint: the released model
 ROOT = Path(__file__).resolve().parent
 PLAN_CFG = OmegaConf.load(ROOT / "conf" / "online" / "eval.yaml").plan_cfg  # the evals' MPC
@@ -171,11 +167,13 @@ def _check_success(npz, row, recorded):
 def _convert_success(json_path, run, variant, keep, root, plan_cfg=PLAN_CFG):
     """Write the success JSON's npz into the run (under success/<variant>/ if a variant) with
     online/trajectory.py's writer, its rows from a #63-recorded eval's step<k>.trajectory.npz
-    beside the JSON, else each goal's final state; check it; move the JSON (and the rows) to
-    root's legacy/ (unless keep): the source's report."""
+    beside the JSON (or in legacy/, moved by a run cut short), else each goal's final state;
+    check it; move the rows still in place, then the JSON, to root's legacy/ (unless keep): the
+    source's report."""
     row = json.loads(json_path.read_text())
-    recorded = json_path.with_name(f"{json_path.stem}.trajectory.npz")
-    recorded = recorded if recorded.exists() else None
+    beside = json_path.with_name(f"{json_path.stem}.trajectory.npz")
+    legacy = root / "legacy" / beside.relative_to(root)
+    recorded = next((p for p in (beside, legacy) if p.exists()), None)
     npz = success_path(run, row["step"], variant)
     wrote = not npz.exists()
     if wrote:
@@ -186,7 +184,7 @@ def _convert_success(json_path, run, variant, keep, root, plan_cfg=PLAN_CFG):
                      t_eval_s=row["t_eval_s"], ckpt_step=row["step"], ckpt_stage=row["stage"],
                      **final)
     bad = _check_success(npz, row, recorded)
-    old = [json_path] + ([recorded] if recorded is not None else [])
+    old = [beside] * (recorded == beside) + [json_path]
     moved = [] if keep or bad else _to_legacy(root, old)
     return {"source": str(json_path), "new": str(npz), "rows": recorded is not None,
             "wrote": wrote, "check": "ok" if not bad else f"mismatch {bad}", "moved": moved}
@@ -264,8 +262,8 @@ def _scored(copy):
 def variants(copies, eval_config, variant, into, keep):
     """The variants command: a copies dir's runs (each dir with a success/; the variant, or each
     run's parent dir's name: a budget), the kept copy of each converted into <into>/<run>/success/
-    <variant>/ beside its config.yaml, then the copies dir to its parent's legacy/ once every
-    check passed."""
+    <variant>/ beside its config.yaml, each step from the copy with the most steps that scored it;
+    then the copies dir to its parent's legacy/ once every check passed."""
     copies = Path(copies)
     into = Path(into) if into is not None else copies.parent
     found = defaultdict(list)  # (run, variant) -> its copies
@@ -274,15 +272,16 @@ def variants(copies, eval_config, variant, into, keep):
     ok = True
     for (run, name), runs in sorted(found.items()):
         scored = [_scored(r) for r in runs]
-        kept = max(range(len(runs)), key=lambda i: len(scored[i]))
+        order = sorted(range(len(runs)), key=lambda i: -len(scored[i]))  # most steps first
         same = all(  # the per-goal fields at the common steps
             a[s][k] == b[s][k] for a in scored for b in scored for s in set(a) & set(b)
             for k in ("successes", "margin", "final_states", "stage"))
         out = into / run / "success" / name
         save_config(out / "config.yaml", _variant_config(eval_config, name))
-        for step in sorted(scored[kept]):
-            report = _convert_success(runs[kept] / "success" / f"step{step}.json", into / run,
-                                      name, True, copies.parent)
+        for step in sorted(set().union(*scored)):
+            copy = runs[next(i for i in order if step in scored[i])]
+            report = _convert_success(copy / "success" / f"step{step}.json", into / run, name,
+                                      True, copies.parent)
             ok &= report["check"] == "ok" and same
             yield {**report, "variant": name, "copies": [str(r) for r in runs],
                    "copies_equal": same}
@@ -564,6 +563,8 @@ def trajectory(run_dirs, keep):
     and the #63 trajectory/ to legacy/."""
     for run in map(Path, run_dirs):
         cfg = OmegaConf.load(run / ".hydra" / "config.yaml")
+        if (run / STAGING).exists() and not (run / STAGING / "trajectory").exists():
+            (run / STAGING).rmdir()  # its rows promoted, the run cut short
         staged = (run / STAGING).exists() or _is_63(run)
         root = run / STAGING if staged else run
         old63 = _old63(run)
@@ -583,76 +584,52 @@ def trajectory(run_dirs, keep):
                "parts": parts, "moved": moved}
 
 
-def _check_heldout(run, step, row):
-    """Checkpoint step's held-out file against its heldout.jsonl row: per stage, the largest
-    absolute and relative deviation of the term means (over the stage's segments, each the mean
-    of its rows with a window), of each segment's z_loss and of the latents' statistics."""
-    table = load(run / "heldout" / f"step{step}.npz")
-    pairs = []  # (the new file's value, the old row's)
-    stages = sorted(set(table["stage"].tolist()))
-    assert [f"stage{s}" for s in stages] == sorted(row["loss"]), (run, step)
-    for k, s in enumerate(stages):
-        rows = table["stage"] == s
-        segments = [rows & (table["episode"] == i) for i in np.unique(table["episode"][rows])]
-        pairs += [(np.mean([np.nanmean(table[t][m]) for m in segments]), want)
-                  for t, want in row["loss"][f"stage{s}"].items()]
-        assert len(segments) == len(row["segment_z_loss"][f"stage{s}"]), (run, step, s)
-        pairs += [(np.nanmean(table["z_loss"][m]), want)
-                  for m, want in zip(segments, row["segment_z_loss"][f"stage{s}"])]
-        pairs += [(table[key][k], want) for key, want in row["latent"][f"stage{s}"].items()]
-    got, want = np.array(pairs, np.float64).T
-    dev = np.abs(got - want)  # NaN stays NaN: max() then fails any check
-    return {"abs": float(np.max(dev)), "rel": float(np.max(dev / np.maximum(np.abs(want), 1e-12)))}
+def _heldout_fields(row):
+    """A heldout.jsonl row as its held-out file's fields (online/trajectory.py's HELDOUT), stage s
+    at index s: the latents' statistics and each loss term's mean per stage, and each segment's
+    z_loss, NaN-padded to the stage with the most segments."""
+    stages = [f"stage{s}" for s in range(len(row["loss"]))]
+    segments = [row["segment_z_loss"][s] for s in stages]
+    width = max(map(len, segments))
+    return {**{k: [row["latent"][s][k] for s in stages] for k in LATENTS},
+            **{f"stage_{t}": [row["loss"][s][t] for s in stages] for t in HELDOUT_TERMS},
+            "segment_z_loss": [z + [np.nan] * (width - len(z)) for z in segments]}
 
 
-def _train_gpu(run):
-    """The GPU the run trained on, from its wandb config; None if it logged none."""
-    for path in sorted(run.glob("wandb/run-*/files/config.yaml")):
-        gpu = OmegaConf.load(path).get("gpu")
-        if gpu is not None:
-            return gpu.value
-    return None
+def _check_heldout(npz, row):
+    """The held-out file against its heldout.jsonl row: the row's stages, terms and latents all
+    in the file, no rows, each field equal to the row's value as float32; the mismatched (empty:
+    equal)."""
+    got = load(npz)
+    stages = {f"stage{s}" for s in range(len(row["loss"]))}
+    if not set(row["loss"]) == set(row["latent"]) == set(row["segment_z_loss"]) == stages:
+        return ["stages"]
+    if set(got) != set(HELDOUT):
+        return ["fields"]
+    same = {"terms": all(set(row["loss"][s]) == set(HELDOUT_TERMS)
+                         and set(row["latent"][s]) == set(LATENTS) for s in stages)}
+    for key, value in _heldout_fields(row).items():
+        same[key] = got[key].dtype == np.float32 and np.array_equal(
+            got[key], np.float32(value), equal_nan=True)
+    return [k for k, ok in same.items() if not ok]
 
 
-def heldout(run_dirs, keep, tol):
-    """The heldout command: each run's checkpoints re-scored to heldout/step<k>.npz; then its
-    heldout.jsonl to legacy/ if every step's relative deviation is within tol."""
+def heldout(run_dirs, keep):
+    """The heldout command: each run's heldout.jsonl rows to heldout/step<k>.npz; then
+    heldout.jsonl to legacy/."""
     for run in map(Path, run_dirs):
-        old = {r["step"]: r for r in map(json.loads, open(_old(run, "heldout.jsonl")))}
-        steps = sorted(int(p.stem[len("model_step"):])
-                       for p in (run / "checkpoints").glob("model_step*.pth"))
-        todo = [k for k in steps if not (run / "heldout" / f"step{k}.npz").exists()]
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        if todo:
-            cfg, model_cfg, env = _run_env(run)
-            dset = segments_dset(model_cfg)
-            preprocessor = Preprocessor(
-                action_mean=dset.action_mean, action_std=dset.action_std,
-                state_mean=dset.state_mean, state_std=dset.state_std,
-                proprio_mean=dset.proprio_mean, proprio_std=dset.proprio_std,
-                transform=dset.transform)
-            probes = probe_segments(env, preprocessor, model_cfg.frameskip,
-                                    load_env(cfg.environment, "heldout"), _worlds(cfg))
-        for k in todo:
-            wm = load_model(run / "checkpoints" / f"model_step{k}.pth", model_cfg,
-                            model_cfg.num_action_repeat, device=device)
-            wm.eval()  # as online_train.py runs it
-            wm.requires_grad_(False)
-            trainer = hydra.utils.instantiate(cfg.updater, wm=wm)
-            rows, latents = heldout_losses(trainer, probes)
-            stages = sorted(latents)
-            std, erank = ([latents[s][key] for s in stages] for key in LATENTS)
-            save_heldout(run / "heldout" / f"step{k}.npz", rows, std, erank)
-        devs = [_check_heldout(run, k, old[k]) for k in steps if k in old]
-        rel = float(np.max([d["rel"] for d in devs]))  # NaN if any is
-        ok = steps == sorted(old) and rel <= tol
-        moved = [] if keep or not ok else _to_legacy(run, [run / "heldout.jsonl"])
-        gpu = torch.cuda.get_device_name() if device.type == "cuda" else "cpu"
-        yield {"source": str(run / "heldout.jsonl"), "new": str(run / "heldout"), "wrote": todo,
-               "gpu": gpu if todo else None, "train_gpu": _train_gpu(run),
-               "steps_equal": steps == sorted(old),
-               "max_abs": float(np.max([d["abs"] for d in devs])), "max_rel": rel,
-               "check": "ok" if ok else f"deviation {rel:.3g} > {tol}", "moved": moved}
+        rows = [json.loads(line) for line in open(_old(run, "heldout.jsonl"))]
+        wrote, bad = [], []
+        for row in rows:
+            npz = run / "heldout" / f"step{row['step']}.npz"
+            if not npz.exists():
+                save_heldout(npz, **_heldout_fields(row))
+                wrote.append(row["step"])
+            bad += [f"step{row['step']} {k}" for k in _check_heldout(npz, row)]
+        old = run / "heldout.jsonl"
+        moved = [] if keep or bad or not old.exists() else _to_legacy(run, [old])
+        yield {"source": str(old), "new": str(run / "heldout"), "steps": len(rows),
+               "wrote": wrote, "check": "ok" if not bad else f"mismatch {bad}", "moved": moved}
 
 
 GRID58 = {  # #58's contact gates (grid.py's contacts.npz), per restart set: (cap, from) -> dir
@@ -663,11 +640,11 @@ RESTART_CONFIG = ("run", "ckpt", "from", "steps", "cem")
 
 
 def _restart_rows(log_dir):
-    """A #58 restart's rows, loop steps F+1 to F+N, and its config: its source run's stream
+    """A #58 restart's rows, loop steps F+1 to F+N: its source run's stream
     replayed to step F, then the restart's executed actions (play.json), with put_back, every
     state checked (the stream's, then play.json's); the episode, goal and pair from the source
     run's target schedule; planned and cem_* from cem_log.npz (less target, plan_target and
-    agent). Also the play's agent contacts, (env steps, objects) bool."""
+    agent)."""
     play = json.loads((log_dir / "play.json").read_text())
     run, first = Path(play["run"]), play["from"]
     cfg, model_cfg, env = _run_env(run)
@@ -711,7 +688,7 @@ def _restart_rows(log_dir):
                        cem_score=cem["score"][j], cem_plan=cem["plan"][j],
                        cem_plan_path=cem["plan_path"][j])
         rows.append(row)
-    return rows, {k: play[k] for k in RESTART_CONFIG}
+    return rows
 
 
 def _check_restart(out, log_dir, gate):
@@ -752,17 +729,23 @@ def restarts(sets, out_dir, keep):
     """The restarts command: each #58 restart set dir (runs, runs-from2500, ... of
     explore-cem-heatmap[-cap]), per arm, to <out dir>/<arm>-square[-cap50]_from<F>/
     {config.yaml, trajectory/}; then the arm's dir moves to its legacy/, a link left behind."""
+    out_dir = Path(out_dir).resolve()  # the links' target
     for runs in map(Path, sets):
         cap = "-cap50" if runs.parent.name.endswith("-cap") else ""
         first = 500 if runs.name == "runs" else int(runs.name[len("runs-from"):])
         gate = runs.parent.parent / "explore-cem-heatmap" / GRID58[(cap, first)]
+        suffix = f"-square{cap}_from{first}"
+        for out in out_dir.glob(f"*{suffix}"):  # a link a move cut short
+            arm = runs / out.name[: -len(suffix)]
+            if (out / "legacy").is_dir() and not arm.exists() and not arm.is_symlink():
+                arm.symlink_to(out / "legacy")
         for arm in sorted(p for p in runs.iterdir() if p.is_dir() and not p.is_symlink()):
-            out = Path(out_dir) / f"{arm.name}-square{cap}_from{first}"
+            out = out_dir / f"{arm.name}{suffix}"
+            play = json.loads((arm / "log" / "play.json").read_text())
+            save_config(out / "config.yaml", {k: play[k] for k in RESTART_CONFIG})
             wrote = not (out / "trajectory").exists()
             if wrote:
-                rows, config = _restart_rows(arm / "log")
-                save_trajectory(out, rows)
-                save_config(out / "config.yaml", config)
+                save_trajectory(out, _restart_rows(arm / "log"))
             bad = _check_restart(out, arm / "log", gate)
             moved = []
             if not keep and not bad:
@@ -780,8 +763,6 @@ def main():
         p = sub.add_parser(name)
         p.add_argument("dirs", nargs="+" if name != "variants" else 1)
         p.add_argument("--keep", action="store_true", help="leave the old files where they are")
-    sub.choices["heldout"].add_argument("--tol", type=float, default=1e-3,
-                                        help="the largest relative deviation that moves")
     sub.choices["restarts"].add_argument("--out", required=True, help="the restarts' group dir")
     p = sub.choices["variants"]
     p.add_argument("--eval-config", required=True, help="eval.yaml at the old eval's commit")
@@ -795,8 +776,6 @@ def main():
         reports = oracle(args.in_dir, args.out_dir)
     elif args.command == "variants":
         reports = variants(args.dirs[0], args.eval_config, args.variant, args.into, args.keep)
-    elif args.command == "heldout":
-        reports = heldout(args.dirs, args.keep, args.tol)
     elif args.command == "restarts":
         reports = restarts(args.dirs, args.out, args.keep)
     else:

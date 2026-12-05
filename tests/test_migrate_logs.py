@@ -5,12 +5,13 @@ into legacy/; a rerun writes nothing again, and a failed check moves nothing:
   the same config (conftest's runs) in every column but planned, which the old run never logged;
   every part its growing block's contacts derive lies among the stream's touched parts; a stream
   whose kick the replay does not draw moves nothing;
-- heldout: the check reads the old run's logged means (per stage and segment, the latents) off
-  the new loop's held-out files, the same model on the CPU;
+- heldout: each heldout.jsonl row lands in its step's file, stage s at index s, a stage with
+  fewer segments NaN-padded, and the file holds no rows; a file that disagrees moves nothing;
 - success: a JSON's per-goal fields land in its npz, the JSON in legacy/success/;
 - oracle: the stage files' successes in success/, their config per variant, the JSONs copied;
-- variants: a budget scored in two jobs is converted once, from the copy with the most steps, and
-  the copies dir moves to the group's legacy/; copies that disagree move nothing.
+- variants: a budget scored in two jobs is converted once per step, from the copy with the most
+  steps that scored it, and the copies dir moves to the group's legacy/; copies that disagree
+  move nothing.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -27,7 +28,7 @@ from omegaconf import OmegaConf
 
 import migrate_logs
 from online.environment import ENV_DIR, stage_world
-from online.trajectory import load
+from online.trajectory import HELDOUT, load
 
 LEGACY = Path(__file__).parent / "legacy_runs"  # the #64 loop's runs of RUNS' configs, its files
 
@@ -74,14 +75,50 @@ def test_a_stream_the_replay_disagrees_with_moves_nothing(runs, tmp_path):
     assert (run / "stream.jsonl").exists() and not (run / "legacy").exists()
 
 
-def test_the_heldout_check_reads_the_old_means_off_the_new_files(runs, tmp_path):
-    new_run = runs["prederror_plain"][0]
-    run = _legacy_run("prederror", new_run, tmp_path)
-    rows = [json.loads(line) for line in open(run / "heldout.jsonl")]
-    assert [r["step"] for r in rows] == [0, 4, 8]
+def _heldout_run(tmp_path, rows=None):
+    """A run dir holding the old prederror run's heldout.jsonl (or rows), and its rows."""
+    run = tmp_path / "run"
+    run.mkdir(parents=True)
+    if rows is None:
+        lines = gzip.decompress((LEGACY / "prederror" / "heldout.jsonl.gz").read_bytes())
+        rows = [json.loads(line) for line in lines.decode().splitlines()]
+    (run / "heldout.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return run, rows
+
+
+def test_heldout_converts_each_row_to_its_step_file(tmp_path):
+    _, rows = _heldout_run(tmp_path / "old")
+    for key in ("loss", "latent", "segment_z_loss"):  # a second stage, one segment short
+        rows[0][key]["stage1"] = rows[0][key]["stage0"]
+    rows[0]["segment_z_loss"]["stage1"] = rows[0]["segment_z_loss"]["stage0"][:-1]
+    run, _ = _heldout_run(tmp_path, rows)
+    (report,) = migrate_logs.heldout([run], keep=False)
+    assert report["check"] == "ok" and report["wrote"] == [0, 4, 8]
+    assert report["moved"] == ["heldout.jsonl"]
     for row in rows:
-        dev = migrate_logs._check_heldout(new_run, row["step"], row)
-        assert dev["rel"] < 1e-5, (row["step"], dev)  # float32 sums in another order
+        f = load(run / "heldout" / f"step{row['step']}.npz")
+        assert sorted(f) == sorted(HELDOUT)  # no rows
+        for s, stage in enumerate(sorted(row["loss"])):
+            for term, value in row["loss"][stage].items():
+                assert f[f"stage_{term}"][s] == np.float32(value), (term, s)
+            for key, value in row["latent"][stage].items():
+                assert f[key][s] == np.float32(value), (key, s)
+            z = np.float32(row["segment_z_loss"][stage])
+            assert np.array_equal(f["segment_z_loss"][s, : len(z)], z)
+            assert np.isnan(f["segment_z_loss"][s, len(z) :]).all()
+    (rerun,) = migrate_logs.heldout([run], keep=False)  # checks against legacy/, moves nothing
+    assert rerun["wrote"] == [] and rerun["check"] == "ok" and rerun["moved"] == []
+
+
+def test_heldout_moves_nothing_when_a_file_disagrees(tmp_path):
+    run, _ = _heldout_run(tmp_path)
+    list(migrate_logs.heldout([run], keep=True))
+    f = load(run / "heldout" / "step4.npz")
+    f["stage_loss"][0] += 1e-3
+    np.savez(run / "heldout" / "step4.npz", **f)
+    (report,) = migrate_logs.heldout([run], keep=False)
+    assert report["check"] == "mismatch ['step4 stage_loss']" and report["moved"] == []
+    assert (run / "heldout.jsonl").exists() and not (run / "legacy").exists()
 
 
 def _success_json(path, step, successes, gpu="NVIDIA L40S"):
@@ -171,14 +208,14 @@ def _variants(group, tmp_path):
 def test_variants_keep_one_copy_of_a_budget_and_move_the_copies(tmp_path):
     group = tmp_path / "group"
     _budget(group, "1", "budget-s200-i10-r20", (0, 1000, 2000))
-    _budget(group, "2", "budget-s200-i10-r20", (0, 2000))
+    _budget(group, "2", "budget-s200-i10-r20", (0, 2000, 3000))  # 3000 in the smaller copy
     _budget(group, "2", "budget-s300-i20-r40-adajepa-base", (2500,))
     reports = _variants(group, tmp_path)
     assert all(r["check"] == "ok" for r in reports)
     assert reports[-1]["moved"] == ["budgets"] and (group / "legacy/budgets/2").is_dir()
     out = group / "contact-square_seed0" / "success"
     assert sorted(p.name for p in (out / "budget-s200-i10-r20").iterdir()) == [
-        "config.yaml", "step0.npz", "step1000.npz", "step2000.npz"]
+        "config.yaml", "step0.npz", "step1000.npz", "step2000.npz", "step3000.npz"]
     assert yaml.safe_load((out / "budget-s200-i10-r20" / "config.yaml").read_text()) == {
         **EVAL, "record_trajectory": False, "planner": {
             **EVAL["planner"], "sub_planner": {"num_samples": 200, "opt_steps": 10},
