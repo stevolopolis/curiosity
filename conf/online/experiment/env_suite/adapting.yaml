@@ -1,7 +1,8 @@
 # @package _global_
-# The environment-suite sweep's adaptor, the user's pick of 2026-11-29 (#25's
-# fresh_lr_tenth_recent66): updater=full, whose defaults since #37 are that pick (its three
-# optimizers fresh, every lr x 0.1, the recent66 buffer), one update per step.
+# The environment-suite sweep's adaptor: updater=full, whose defaults are the user's pick of
+# 2026-12-04 (#45's lr_div10_stream_replay: its three optimizers fresh, every lr x 0.01, each
+# update's windows drawn from the whole stream), one update per step. Runs before 2026-12-04
+# (#31, #39, #52) took #37's defaults: every lr x 0.1, the recent66 buffer.
 # exploration/adapting's settings, from the config it extends: a default of exploration/adapting
 # here would resolve its own default under experiment/exploration/exploration/. 2000 steps, a
 # checkpoint and the held-out losses every 200 steps, each checkpoint scored by online_eval.py.
