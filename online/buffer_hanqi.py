@@ -29,10 +29,12 @@ class RecentBuffer(UpdateBuffer):
 class StreamReplayBuffer(RecentBuffer):
     """The updater's view is the whole stream so far; the policy's stays RecentBuffer's.
 
-    The stream is kept as runs of contiguous frames, each frame once, on the CPU: a clear ends a
-    run and keeps it. A batch is `windows` windows of `window` frames (the model's num_hist +
-    num_pred) with their window - 1 actions, drawn uniformly without replacement from every run's
-    stride-1 windows (all of them while there are no more), stacked into one segment of shape
+    The stream is kept as runs of contiguous frames, each frame once, on the model's device (the
+    GPU when there is one, as online_train.py places the model), so a batch is stacked there and
+    needs no host copy; a 3 x 224 x 224 float32 frame takes 0.6 MB. A clear ends a run and keeps
+    it. A batch is `windows` windows of `window` frames (the model's num_hist + num_pred) with
+    their window - 1 actions, drawn uniformly without replacement from every run's stride-1
+    windows (all of them while there are no more), stacked into one segment of shape
     (windows, window, ...). finetune(merge=True) leaves a single segment as it is, and
     wm_windows takes its one window per row. The window's last frame gets _prepare_segment's
     dummy action, as the last window of a merged recent-N batch does; no loss term reads it."""
@@ -41,6 +43,7 @@ class StreamReplayBuffer(RecentBuffer):
         super().__init__(replay_buffer)
         self.windows, self.window = windows, window
         self._rng = np.random.default_rng(seed)
+        self._device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
         self._runs = []  # per run: {"obs": {key: [frame, ...]}, "act": [action, ...]}
         self._open = False  # whether the next chunk extends the last run
 
@@ -50,16 +53,18 @@ class StreamReplayBuffer(RecentBuffer):
         self._open = False
 
     def add(self, obs, act):
-        """Append a chunk to both views: its frames after the first extend the open run."""
+        """Append a chunk to both views: its frames after the first extend the open run, copied
+        to the model's device."""
         super().add(obs, act)
+        device = self._device
         if not self._open:  # a new run starts at the chunk's first frame
-            self._runs.append({"obs": {k: [v[0, 0].cpu().clone()] for k, v in obs.items()},
+            self._runs.append({"obs": {k: [v[0, 0].to(device, copy=True)] for k, v in obs.items()},
                                "act": []})
             self._open = True
         run = self._runs[-1]
         for k, v in obs.items():
-            run["obs"][k] += [v[0, t].cpu().clone() for t in range(1, v.shape[1])]
-        run["act"] += [act[0, t].cpu().clone() for t in range(act.shape[1])]
+            run["obs"][k] += [v[0, t].to(device, copy=True) for t in range(1, v.shape[1])]
+        run["act"] += [act[0, t].to(device, copy=True) for t in range(act.shape[1])]
 
     def batch(self):
         """The next update's ([obs], [act]): the drawn windows, stacked; None while no run holds
