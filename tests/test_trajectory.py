@@ -36,6 +36,7 @@ import runpy
 import subprocess
 import sys
 from pathlib import Path
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import gym
@@ -57,12 +58,13 @@ from online.environment import ENV_DIR, stage_world
 from online.evals import heldout_losses, wm_losses
 from online.policies import _agent_path, put_back
 from online.stream import probe_segments
-from online.success import make_workspace, success_eval
+from online.success import make_workspace, replay_goal_latent_dist, success_eval
 from online.trajectory import (
     COLUMNS,
     HELDOUT_TERMS,
     LOG_Z_LOSS,
     CEMRecorder,
+    add_columns,
     heldout_means,
     load,
     load_steps,
@@ -183,9 +185,10 @@ def runs(tmp_path_factory):
     return out
 
 
-def _eval(pairs, record):
-    """success_eval over the pairs in the square world: frozen MPC, MAX_ITER replans, CEM's draws
-    from seed 100, as online_eval.py builds it."""
+@contextmanager
+def _workspace(pairs):
+    """The eval's workspace over the pairs in the square world, as online_eval.py builds it:
+    frozen MPC, MAX_ITER replans, CEM's draws from seed 100; the tiny model from seed 0."""
     plan_ = OmegaConf.merge(OmegaConf.load(CONF / "adajepa_plan_cem_pushobj.yaml"),
                             {"planner": OmegaConf.load(CONF / "online" / "eval.yaml").planner},
                             {"planner": {"max_iter": MAX_ITER}})
@@ -199,10 +202,15 @@ def _eval(pairs, record):
     model_cfg = SimpleNamespace(env=SimpleNamespace(name="pusht"), frameskip=FRAMESKIP)
     envs = SubprocVectorEnv([lambda: PushTWrapper(with_velocity=True) for _ in pairs])
     try:
-        ws = make_workspace(plan_dict, _wm(), dset, envs, model_cfg, pairs, WORLD, seed=100)
-        return success_eval(ws, 100, record)
+        yield make_workspace(plan_dict, _wm(), dset, envs, model_cfg, pairs, WORLD, seed=100)
     finally:
         envs.close()
+
+
+def _eval(pairs, record):
+    """success_eval over the pairs (_workspace's)."""
+    with _workspace(pairs) as ws:
+        return success_eval(ws, 100, record)
 
 
 @pytest.fixture(scope="module")
@@ -407,7 +415,7 @@ def test_a_heldout_files_stage_means_are_the_old_records(tmp_path):
                                   latent_erank=[1, 1], segment_z_loss=[[0.5, 1.5], [3.0, 5.0]],
                                   **stored))
     assert heldout_means(converted) == {t: {0: 1.0, 1: 4.0} for t in HELDOUT_TERMS}
-    with pytest.raises(KeyError):
+    with pytest.raises(KeyError, match="not held-out file fields"):
         save_heldout(tmp_path / "other.npz", rows, stage_z_visual=[1.0, 4.0])
 
 
@@ -598,6 +606,36 @@ def test_a_recorded_eval_scores_as_the_unrecorded_one(evals, tmp_path):
     assert all(np.array_equal(saved[k], v) for k, v in table.items())
 
 
+def test_each_state_holds_its_latent_distance_to_the_goal(evals, tmp_path):
+    """goal_latent_dist: per state, the planner's last objective (plan_cfg's alpha) between the
+    model's encoding of the state's frame and of the goal's; a goal's first state is prepare's
+    frame. Back-filled into the eval's file written without it, from a replay of its rows, it is
+    the same within float32 round-off (rtol 1e-5), and every other field stays."""
+    pairs, (result, rows), _ = evals
+    table = stack(rows)
+    dist = table["goal_latent_dist"]
+    assert dist.shape == (len(rows), FRAMESKIP + 1) and dist.dtype == np.float32
+    same = table["episode"][1:] == table["episode"][:-1]
+    assert np.array_equal(dist[1:][same, 0], dist[:-1][same, -1])  # a row starts at the last's end
+    bare = [{**{k: v for k, v in row.items() if k != "goal_latent_dist"}, "stage": 0}
+            for row in rows]
+    path = save_success(tmp_path / "step0.npz", result["success"], bare, margin=result["margin"],
+                        ckpt_step=0, ckpt_stage=0)
+    before = load(path)
+    with _workspace(pairs) as ws:
+        pre, alpha = ws.data_preprocessor, ws.cfg_dict["objective"]["alpha"]
+        z0, zg = (ws.wm.encode_obs(pre.transform_obs(o)) for o in (ws.obs_0, ws.obs_g))
+        want = (((z0["visual"] - zg["visual"]) ** 2).mean((1, 2, 3))
+                + alpha * ((z0["proprio"] - zg["proprio"]) ** 2).mean((1, 2))).numpy()
+        first = table["step"] == 0
+        assert np.allclose(dist[first, 0], want[table["episode"][first]], rtol=1e-5, atol=0)
+        add_columns(path, goal_latent_dist=replay_goal_latent_dist(ws, before))
+    back = load(path)
+    assert np.allclose(back.pop("goal_latent_dist"), dist, rtol=1e-5, atol=0)
+    assert sorted(back) == sorted(before)
+    assert all(np.array_equal(back[k], v) for k, v in before.items())
+
+
 def test_the_default_dir_takes_the_default_settings_alone():
     """Without a variant, the settings that change the result stay eval.yaml's; recording alone
     adds cem_* and may change. A recorded eval needs skip_done: its rows end at each success."""
@@ -608,6 +646,16 @@ def test_the_default_dir_takes_the_default_settings_alone():
     ws = SimpleNamespace(planner=SimpleNamespace(n_taken_actions=1, skip_done=False))
     with pytest.raises(ValueError, match="skip_done"):
         success_eval(ws, 100, record=True)
+
+
+def test_load_steps_reads_the_step_files_alone(tmp_path):
+    """<name><k>.npz in k order; an old eval's step<k>.trajectory.npz beside them is left out."""
+    for k in (10000, 200):
+        save_success(tmp_path / f"step{k}.npz", [True], ckpt_step=k)
+    (tmp_path / "step10000.trajectory.npz").write_bytes(b"")
+    assert {k: int(t["ckpt_step"]) for k, t in load_steps(tmp_path).items()} == {
+        200: 200, 10000: 10000}
+    assert list(load_steps(tmp_path)) == [200, 10000] and load_steps(tmp_path / "none") == {}
 
 
 def test_a_dir_keeps_one_config(tmp_path):

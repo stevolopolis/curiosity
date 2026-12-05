@@ -12,17 +12,17 @@
    count;
 2. the video, one run's or one eval's: each frame from its row: a run's loop steps a frame per
    --stride env steps; an eval's goals back to back, each in a fixed slot of its max_iter's
-   states, holding its last row's end past it, so two evals rendered apart stitch into the
-   slot-aligned grid; a row's executed path, stopping where the env restarts; the green border
+   states, holding its last row's end past it, so two evals rendered apart align frame by
+   frame; a row's executed path, stopping where the env restarts; the green border
    from the end of the row that reached the goal to its episode's end, the red one for 25 env
-   steps after a kick; and the candidates in ascending score rank, the best on top, one off the
-   panel or not finite skipped, one of a shorter horizon drawn to its last scored step; a record
-   with schema v2's elites drawn as one without; an eval's goals given alone, in their order; the
-   iteration view's frames, each iteration alone then pooled then the executed step; a contact
-   run's footer naming no exploration CEM and the playback rate;
+   steps after a kick; with --cem one env panel: a planned row's candidates' paths in ascending
+   score rank, the best on top, one not finite skipped, one of a shorter horizon drawn to its
+   last scored step, and the plan's marks; a record with schema v2's elites drawn as one
+   without; an eval's goals given alone, in their order; the iteration view's frames, each
+   iteration alone then pooled then the executed step; a contact run's footer naming no
+   exploration CEM and the playback rate; the latent plots at each frame's env step;
 3. the distance to the goal: the env's success check's own;
-4. images and videos stitched into a grid, a short video holding its last frame, a missing input
-   a blank cell.
+4. --scale's frames keep even sides.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -32,7 +32,6 @@ import pytest
 import yaml
 from omegaconf import OmegaConf
 from matplotlib.collections import PolyCollection
-from PIL import Image
 
 from analysis import readout as R
 from env.pusht.pusht_wrapper import PushTWrapper
@@ -276,10 +275,11 @@ def _table(n, episode_len, reached=(), kicks=(), x0=100, eval_=False):
     return table
 
 
-def _video_run(path, table, eval_=False, reset="never", max_iter=None, policy=None):
+def _video_run(path, table, eval_=False, reset="never", max_iter=None, policy=None, cem=None):
     """A square world's run dir: its config (policy: its policy block; contact's by default),
     and the table as its trajectory (as an eval's success/step10.npz: that file's path; with
-    max_iter, a variant's that sets it)."""
+    max_iter, a variant's that sets it); the table's cem_* fields go on its planned rows, in
+    order; cem: {row: its cem_* fields}, added."""
     (path / ".hydra").mkdir(parents=True)
     cfg = {"seed": 0, "policy": policy or {"name": "contact"}, "environment": SQUARE,
            "reset": reset}
@@ -287,9 +287,10 @@ def _video_run(path, table, eval_=False, reset="never", max_iter=None, policy=No
     env = {"name": "pushobj", "args": [], "kwargs": {"with_velocity": True, "with_target": True}}
     (path / "hydra.yaml").write_text(yaml.safe_dump({"env": env, "frameskip": FS}))
     n = len(table["step"])
-    cem = np.cumsum(table.get("planned", np.zeros(n, bool))) - 1  # a planned row's cem_* index
-    rows = [{k: v[cem[i]] if k.startswith("cem_") else v[i] for k, v in table.items()
-             if not k.startswith("cem_") or table["planned"][i]} for i in range(n)]
+    cem_i = np.cumsum(table.get("planned", np.zeros(n, bool))) - 1  # a planned row's cem_* index
+    rows = [{k: v[cem_i[i]] if k.startswith("cem_") else v[i] for k, v in table.items()
+             if not k.startswith("cem_") or table["planned"][i]} | (cem or {}).get(i, {})
+            for i in range(n)]
     if not eval_:
         save_trajectory(path, rows)
         return path
@@ -325,24 +326,19 @@ def test_frames_show_the_rows_states(tmp_path, monkeypatch):
     assert shown == [110.0, 120.0, 130.0]  # a frame per loop step
 
 
-def test_evals_rendered_apart_stitch_in_their_goals_slots(tmp_path, monkeypatch):
+def test_evals_rendered_apart_align_in_their_goals_slots(tmp_path, monkeypatch):
     """Goal g fills frames g * slot.. in every eval of a max_iter (4: 21 states), whatever its
-    replans; past its last row it holds that row's end. A missing eval is a blank column."""
+    replans; past its last row it holds that row's end."""
     table = _table(6, 3, reached=[0], eval_=True)  # two goals of 3 replans, x 100 + 2 a state
     a = _video_run(tmp_path / "a", {k: v[[0, 3, 4, 5]] for k, v in table.items()}, eval_=True,
                    max_iter=4)  # goal 0 reached at its first replan
     b = _video_run(tmp_path / "b", {k: v[:5] for k, v in table.items()}, eval_=True, max_iter=4)
     fa, xa = _render(monkeypatch, [str(a)])
     fb, xb = _render(monkeypatch, [str(b)])
+    assert len(fa) == len(fb) == 2 * 21
     run = [100 + 2.0 * s for s in range(21)]  # goal 1's rows played on, state by state
     assert xa == run[:6] + [110.0] * 15 + [130 + 2.0 * s for s in range(16)] + [160.0] * 5
     assert xb == run[:16] + [130.0] * 5 + [130 + 2.0 * s for s in range(11)] + [150.0] * 10
-    grid = list(R._grid([fa, None, fb], 3))  # a missing eval between them
-    w = R.SIZE
-    assert len(grid) == len(fa) == len(fb) == 2 * 21
-    for f, img in enumerate(grid):
-        assert (img[:, :w] == fa[f]).all() and (img[:, 2 * w :] == fb[f]).all()
-        assert (img[:, w : 2 * w] == 255).all()
     _, xa = _render(monkeypatch, [str(a), "--stride", "5"])  # a frame per model step
     assert xa == [100.0, 110.0, 110.0, 110.0, 110.0, 130.0, 140.0, 150.0, 160.0, 160.0]
 
@@ -382,6 +378,36 @@ def test_a_run_without_cem_record_draws_every_rows_executed_path(tmp_path, monke
     assert not any("CEM call" in label for label in labels)
 
 
+def test_a_cem_frame_draws_the_candidates_paths_in_one_panel(tmp_path, monkeypatch):
+    """With --cem, one env panel, SIZE px between the title and the chart: a planned row's
+    candidates' paths and its plan's marks; a row CEM did not plan, its executed path."""
+    table = _table(2, 2)
+    table["planned"][0] = True
+    cem = {"cem_objective": "policy/contact", "cem_score": np.float32([[0, 1, 2]]),
+           "cem_pos": np.tile(np.float16([400, 100]), (1, 3, FS, 1)),  # to (400, 100) from x 100
+           "cem_plan": np.zeros((FS, 2 * FS), np.float32),
+           "cem_plan_path": np.full((FS * FS, 2), 300, np.float32)}
+    run = _video_run(tmp_path / "run", table, cem={0: cem})
+    calls, draw = [], R._draw
+
+    def record(*args, **kw):
+        calls.append((args, draw(*args, **kw)))
+        return calls[-1][1]
+
+    monkeypatch.setattr(R, "_draw", record)
+    video, _ = R.video(["x.mp4", str(run), "--cem", "--stride", str(FS)])  # a frame per row
+    frames = list(video.frames(0, video.n))
+    assert video.y_chart - video.y_panels == R.SIZE and len(calls) == len(frames) == 2
+    for frame, (_, img) in zip(frames, calls):
+        assert (frame[video.y_panels : video.y_chart] == img).all()
+    (_, layer, path, _, _), _ = calls[0]
+    y, x = np.round(np.array([100, 250]) * R.SIZE / R.ARENA_PX).astype(int)
+    assert layer[y, x, 3] < 1 and np.array_equal(path, cem["cem_plan_path"])  # a path's middle
+    (_, layer, path, _, _), _ = calls[1]
+    assert layer is None and np.array_equal(path, video.col.executed(1))
+    assert video.rows[0] == [("scale", "path: score percentile in call")]
+
+
 def _border(frame, video, colour):
     """The column's panel has a border of colour all round."""
     box = frame[video.y_panels : video.y_chart, : R.SIZE]
@@ -411,15 +437,15 @@ def test_the_contact_chart_is_the_share_of_env_steps_touching(tmp_path):
                            / (e - np.maximum(e - 10, 0)), equal_nan=True)
 
 
-def test_candidates_go_in_ascending_score_and_off_the_panel_are_skipped():
-    pos = np.full((1, 5, 1, 2), 256, np.float16)  # candidates ending at the panel's centre
+def test_candidates_go_in_ascending_score_and_unfinite_ones_are_skipped():
+    pos = np.full((1, 5, 1, 2), (384, 256), np.float16)  # paths across the panel's centre
     score = np.array([[2.0, 3.0, 1.0, 0.0, -1.0]], np.float32)
-    pos[0, 3], pos[0, 4] = -40, np.nan  # off the panel; not finite
-    c, a = R.SIZE // 2, R.OPACITY * R._stamp()[3, 3]  # the centre's px; a dot's opacity there
-    for kind in ("dots", "paths"):
-        R._layer(pos, score, np.full(2, 256.0), kind)  # draws, skipping the last two
-    layer = R._layer(pos, score, np.zeros(2), "dots")
+    pos[0, 3], pos[0, 4] = -40, np.nan  # off the panel, away from the centre; not finite
+    agent, c = np.array([128.0, 256.0]), R.SIZE // 2  # the centre's px
+    a = 1 - R._layer(pos[:, :1], score[:, :1], agent)[c, c, 3]  # a path's opacity there
+    layer = R._layer(pos, score, agent)
     r = R._ramp(np.array([3, 4, 5]) / 5)  # the drawn three's colours, ascending rank
+    assert a > 0
     want = (r[0] * a * (1 - a) + r[1] * a) * (1 - a) + r[2] * a
     assert np.allclose(layer[c, c], [*want, (1 - a) ** 3])
 
@@ -452,36 +478,9 @@ def test_distances_of_an_eval_are_its_rows_end_states(tmp_path):
     assert np.allclose(angle[:, 0], np.degrees(1))  # the block at angle 0, the goal's 1 rad
 
 
-def test_stitching_lays_the_inputs_out_in_a_grid(tmp_path):
-    paths = []
-    for k, (w, h) in enumerate(((40, 20), (30, 30), (20, 10))):
-        paths.append(tmp_path / f"{k}.png")
-        Image.new("RGB", (w, h), (50 * k, 0, 0)).save(paths[-1])
-    R.stitch_images(paths, tmp_path / "grid.png", 2)
-    grid = np.asarray(Image.open(tmp_path / "grid.png"))
-    assert grid.shape == (60, 80, 3)  # 2 x 2 cells of 40 x 30
-    assert grid[15, 20].tolist() == [0, 0, 0] and grid[15, 60].tolist() == [50, 0, 0]
-    assert grid[45, 20].tolist() == [100, 0, 0] and grid[45, 60].tolist() == [255] * 3
-    videos = []
-    for k, n in enumerate((2, 4)):  # a short video holds its last frame
-        videos.append(str(tmp_path / f"{k}.gif"))
-        R._write(videos[-1], [np.full((16, 16, 3), 30 * (k * 4 + t), np.uint8) for t in range(n)])
-    R.stitch_videos([videos[0], str(tmp_path / "none.gif"), videos[1]],
-                    str(tmp_path / "grid.gif"), 3)
-    frames = [np.asarray(f.convert("RGB")) for f in _gif_frames(tmp_path / "grid.gif")]
-    assert len(frames) == 4 and frames[0].shape == (16, 48, 3)
-    assert [int(f[8, 4, 0]) for f in frames] == [0, 30, 30, 30]
-    assert [int(f[8, 36, 0]) for f in frames] == [120, 150, 180, 210]
-    assert all((f[:, 16:32] == 255).all() for f in frames)  # the missing one: a blank cell
+def test_scaled_frames_keep_even_sides():
     (half,) = R._scaled([np.zeros((101, 64, 3), np.uint8)], 0.5)
     assert half.shape == (50, 32, 3)  # even sides, for yuv420p
-
-
-def _gif_frames(path):
-    img = Image.open(path)
-    for k in range(img.n_frames):
-        img.seek(k)
-        yield img.copy()
 
 
 PREDERROR = {"name": "prederror", "plan_cfg": "adajepa_plan_cem_pushobj.yaml", "warmup": 0,
@@ -518,14 +517,12 @@ def test_a_shorter_horizon_draws_its_candidates_to_their_last_step():
     pos[0, 0] = [[200, 256], [240, 256], [280, 256]]  # three model steps
     pos[0, 1, :1] = [[256, 100]]  # one model step, then NaN (a shorter iteration)
     score = np.array([[0.0, 1.0]], np.float32)
-    dots = R._layer(pos, score, np.full(2, 256.0), "dots")
+    paths = R._layer(pos, score, np.full(2, 256.0))
     s = R.SIZE / R.ARENA_PX
-    for x, y in ((280, 256), (256, 100)):  # each candidate's dot at its last finite step
-        assert dots[round(y * s), round(x * s), 3] < 0.5
-    paths = R._layer(pos, score, np.full(2, 256.0), "paths")
+    assert paths[round(256 * s), round(270 * s), 3] < 1  # the long path, to its third step
     assert paths[round(178 * s), round(256 * s), 3] < 1  # the short path, agent to its step
-    assert (dots[..., 3] < 1).sum() < 2 * R._stamp().size  # no dot at NaN or at (0, 0)
-    assert dots[0, 0, 3] == 1 and paths[0, 0, 3] == 1
+    assert paths[round(60 * s), round(256 * s), 3] == 1  # nothing past the short one's step
+    assert paths[0, 0, 3] == 1  # no line to (0, 0) from a NaN step
 
 
 def test_a_record_with_elites_draws_as_the_one_without(tmp_path, monkeypatch):
@@ -564,9 +561,9 @@ def test_the_iteration_view_shows_each_iteration_then_the_executed_step(tmp_path
     layers = []
     real = R._layer
 
-    def record(pos, score, agent, kind, rank=None):
-        layers.append((pos.shape[0], kind))
-        return real(pos, score, agent, kind, rank)
+    def record(pos, score, agent, rank=None):
+        layers.append(pos.shape[0])
+        return real(pos, score, agent, rank)
 
     monkeypatch.setattr(R, "_layer", record)
     video, a = R.video(["x.gif", str(run), "--iterations", "--fps", "4", "--hold", "0.5"])
@@ -574,7 +571,7 @@ def test_the_iteration_view_shows_each_iteration_then_the_executed_step(tmp_path
     assert video.k == 30 and video.hold == 2  # top k from the plan config; 0.5 s at 4 fps
     frames = list(video.frames(0, video.n))
     assert len(frames) == 3 * ((ITERS + 1) * 2 + FS)
-    per_call = [(1, "dots"), (1, "paths")] * ITERS + [(ITERS, "dots"), (ITERS, "paths")]
+    per_call = [1] * ITERS + [ITERS]  # each iteration's layer, then the pooled one
     assert layers == per_call * 3  # each iteration alone, then pooled, once per call
     assert all(f.shape == frames[0].shape for f in frames)
     assert not (frames[0] == frames[2]).all()  # iteration 1, then 2
@@ -627,11 +624,13 @@ def test_a_goal_given_twice_is_refused(tmp_path):
 
 
 def test_an_inf_step_skips_its_candidate_a_nan_one_ends_it():
-    pos = np.full((1, 2, 2, 2), 256, np.float16)
-    pos[0, 0, 1] = np.inf  # float16's overflow in an unclipped eval: not a horizon's end
-    pos[0, 1, 1] = np.nan
-    dots = R._layer(pos, np.array([[1.0, 0.0]], np.float32), np.full(2, 100.0), "dots")
-    assert (dots[..., 3] < 1).sum() <= R._stamp().size  # one dot: the NaN-ended candidate's
+    pos = np.full((1, 2, 2, 2), np.nan, np.float16)
+    pos[0, 0] = [[400, 100], [np.inf, 100]]  # float16's overflow in an unclipped eval
+    pos[0, 1, 0] = [100, 400]  # then NaN: the end of a shorter horizon
+    layer = R._layer(pos, np.array([[1.0, 0.0]], np.float32), np.full(2, 100.0))
+    s = R.SIZE / R.ARENA_PX
+    assert layer[round(100 * s), round(250 * s), 3] == 1  # the inf one skipped whole
+    assert layer[round(250 * s), round(100 * s), 3] < 1  # the NaN-ended one drawn
 
 
 def test_a_row_without_a_call_says_why(tmp_path, monkeypatch):

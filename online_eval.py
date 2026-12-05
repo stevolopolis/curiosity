@@ -20,16 +20,21 @@ shared mode. Not when WANDB_MODE is disabled or offline, or the run did not log 
 prints the run's table: per step, successes, the mean margin and the paired sign test against
 step 0. With step=null it prints the table alone. With step=watch it scores each checkpoint as
 it appears, polling the run dir, until <run_dir>/done marks the run's end and every checkpoint
-is scored.
+is scored. The rows hold each state's goal_latent_dist (online/trajectory.py). With
+step=backfill it adds goal_latent_dist to each of the run's eval files with rows written without
+it (success/ and every variant's dir): a replay of the file's rows in the eval's envs, encoded
+with its checkpoint, under the file's settings; the other fields stay as they were.
 
 usage (worktree root, ts env, GPU):
-  python online_eval.py run_dir=<run dir> step=<step | watch>
+  python online_eval.py run_dir=<run dir> step=<step | watch | backfill>
 """
 
 import json
 import logging
 import os
+import re
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import gym
@@ -40,8 +45,9 @@ from omegaconf import OmegaConf
 
 from env.venv import SubprocVectorEnv
 from online.environment import load, stage, stage_world, validate
-from online.success import compare_to_step0, make_workspace, success_eval
-from online.trajectory import load_steps, save_config, save_success, success_path
+from online.success import compare_to_step0, make_workspace, replay_goal_latent_dist, success_eval
+from online.trajectory import add_columns, load_steps, save_config, save_success, success_path
+from online.trajectory import load as load_log
 from plan import load_model, segments_dset
 
 log = logging.getLogger(__name__)
@@ -49,11 +55,11 @@ POLL_S = 30  # watch: seconds between looks at the run dir
 VARIANT_KEYS = ("seed", "plan_cfg", "planner", "record_trajectory")  # a variant's config.yaml
 
 
-def _evaluate(cfg, run_dir, run_cfg, step):
-    out = success_path(run_dir, step, cfg.variant)
-    if out.exists():
-        log.info(f"{out} exists, skipped")
-        return None
+@contextmanager
+def _workspace(settings, run_dir, run_cfg, step):
+    """The eval's workspace (online/success.py's make_workspace) for checkpoint step of the run,
+    with settings' seed, plan_cfg and planner, on the stage's eval pairs; and the stage. Its env
+    workers stop at exit."""
     ckpt = run_dir / "checkpoints" / f"model_step{step}.pth"
     if not ckpt.exists():
         raise FileNotFoundError(ckpt)
@@ -62,8 +68,8 @@ def _evaluate(cfg, run_dir, run_cfg, step):
     wm = load_model(ckpt, model_cfg, model_cfg.num_action_repeat, device=device)
     wm.eval()
     dset = segments_dset(model_cfg)
-    plan_cfg = OmegaConf.load(Path(__file__).resolve().parent / "conf" / cfg.plan_cfg)
-    plan_dict = OmegaConf.to_container(OmegaConf.merge(plan_cfg, {"planner": cfg.planner}))
+    plan_cfg = OmegaConf.load(Path(__file__).resolve().parent / "conf" / settings.plan_cfg)
+    plan_dict = OmegaConf.to_container(OmegaConf.merge(plan_cfg, {"planner": settings.planner}))
     for key in ("defaults", "hydra"):
         plan_dict.pop(key)
     env_cfg = run_cfg.environment
@@ -77,18 +83,57 @@ def _evaluate(cfg, run_dir, run_cfg, step):
     )
     try:
         world = stage_world(env_cfg, s)
-        ws = make_workspace(plan_dict, wm, dset, envs, model_cfg, pairs, world, cfg.seed)
+        yield make_workspace(plan_dict, wm, dset, envs, model_cfg, pairs, world, settings.seed), s
+    finally:
+        envs.close()  # stop the workers, else the exit hangs
+
+
+def _evaluate(cfg, run_dir, run_cfg, step):
+    out = success_path(run_dir, step, cfg.variant)
+    if out.exists():
+        log.info(f"{out} exists, skipped")
+        return None
+    with _workspace(cfg, run_dir, run_cfg, step) as (ws, s):
         t0 = time.perf_counter()
         result, rows = success_eval(ws, cfg.seed, cfg.record_trajectory)
         t_eval = time.perf_counter() - t0
-    finally:
-        envs.close()  # stop the workers, else the exit hangs
-    gpu = torch.cuda.get_device_name() if device == "cuda" else "cpu"
+    gpu = torch.cuda.get_device_name() if torch.cuda.is_available() else "cpu"
     rows = [{**row, "stage": s} for row in rows]
     save_success(out, result["success"], rows, margin=result["margin"], gpu=gpu,
                  t_eval_s=t_eval, ckpt_step=step, ckpt_stage=s)  # in one go: no partial file
     log.info(f"Wrote {out} ({len(rows)} rows, {t_eval:.1f}s, {gpu})")
     return result["success"], s
+
+
+def _backfill(run_dir, run_cfg):
+    """Add goal_latent_dist to each of the run's eval files with rows that lacks it (success/ and
+    each variant's dir), from a replay of its rows (online/success.py's replay_goal_latent_dist)
+    with the file's settings (its variant's config.yaml, else conf/online/eval.yaml's) and its
+    checkpoint. A file without rows (converted from an old eval) is listed and skipped."""
+    defaults = OmegaConf.load(Path(__file__).resolve().parent / "conf" / "online" / "eval.yaml")
+    success = run_dir / "success"
+    dirs = [success, *sorted(d for d in success.iterdir() if d.is_dir())] if success.is_dir() \
+        else []
+    for d in dirs:
+        settings = OmegaConf.load(d / "config.yaml") if d != success else defaults
+        found = (re.fullmatch(r"step(\d+)\.npz", f.name) for f in d.iterdir())
+        for k in sorted(int(m[1]) for m in found if m):  # load_steps' files, one at a time
+            path = d / f"step{k}.npz"
+            table = load_log(path)
+            if "states" not in table:
+                log.info(f"{path}: no rows, skipped")
+                continue
+            if "goal_latent_dist" in table:
+                log.info(f"{path}: has goal_latent_dist, skipped")
+                continue
+            t0 = time.perf_counter()
+            with _workspace(settings, run_dir, run_cfg, int(table["ckpt_step"])) as (ws, s):
+                if s != table["ckpt_stage"]:
+                    raise ValueError(f"{path}: stage {table['ckpt_stage']}, the run's is {s}")
+                dist = replay_goal_latent_dist(ws, table)
+            add_columns(path, goal_latent_dist=dist)
+            log.info(f"Wrote goal_latent_dist into {path} ({len(dist)} rows, "
+                     f"{time.perf_counter() - t0:.1f}s)")
 
 
 def _attach(run_dir, run_cfg, run_id, step, finish):
@@ -190,6 +235,9 @@ def main(cfg: OmegaConf):
     run_dir = Path(cfg.run_dir)
     run_cfg = OmegaConf.load(run_dir / ".hydra" / "config.yaml")
     validate(run_cfg.environment, run_cfg.steps, run_cfg.chunks_per_target)
+    if cfg.step == "backfill":
+        _backfill(run_dir, run_cfg)
+        return
     changed = _changed(cfg)
     if cfg.variant is None and changed:
         raise ValueError(f"{', '.join(changed)} differ from conf/online/eval.yaml's: name a "
