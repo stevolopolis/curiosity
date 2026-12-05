@@ -25,8 +25,9 @@ Kicks (an object's {p, distance}), by future_kicks:
 The cost of a state s against the goal state g is eval_state's terms in units of their
 thresholds, squared and summed over the objects: per object i, (|s[p_i] - g[p_i]| / 20)^2 with
 p_i the agent's xy and object i's xy, plus (angle difference / (pi / 9))^2 unless object i is a
-circle. The objective is staged as the eval's (objectives.py, mode staged): the plan's last state
-for the first `horizon` replans, then the mean over its horizon + 1 states weighted by base^i.
+circle. run()'s objective is staged as the eval's (objectives.py, mode staged): the plan's last
+state for the first `horizon` replans, then the mean over its horizon + 1 states weighted by
+base^i. play() scores each plan by its last state, the state at its deadline.
 """
 
 import json
@@ -199,24 +200,55 @@ class OracleMPC:
         done. Returns per goal the replan it was reached at (None if never), the largest gap
         (px) between an executed chunk's simulated and real end positions, and the number of
         executed env steps in which the env kicked an object."""
+        out = self._loop(goals, envs, seed, self.max_iter, stop_at_goal=True)
+        return out["reached"], out["pred_gap"], out["kicks"]
+
+    def play(self, goals, envs, seed, n_replans):
+        """Act on every goal for exactly n_replans replans of n_taken model steps each, toward a
+        deadline: the goal at the last replan's end. Replan k (from 0) plans the
+        (n_replans - k) * n_taken model steps left and scores a plan by its last state, the
+        state at the deadline, so every replan aims to end the play at the goal. (run()'s eval
+        planning instead aims `horizon` model steps past each replan, past the play's end.) The
+        horizon must reach the deadline from the first replan, else early replans would score a
+        state short of it: play() raises then. It goes on acting after a goal is reached, so
+        every goal's play has n_replans * n_taken model steps of env actions: an expert's
+        segment that reaches the goal when it can. Returns a dict, per goal: reached (the first
+        replan whose chunk ended within the goal's thresholds, None if none), actions (the
+        executed env actions, (n_replans * n_taken * frameskip, 2), float32), final_state (the
+        env's state after the last), pred_gap and kicks (as run's)."""
+        if self.n_taken < 1 or self.horizon < n_replans * self.n_taken:
+            raise ValueError(f"play needs 1 <= n_taken and n_replans * n_taken <= horizon "
+                             f"(model steps); got n_taken {self.n_taken}, n_replans "
+                             f"{n_replans}, horizon {self.horizon}")
+        return self._loop(goals, envs, seed, n_replans, stop_at_goal=False, deadline=True)
+
+    def _loop(self, goals, envs, seed, n_iter, stop_at_goal, deadline=False):
+        """run's MPC loop for n_iter replans; with stop_at_goal, a reached goal stops acting;
+        with deadline, replan k plans min(horizon, (n_iter - k) * n_taken) model steps and
+        scores each plan by its last state."""
         n, dim = len(goals), self.frameskip * 2
         gen = torch.Generator().manual_seed(seed)
         reached = [None] * n
         pred_gap = np.zeros(n)
         kicks = np.zeros(n, dtype=int)
         history = [np.zeros((0, 2), dtype=np.float32) for _ in range(n)]
+        final = [None] * n
         memo = None
         ctx = mp.get_context("fork")
         with ctx.Pool(self.workers, initializer=_init_sim, initargs=self.env_cfg) as pool:
-            for it in range(self.max_iter):
-                active = [i for i in range(n) if reached[i] is None]
+            for it in range(n_iter):
+                active = [i for i in range(n) if not (stop_at_goal and reached[i] is not None)]
                 if not active:
                     break
-                mu = torch.zeros(n, self.horizon, dim)
+                horizon = self.horizon
+                if deadline:  # the chunks left to the deadline
+                    horizon = min(self.horizon, (n_iter - it) * self.n_taken)
+                mu = torch.zeros(n, horizon, dim)
                 if memo is not None:
-                    mu[:, : memo.shape[1]] = memo
-                sigma = self.var_scale * torch.ones(n, self.horizon, dim)
-                draw = (self.num_samples, self.horizon, dim)
+                    keep = min(horizon, memo.shape[1])
+                    mu[:, :keep] = memo[:, :keep]
+                sigma = self.var_scale * torch.ones(n, horizon, dim)
+                draw = (self.num_samples, horizon, dim)
                 for opt in range(self.opt_steps):
                     noise = torch.stack([torch.randn(draw, generator=gen) for _ in goals])
                     action = noise * sigma[:, None] + mu[:, None]
@@ -228,7 +260,8 @@ class OracleMPC:
                     for k, i in enumerate(active):
                         objects = goals[i]["world"]["objects"]
                         c = cost(states[k], goals[i]["goal_state"], objects)
-                        top = torch.as_tensor(np.argsort(objective(c, it, self.mode, self.base)))
+                        mode = "last" if deadline else self.mode  # the deadline's state
+                        top = torch.as_tensor(np.argsort(objective(c, it, mode, self.base)))
                         top_action = action[i, top[: self.topk]]
                         mu[i], sigma[i] = top_action.mean(dim=0), top_action.std(dim=0)
                 taken = self._env_actions(mu[:, : self.n_taken])
@@ -240,11 +273,13 @@ class OracleMPC:
                         _, _, _, info = envs[i].step(a)
                         kicks[i] += bool(np.any(info["kicks"][:, 1] > 0))  # any object kicked
                     history[i] = np.concatenate([history[i], taken[i]])
-                    state = info["state"]
+                    state = final[i] = info["state"]
                     pos = position_index(len(goals[i]["world"]["objects"]))
                     gap = np.abs(predicted[k, 0, -1, pos] - state[pos]).max()
                     pred_gap[i] = max(pred_gap[i], gap)
-                    if envs[i].eval_state(goals[i]["goal_state"], state)["success"]:
+                    hit = envs[i].eval_state(goals[i]["goal_state"], state)["success"]
+                    if hit and reached[i] is None:
                         reached[i] = it
                 memo = mu[:, self.n_taken :] if self.reuse_actions else None
-        return reached, pred_gap, kicks
+        return {"reached": reached, "pred_gap": pred_gap, "kicks": kicks, "actions": history,
+                "final_state": final}
