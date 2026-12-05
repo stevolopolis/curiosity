@@ -80,7 +80,8 @@ load and load_steps. Four groups, a subcommand each.
      steps the agent touches it over the trailing --window loop steps; --chart distance (evals),
      the distance to the goal over the goal's slot: the agent's and each object's (x, y), px, on
      one plot, and each object's angle but a circle's, degrees, shortest arc, on another, its
-     range the goal's angles, min to max, padded;
+     range the goal's angles, min to max, padded; where the eval holds goal_latent_dist, the
+     latent distance to the goal per state on a third, log y over whole decades;
    - a legend, stacked to the video's width.
    The output follows the extension: .mp4 (H.264, CRF 28, yuv420p) or .gif, FPS frames a
    second. --part <k>/<n> writes the k-th of n near-equal frame ranges alone, for parallel jobs;
@@ -150,7 +151,7 @@ HEADER, TITLE = 40, 24  # px, the strips' heights: the header's two lines, the t
 LEFT, RIGHT, TOP, BOTTOM, GAP = 34, 14, 20, 22, 26  # px, a chart's margins; GAP between plots
 PW = SIZE - LEFT - RIGHT  # px, a plot's width
 CHART_PH = {1: 98, 2: 70}  # px, a contact plot's height by the env's object count
-PH_DIST, PH_ANGLE = 80, 44  # px, the distance and angle plots' heights
+PH_DIST, PH_ANGLE, PH_LATENT = 80, 44, 60  # px, the distance, angle and latent plots' heights
 INK, MUTED, HALO, ORANGE = (11, 11, 11), (82, 81, 78), (255, 255, 255), (235, 104, 52)
 GREEN, RED, BORDER = (0, 160, 60), (220, 30, 30), 4  # the reached goal's, a kick's border; px
 LINES = {"agent": "#2a78d6", 0: "#e34948", 1: "#6250d6"}  # the distance lines, by object
@@ -557,14 +558,14 @@ class _Plot:
         lo, hi = self.ys
         return self.y0 + (1 - (np.clip(v, lo, hi) - lo) / (hi - lo)) * (self.ph - 1)
 
-    def axes(self, img, label, yticks):
+    def axes(self, img, label, yticks, fmt="{:g}"):
         """The label above the plot, gridlines at the y ticks (the axis at the first), their
-        labels."""
+        labels, fmt's of each tick, or of 10 ** tick for "log"."""
         _text(img, label, self.y0 - 7, 0.38, MUTED)
         for v in yticks:
             y = int(np.floor(self.py(v) + 0.5))
             img[y, LEFT : LEFT + PW] = _rgb(AXIS if v == yticks[0] else GRID)
-            s = f"{v:g}"
+            s = f"{10.0 ** v:g}" if fmt == "log" else fmt.format(v)
             _text(img, s, y + 4, 0.34, MUTED, LEFT - 5 - _text_w(s, 0.34))
 
     def xticks(self, img, ticks):
@@ -703,6 +704,16 @@ def _angle_range(angles):
     return float(np.floor(lo - pad)), float(np.ceil(hi + pad))
 
 
+def _decades(logs):
+    """The whole decades (log10) around the finite values of logs, at least one; (-1, 0) for
+    none."""
+    v = logs[np.isfinite(logs)]
+    if not len(v):
+        return -1.0, 0.0
+    lo = float(np.floor(v.min()))
+    return lo, max(float(np.ceil(v.max())), lo + 1)
+
+
 def _distances(states, goal, objects):
     """Per series, the distance from each state to the goal: "agent" and each object's (x, y),
     px; ("angle", i) each object's angle but a circle's, degrees, shortest arc."""
@@ -765,6 +776,7 @@ class _Video:
             chart = TOP + n * CHART_PH[n] + (n - 1) * GAP + BOTTOM
         elif args.chart == "distance":
             chart = TOP + PH_DIST + GAP + PH_ANGLE + BOTTOM
+            chart += GAP + PH_LATENT if "goal_latent_dist" in col.t else 0
         self.y_legend = self.y_chart + chart
         self.rows = self._legend_rows()
         height = self.y_legend + (6 + 16 * len(self.rows) if self.rows else 0)
@@ -840,10 +852,11 @@ class _Video:
         plots[-1].xticks(img, [L0] + [t for t in range(step, L1 + 2, step) if t - L0 > step / 2])
         return img
 
-    def _distance_chart(self, dist, plots):
-        """A goal's distance chart over its slot, no cursor."""
+    def _distance_chart(self, dist, latent, plots):
+        """A goal's distance chart over its slot, no cursor; latent (none: no plot), the goal
+        latent distance per state."""
         img = np.full((self.y_legend - self.y_chart, SIZE, 3), 255, np.uint8)
-        pd, pa = plots
+        pd, pa, *pl = plots
         pd.axes(img, "distance to goal, px", (0, pd.ys[1] / 2, pd.ys[1]))
         angled = [i for i, o in enumerate(self.objects) if o != "circle"]
         label = f" ({self.objects[angled[0]]})" if len(self.objects) > 1 and angled else ""
@@ -854,7 +867,10 @@ class _Video:
         pd.line(img, x, dist["agent"], _rgb(LINES["agent"]))
         for i in angled:
             pa.line(img, x, dist[("angle", i)], _rgb(LINES[i]))
-        pa.xticks(img, list(range(0, self.S + 1, 25)))
+        for p in pl:
+            p.axes(img, "latent distance to goal", np.arange(p.ys[0], p.ys[1] + 1), "log")
+            p.line(img, x, latent, INK)
+        plots[-1].xticks(img, list(range(0, self.S + 1, 25)))
         return img
 
     def _panel(self, i, img, cache):
@@ -940,7 +956,13 @@ class _Video:
                     angles = [d for k, d in dist.items() if isinstance(k, tuple)]
                     plots = [_Plot(TOP, PH_DIST, (0, S), (0, max(50.0, 50 * np.ceil(top / 50)))),
                              _Plot(TOP + PH_DIST + GAP, PH_ANGLE, (0, S), _angle_range(angles))]
-                    base[self.y_chart : self.y_legend] = self._distance_chart(dist, plots)
+                    latent = None
+                    if "goal_latent_dist" in col.t:
+                        with np.errstate(divide="ignore"):  # a 0 distance: -inf, not drawn
+                            latent = np.log10([col.t["goal_latent_dist"][i, j] for i, j in picks])
+                        y0 = TOP + PH_DIST + GAP + PH_ANGLE + GAP
+                        plots.append(_Plot(y0, PH_LATENT, (0, S), _decades(latent)))
+                    base[self.y_chart : self.y_legend] = self._distance_chart(dist, latent, plots)
             header = header0, f"goal {g + 1}/{len(col.episodes)}, env step {s}/{S}"
             yield self._frame(base, header, *picks[s], s, plots, cache)
 

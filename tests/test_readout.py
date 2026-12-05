@@ -17,7 +17,8 @@
    from the end of the row that reached the goal to its episode's end, the red one for 25 env
    steps after a kick; with --cem one env panel: a planned row's candidates' paths in ascending
    score rank, the best on top, one not finite skipped, and the plan's marks;
-3. the distance to the goal: the env's success check's own;
+3. the distance to the goal: the env's success check's own; an eval's latent distance to its
+   goal on a third plot, per state of the goal's slot;
 4. --scale's frames keep even sides.
 
 usage (repo root, ts env, CPU): python -m pytest tests
@@ -466,6 +467,36 @@ def test_distances_of_an_eval_are_its_rows_end_states(tmp_path):
     want = np.hypot(np.hypot(256 - end[:, 0], 256 - 100), np.hypot(200 - 300, 200 - 300))
     assert np.allclose(position[:, 0], want)
     assert np.allclose(angle[:, 0], np.degrees(1))  # the block at angle 0, the goal's 1 rad
+
+
+def test_an_evals_latent_distance_draws_on_a_third_plot(tmp_path, monkeypatch):
+    """With --chart distance, an eval's goal_latent_dist draws per state of each goal's slot
+    under the distance and angle plots, log y, holding its last row's end; one without it draws
+    none."""
+    table = _table(6, 3, eval_=True)  # two goals of 3 replans; slot 21 at max_iter 4
+    table["goal_latent_dist"] = 1 + 10.0 * np.arange(6)[:, None] + np.arange(FS + 1)  # row, state
+    lines, line = [], R._Plot.line
+
+    def record(plot, img, x, v, colour):
+        lines.append((plot.y0, np.asarray(v, np.float64).tolist()))
+        return line(plot, img, x, v, colour)
+
+    monkeypatch.setattr(R._Plot, "line", record)
+    y0 = R.TOP + R.PH_DIST + R.GAP + R.PH_ANGLE + R.GAP  # the third plot's
+    drawn, heights = {}, {}
+    for name in ("with", "without"):
+        t = {k: v for k, v in table.items() if name == "with" or k != "goal_latent_dist"}
+        video, _ = R.video(["x.mp4", str(_video_run(tmp_path / name, t, eval_=True, max_iter=4)),
+                            "--chart", "distance"])
+        lines.clear()
+        list(video.frames(0, video.n))
+        drawn[name] = [v for y, v in lines if y == y0]
+        heights[name] = video.y_legend - video.y_chart
+    rows = [[min(u // FS, 2) for u in range(21)] for _ in range(2)]  # each state's row in its goal
+    want = [[1 + 10.0 * (3 * g + k) + min(u - FS * k, FS) for u, k in enumerate(rows[g])]
+            for g in range(2)]
+    assert np.allclose(drawn["with"], np.log10(want)) and drawn["without"] == []
+    assert heights["with"] - heights["without"] == R.GAP + R.PH_LATENT
 
 
 def test_scaled_frames_keep_even_sides():
