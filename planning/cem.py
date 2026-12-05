@@ -42,6 +42,7 @@ class CEMPlanner(BasePlanner):
         self.eval_every = eval_every
         self.logging_prefix = logging_prefix
         self.rollout_batch = rollout_batch  # samples per wm.rollout call: whole goals, >= 1
+        self.recorder = None  # takes each scored batch and the plan (online/cem_log.py)
 
     def init_mu_sigma(self, obs_0, actions=None):
         """
@@ -106,6 +107,8 @@ class CEMPlanner(BasePlanner):
             for c in range(0, len(goals), chunk):
                 g = goals[c : c + chunk]
                 loss = self._rollout_loss(z_obs_0, z_obs_g, action[g], g, step)
+                if self.recorder is not None:  # copy the batch scored off the path
+                    self.recorder.record(g, action[g], loss)
                 topk_idx = torch.argsort(loss, dim=1)[:, : self.topk]
                 topk_action = action[g[:, None], topk_idx]  # (goals, topk, T, action_dim)
                 losses.append(loss.gather(1, topk_idx[:, :1]))
@@ -127,7 +130,10 @@ class CEMPlanner(BasePlanner):
                 if np.all(successes):
                     break  # terminate planning if all success
 
-        return self._projected(mu, goals, project), np.full(n_evals, np.inf)  # all valid
+        plan = self._projected(mu, goals, project)
+        if self.recorder is not None:
+            self.recorder.planned(plan, goals)
+        return plan, np.full(n_evals, np.inf)  # all valid
 
     @staticmethod
     def _projected(mu, goals, project):

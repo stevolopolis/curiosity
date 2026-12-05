@@ -11,6 +11,8 @@ run_dir: null                 # an online_train.py run dir: its config names the
 step: null                    # the checkpoint step to evaluate, or watch: each as it is saved;
                               # null prints the run's table alone
 seed: 100                     # CEM's draws, restarted at every step (plan.py's seed)
+record_cem: false             # also record every replan's CEM calls and the episodes' states,
+                              # to <run_dir>/success/step<step>.cem.npz (online/success.py)
 
 plan_cfg: adajepa_plan_cem_pushobj.yaml  # under conf/: the MPC over CEM, and the objective
 planner:                      # merged into plan_cfg's planner

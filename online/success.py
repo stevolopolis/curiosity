@@ -6,13 +6,17 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import torch
 from scipy.stats import binomtest
 
+from online.cem_log import CEMRecorder
 from online.environment import to_prepare
 from plan import PlanWorkspace
+
+PD = ("sim_hz", "control_hz", "k_p", "k_v", "action_scale")  # the env's constants _agent_path reads
 
 
 class _PairWorkspace(PlanWorkspace):
@@ -61,21 +65,51 @@ def make_workspace(plan_dict, wm, dset, env, model_cfg, pairs, world, seed):
     return ws
 
 
-def success_eval(ws, seed):
+def success_eval(ws, seed, record=False):
     """MPC with the current weights, per goal in goal order: success, the final env state the
     check scored (at the goal's success, else after the last action) and the check's log margin
     (eval_state; < 0 iff success). CEM's draws restart from `seed` on a forked RNG, so every
-    checkpoint plans with the same draws."""
+    checkpoint plans with the same draws. With record, also the recording, else None: every
+    replan's CEM calls, one per goal planned (online/cem_log.py's fields; step: the replan), and
+    per goal its env state at every env step, the start's first, held from its success on
+    (states), the env step it succeeded at (success_env_step; -1: none), its success, margin and
+    goal state."""
+    cem = ws.planner.sub_planner
+    if record:
+        if not ws.env.get_env_attr("with_velocity", 0)[0]:
+            raise ValueError("record_cem needs the agent's velocity in the env state")
+        env = SimpleNamespace(**{k: ws.env.get_env_attr(k, 0)[0] for k in PD})
+
+        def where():
+            """The replan and the agents as they stand, from the evaluator's start states."""
+            state = ws.evaluator.state_0
+            return ws.planner.iter, state[:, :2], state[:, -2:]
+
+        cem.recorder = CEMRecorder(env, ws.data_preprocessor, ws.frameskip, where, clip=False)
     with torch.random.fork_rng():
         torch.manual_seed(seed)
         actions, action_len = ws.planner.plan(obs_0=ws.obs_0, obs_g=ws.obs_g)
+    recorder, cem.recorder = cem.recorder, None
     ev = ws.evaluator
     _, succ, _, e_states = ev.eval_actions(actions.detach(), action_len)
     final = ev._get_traj_last(e_states, action_len * ev.frameskip + 1)[:, 0]  # as eval_actions
-    return {
+    result = {
         "successes": [bool(s) for s in succ],
         "final_states": final.tolist(),
         "margin": ws.env.eval_state(ws.state_g, final)["margin"].tolist(),
+    }
+    if not record:
+        return result, None
+    last = len(e_states[0]) - 1
+    end = np.where(np.isinf(action_len), last, action_len * ev.frameskip).astype(int)
+    held = np.minimum(np.arange(last + 1), end[:, None])  # each step's state, held from the end
+    return result, {
+        **recorder.pop(),
+        "states": e_states[np.arange(len(end))[:, None], held],
+        "success_env_step": np.where(succ, end, -1),
+        "successes": np.asarray(succ, bool),
+        "margin": np.asarray(result["margin"]),
+        "goal_states": ws.state_g,
     }
 
 

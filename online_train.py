@@ -20,7 +20,10 @@ the frames so far, with the task's goal drawn in, go to video/env_step<k>.mp4 an
 success into it while it trains; WANDB_MODE=disabled or offline keeps that mode instead.
 <run_dir>/done marks the end, just before the wandb run finishes. A policy with an update method
 trains its own models after each update that trains the world model, on the same batch
-(online/curiosity.py's disagree_ensemble); the row logs what it returns.
+(online/curiosity.py's disagree_ensemble); the row logs what it returns. With record_cem, each
+CEM call of the policy goes to cem_log/steps<first>-<last>.npz, CEM_CALLS_PER_FILE calls a file
+(online/cem_log.py: every iteration's candidates, their scores and the plan); a policy without
+CEM records nothing.
 
 `reset` picks how the world runs:
 - per_task: each target restarts the env at its start state, in its stage's world; the buffer
@@ -50,6 +53,7 @@ import torch
 import wandb
 from omegaconf import OmegaConf
 
+from online.cem_log import CEMRecorder
 from online.environment import clear_change, load, stage_world, to_prepare, validate
 from online.evals import buffer_losses, heldout_losses
 from online.policies import clip_to_arena, put_back
@@ -60,6 +64,7 @@ from preprocessor import Preprocessor
 from utils import aggregate_dct, seed
 
 log = logging.getLogger(__name__)
+CEM_CALLS_PER_FILE = 500  # record_cem: CEM calls per cem_log file, ~45 MB
 
 
 def _grad_norm(params):
@@ -111,6 +116,15 @@ def _change(env, change, obj, env_step):
         "before": before.tolist(),
         "after": env._get_obs().tolist(),
     }
+
+
+def _save_npz(path, arrays):
+    """Save the arrays to path in one go: readers never see a partial file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    with open(tmp, "wb") as f:
+        np.savez(f, **arrays)
+    os.replace(tmp, path)
 
 
 def _write(f, row):
@@ -183,6 +197,15 @@ def main(cfg: OmegaConf):
         max_action=cfg.max_action,  # px: the planning policies' cap (cap_projection)
     )
     video = StreamVideo(cfg.video.every, cfg.policy.name, cfg.environment.name)
+
+    def where():
+        """The loop step in progress and the agent as it stands, at a CEM call."""
+        return step + 1, [env.agent.position], [env.agent.velocity]
+
+    recorder = None
+    if cfg.record_cem and hasattr(policy, "cem"):  # a policy without CEM records nothing
+        recorder = CEMRecorder(env, preprocessor, frameskip, where, clip=not per_task)
+        policy.cem.recorder = recorder
 
     config = OmegaConf.to_container(cfg, resolve=True)
     for key in ("policy", "environment"):  # name columns; the full blocks under <key>_cfg
@@ -262,6 +285,13 @@ def main(cfg: OmegaConf):
         if step_losses and hasattr(policy, "update"):  # its models train in the same update
             row.update(policy.update(trainer, obs_seqs, act_seqs))
         return row
+
+    def save_calls():
+        """Save the CEM calls recorded so far, named by their first and last loop steps."""
+        calls = recorder.pop()
+        path = run_dir / "cem_log" / f"steps{calls['step'][0]}-{calls['step'][-1]}.npz"
+        _save_npz(path, calls)
+        log.info(f"Saved {path} ({len(calls['step'])} CEM calls)")
 
     def save_video(clip, step):
         t0 = time.perf_counter()
@@ -373,6 +403,8 @@ def main(cfg: OmegaConf):
             if step % cfg.update_every == 0:  # a skipped step keeps the video's last loss
                 loss = chunk_losses[-1]
             evaluate(step, target_idx)
+            if recorder is not None and len(recorder.calls) >= CEM_CALLS_PER_FILE:
+                save_calls()
         stream_row = {  # replaying the float32 actions from init_state re-renders the frames
             "target": target_idx,
             "shape": ", ".join(o["shape"] for o in worlds[stage]["objects"]),  # its label
@@ -403,6 +435,8 @@ def main(cfg: OmegaConf):
     clip = video.flush()  # the last, partial segment
     if clip:
         save_video(clip, step)
+    if recorder is not None and recorder.calls:  # the last, partial file
+        save_calls()
     for f in files.values():
         f.close()
     (run_dir / "done").touch()  # mark the end before finishing: evals finish the run from here

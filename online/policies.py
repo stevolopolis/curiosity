@@ -267,15 +267,18 @@ def cap_projection(env, preprocessor, frameskip, max_action):
     return project
 
 
-def _agent_path(env, env_actions):
+def _agent_path(env, env_actions, start=None, clip=True):
     """The env actions (..., n, 2) after the arena clip, and the agent's position after each,
-    from its current position and velocity. The agent is kinematic, so its path does not depend
-    on the block: per env step its PD target is clipped into ARENA less ARENA_MARGIN, then
-    PushTEnv.step's sim_hz // control_hz PD substeps run. They are linear in (position - target,
-    velocity): one 2x2 matrix power per env step."""
+    from its current position and velocity, or from start's (position, velocity), each
+    broadcastable to (..., 2). The agent is kinematic, so its path does not depend on the block:
+    per env step its PD target is clipped into ARENA less ARENA_MARGIN (not with clip false, as
+    the eval's MPC runs), then PushTEnv.step's sim_hz // control_hz PD substeps run. They are
+    linear in (position - target, velocity): one 2x2 matrix power per env step."""
     kw = {"dtype": torch.float64, "device": env_actions.device}
-    p = torch.tensor(tuple(env.agent.position), **kw).expand_as(env_actions[..., 0, :])
-    v = torch.tensor(tuple(env.agent.velocity), **kw).expand_as(p)
+    if start is None:  # the agent as it stands
+        start = tuple(env.agent.position), tuple(env.agent.velocity)
+    p = torch.as_tensor(start[0], **kw).expand_as(env_actions[..., 0, :])
+    v = torch.as_tensor(start[1], **kw).expand_as(p)
     dt, k_p, k_v = 1.0 / env.sim_hz, env.k_p, env.k_v
     m = torch.tensor([[1 - k_p * dt**2, dt - k_v * dt**2], [-k_p * dt, 1 - k_v * dt]], **kw)
     m = torch.linalg.matrix_power(m, env.sim_hz // env.control_hz)
@@ -283,7 +286,7 @@ def _agent_path(env, env_actions):
     executed, path = [], []
     for a in env_actions.unbind(-2):
         target = p + a * env.action_scale
-        inside = target.clamp(lo, hi)
+        inside = target.clamp(lo, hi) if clip else target
         executed.append(torch.where(inside == target, a, (inside - p) / env.action_scale))
         x = m @ torch.stack([p - inside, v], dim=-2)  # rows (position - target, velocity)
         p, v = inside + x[..., 0, :], x[..., 1, :]

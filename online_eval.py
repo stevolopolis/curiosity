@@ -13,7 +13,9 @@ online. Each row also keeps every goal's final env state and log margin (< 0 iff
 env's eval_state). Then it prints the run's table: per step, successes, the mean margin and the
 paired sign test against step 0. With step=null it prints the table alone. With step=watch it
 scores each checkpoint as it appears, polling the run dir, until <run_dir>/done marks the run's
-end and every checkpoint is scored.
+end and every checkpoint is scored. With record_cem, a new result also records every replan's
+CEM calls and the episodes' states, to <run_dir>/success/step<step>.cem.npz (online/success.py),
+written before the row.
 
 usage (worktree root, ts env, GPU):
   python online_eval.py run_dir=<run dir> step=<step | watch>
@@ -27,6 +29,7 @@ from pathlib import Path
 
 import gym
 import hydra
+import numpy as np
 import torch
 import wandb
 from omegaconf import OmegaConf
@@ -70,7 +73,7 @@ def _evaluate(cfg, run_dir, run_cfg, step):
         world = stage_world(env_cfg, s)
         ws = make_workspace(plan_dict, wm, dset, envs, model_cfg, pairs, world, cfg.seed)
         t0 = time.perf_counter()
-        result = success_eval(ws, cfg.seed)
+        result, recording = success_eval(ws, cfg.seed, cfg.record_cem)
         t_eval = time.perf_counter() - t0
     finally:
         envs.close()  # stop the workers, else the exit hangs
@@ -82,6 +85,12 @@ def _evaluate(cfg, run_dir, run_cfg, step):
         "t_eval_s": t_eval,
     }
     out.parent.mkdir(exist_ok=True)
+    if recording is not None:  # before the row, which marks the step done
+        cem, tmp = out.with_name(f"step{step}.cem.npz"), out.with_name(f"step{step}.cem.tmp")
+        with open(tmp, "wb") as f:
+            np.savez(f, **recording)
+        os.replace(tmp, cem)
+        log.info(f"Wrote {cem} ({len(recording['step'])} CEM calls)")
     tmp = out.with_suffix(".tmp")
     tmp.write_text(json.dumps(row) + "\n")
     os.replace(tmp, out)  # a killed job leaves no partial file to skip
