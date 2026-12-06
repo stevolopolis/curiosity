@@ -22,14 +22,12 @@ starts joining the memory.
 No heads and no training: the signal is the world model's encoder and predictor alone.
 """
 
-from pathlib import Path
 
 import hydra
 import torch
-from omegaconf import OmegaConf
 
 from online.curiosity import _PredictionScoreCEM
-from online.policies import _ChunkPolicy
+from online.policies import _ChunkPolicy, score_sub_planner
 from plan import DummyWandbRun
 
 _ENCODE_FRAMES = 128  # frames per encoder call, as PredErrorPolicy's store encodes them (#21)
@@ -55,14 +53,11 @@ class NoveltyPolicy(_ChunkPolicy):
         contact,
         arena_clip=False,
         max_action=None,
+        cem=None,
         **kwargs,
     ):
         super().__init__(preprocessor, frameskip, arena_clip, max_action)
-        path = Path(__file__).resolve().parents[1] / "conf" / plan_cfg
-        plan = OmegaConf.load(path).planner
-        sub = OmegaConf.to_container(plan.sub_planner)
-        del sub["target"]
-        sub["horizon"] //= frameskip  # env steps -> model steps, as GoalPolicy gets it
+        sub, reuse_actions = score_sub_planner(plan_cfg, frameskip, cem)
         self.cem = _PredictionScoreCEM(
             self._score,
             wm=wm,
@@ -73,7 +68,7 @@ class NoveltyPolicy(_ChunkPolicy):
             log_filename=None,
             **sub,
         )
-        self.reuse_actions = plan.reuse_actions
+        self.reuse_actions = reuse_actions
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
         self.wm = wm
         self.k = k

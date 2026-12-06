@@ -7,6 +7,11 @@ _target_: online.curiosity.PredErrorPolicy
 _recursive_: false            # contact is built inside the policy, with its runtime seed
 name: prederror
 plan_cfg: adajepa_plan_cem_pushobj.yaml  # under conf/: its planner.sub_planner is the CEM
+cem:                          # over the sub_planner (planning/cem.py); null keeps it as is
+  horizon: null               # env steps, every iteration's (null: the sub_planner's, 25)
+  horizon_schedule: null      # env steps per iteration, from horizon, never growing; the last
+                              # repeats (e.g. [100, 75, 50, 25])
+  dns_k: null                 # DNS search: k nearest fitter candidates (null: CEM's refit)
 hidden: 256                   # the head's two hidden layers
 replay_size: 2000             # the last transitions, FIFO
 min_replay: 32                # until the replay holds these, the random policy's actions

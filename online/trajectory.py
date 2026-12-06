@@ -48,10 +48,20 @@ objects; the shapes are a row's):
 - cem_objective () str: the objective CEM planned on, policy/<policy> in training, eval/last or
   eval/all in the eval (the staged objective: last while the replan < the rollout's frames - 1);
 - cem_pos (iters, samples, T, 2) float16 px: each candidate's agent position at the end of each
-  model step (_agent_path, from the agent in states[0]);
-- cem_score (iters, samples) float32: minus the loss CEM ranked;
-- cem_plan (T, frameskip * 2) float32: the plan returned, normalized;
-- cem_plan_path (T * frameskip, 2) float32 px: its agent position after each env step.
+  model step (_agent_path, from the agent in states[0]). T is the call's longest horizon (the
+  recorder's horizon, if set); an iteration that scored fewer model steps is NaN past them;
+- cem_horizon (iters,) int32: the model steps each iteration scored; only where one scored fewer
+  than T (absent: T in every iteration);
+- cem_score (iters, samples) float32: minus the loss of the planner's objective, the one CEM
+  ranked, or, under a search that ranks on another score, the objective it keeps for the plan;
+- cem_elite (iters, samples) bool: the candidates each iteration kept to make the next
+  distribution; only where the planner passes them;
+- cem_dns (iters, samples) float32: the score a diversity search ranked on (NaN where it made
+  none); cem_carried (iters, samples) bool: a candidate carried into the iteration from an
+  earlier one; only where the planner passes them;
+- cem_plan (T, frameskip * 2) float32: the plan returned, normalized; NaN past its length;
+- cem_plan_path (T * frameskip, 2) float32 px: its agent position after each env step; NaN past
+  the plan's end.
 The cem_* fields hold the planned rows alone, in order: cem_*[j] is row flatnonzero(planned)[j]'s.
 Training records them unless record_trajectory is off; the eval only with record_trajectory.
 A file without a planned row (contact) has none.
@@ -87,8 +97,10 @@ TRAJECTORY_STEPS_PER_FILE = 500  # loop steps per trajectory file, ~24 MB with C
 LOG_Z_LOSS = "policy/prederror/log_z_loss"
 HELDOUT_TERMS = ("z_loss", "z_visual_loss", "z_proprio_loss",
                  "curvature_loss_used_for_training", "loss")
-CEM = {"cem_objective": str, "cem_pos": np.float16, "cem_score": np.float32,
-       "cem_plan": np.float32, "cem_plan_path": np.float32}
+CEM = {"cem_objective": str, "cem_pos": np.float16, "cem_horizon": np.int32,
+       "cem_score": np.float32, "cem_elite": np.bool_, "cem_dns": np.float32,
+       "cem_carried": np.bool_, "cem_plan": np.float32, "cem_plan_path": np.float32}
+MASKS = {"elite": "cem_elite", "dns": "cem_dns", "carried": "cem_carried"}  # record()'s extras
 ROW = {"episode": np.int32, "step": np.int32, "stage": np.int32, "states": np.float32,
        "actions": np.float32}  # the columns of every file
 EPISODE = {"goal": np.float32, "start": np.float32, "seed": np.int64, "reached": np.bool_,
@@ -110,21 +122,27 @@ class CEMRecorder:
     where() gives the call's step and every goal's proprio as the env runs from it, (goals, 4):
     the agent's position and velocity, as in its row's states[0]; clip: whether the env's actions
     are clipped into the arena (_agent_path); fields: whether to keep the cem_* fields, or only
-    which goals each call planned."""
+    which goals each call planned; horizon: the model steps every call's fields are padded to
+    (None: each call's longest), so a run whose calls differ still stacks."""
 
-    def __init__(self, env, preprocessor, frameskip, where, clip, fields=True):
+    def __init__(self, env, preprocessor, frameskip, where, clip, fields=True, horizon=None):
         self.env, self.frameskip, self.where, self.clip = env, frameskip, where, clip
-        self.fields = fields
+        self.fields, self.horizon = fields, horizon
         self.mean = torch.as_tensor(preprocessor.action_mean, dtype=torch.float64)
         self.std = torch.as_tensor(preprocessor.action_std, dtype=torch.float64)
         self._calls = []
         self._scored = []
 
-    def record(self, goals, action, loss):
-        """Keep a scored batch: goals (g,), their candidates (g, samples, T, action dim) and
-        losses (g, samples)."""
+    def record(self, goals, action, loss, **extras):
+        """Keep a scored batch: goals (g,), their candidates (g, samples, T, action dim), T the
+        model steps this iteration scored, and losses (g, samples); extras, each (g, samples),
+        of MASKS' (elite, dns, carried), as the planner has them."""
+        unknown = set(extras) - set(MASKS)
+        if unknown:
+            raise KeyError(f"not CEM record extras: {sorted(unknown)}")
         if self.fields:
-            self._scored.append((goals, action.detach().clone(), loss.detach().clone()))
+            kept = {k: v.detach().clone() for k, v in extras.items() if v is not None}
+            self._scored.append((goals, action.detach().clone(), loss.detach().clone(), kept))
 
     def planned(self, plan, goals):
         """Close the call: a call per goal planned (goals), from the batches kept since the last,
@@ -133,13 +151,22 @@ class CEMRecorder:
         if not self.fields:
             self._calls += [{"step": step, "goal": int(g)} for g in goals.cpu().numpy()]
             return
-        g = torch.cat([s[0] for s in self._scored])
+        scored, self._scored = self._scored, []
+        g = torch.cat([s[0] for s in scored])
         iters = len(g) // len(goals)
         assert torch.equal(g, goals.repeat(iters)), "the batches do not cover the goals in order"
-        action, loss = (torch.cat([s[i] for s in self._scored]) for i in (1, 2))
-        action = action.unflatten(0, (iters, len(goals))).transpose(0, 1)  # (goals, iters, ...)
-        loss = loss.unflatten(0, (iters, len(goals))).transpose(0, 1)
-        self._scored = []
+        width = self.horizon or max([s[1].shape[2] for s in scored] + [plan.shape[1]])
+        action = torch.cat([_pad(s[1], width) for s in scored])
+        loss = torch.cat([s[2] for s in scored])
+        steps = torch.cat([torch.full((len(s[0]),), s[1].shape[2]) for s in scored])
+        names = set(scored[0][3])
+        if any(set(s[3]) != names for s in scored):
+            raise ValueError("a call's batches pass different extras")
+
+        def per_goal(x):  # (iters * goals, ...) -> (goals, iters, ...)
+            return x.unflatten(0, (iters, len(goals))).transpose(0, 1)
+
+        action, loss, steps = per_goal(action), per_goal(loss), per_goal(steps)
         idx = goals.cpu().numpy()
         agent = torch.as_tensor(np.asarray(proprio)[idx], dtype=torch.float64, device=plan.device)
         if agent.shape[-1] != 4:
@@ -147,12 +174,17 @@ class CEMRecorder:
         start = agent[:, :2], agent[:, 2:]
         path = self._path(action, [x[:, None, None] for x in start])
         ends = slice(self.frameskip - 1, None, self.frameskip)  # each model step's last env step
+        plan_ = _pad(plan[goals].detach(), width)
         arrays = {
             "cem_pos": path[..., ends, :].cpu().numpy().astype(np.float16),
             "cem_score": (-loss).cpu().numpy().astype(np.float32),
-            "cem_plan": plan[goals].detach().cpu().numpy().astype(np.float32),
-            "cem_plan_path": self._path(plan[goals], start).cpu().numpy().astype(np.float32),
+            "cem_plan": plan_.cpu().numpy().astype(np.float32),
+            "cem_plan_path": self._path(plan_, start).cpu().numpy().astype(np.float32),
         }
+        if (steps < width).any():  # an iteration scored fewer model steps than the width
+            arrays["cem_horizon"] = steps.numpy().astype(np.int32)
+        for k in names:
+            arrays[MASKS[k]] = per_goal(torch.cat([s[3][k] for s in scored])).cpu().numpy()
         for j, goal in enumerate(idx):
             self._calls.append({"step": step, "goal": int(goal),
                                 **{k: v[j] for k, v in arrays.items()}})
@@ -165,15 +197,30 @@ class CEMRecorder:
 
     def _path(self, action, start):
         """The agent's position after each env step, (..., T * frameskip, 2) px float64, under
-        normalized actions (..., T, frameskip * 2), from start's (position, velocity)."""
+        normalized actions (..., T, frameskip * 2), from start's (position, velocity); NaN from
+        the first NaN action on."""
         a = rearrange(action, "... t (f d) -> ... (t f) d", f=self.frameskip).double()
         env_a = a * self.std.to(a.device) + self.mean.to(a.device)
         return _agent_path(self.env, env_a, start=start, clip=self.clip)[1]
 
 
+def _pad(action, width):
+    """action (..., T, d) padded with NaN to (..., width, d) along T."""
+    short = width - action.shape[-2]
+    if short < 0:
+        raise ValueError(f"a horizon of {action.shape[-2]} model steps past the width {width}")
+    pad = action.new_full((*action.shape[:-2], short, action.shape[-1]), float("nan"))
+    return torch.cat([action, pad], -2)
+
+
 def stack(rows):
     """The rows as one table: each field stacked over the rows that hold it (cem_*: the planned
-    rows)."""
+    rows). Where some recorded rows hold cem_horizon and others not (a call without a shorter
+    iteration), those others get their full width, so cem_horizon[j] stays planned row j's."""
+    if any("cem_horizon" in row for row in rows):
+        full = lambda pos: np.full(pos.shape[0], pos.shape[2], np.int32)  # noqa: E731
+        rows = [{**row, "cem_horizon": full(row["cem_pos"])}
+                if "cem_pos" in row and "cem_horizon" not in row else row for row in rows]
     keys = dict.fromkeys(k for row in rows for k in row)
     return {k: np.stack([row[k] for row in rows if k in row]) for k in keys}
 
