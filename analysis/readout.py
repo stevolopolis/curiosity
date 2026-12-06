@@ -155,6 +155,7 @@ SYMMETRY = {"square": 90}  # deg, a shape's rotational symmetry period; others 3
 RAMP = np.array([[253, 226, 207], [248, 172, 128], [244, 114, 48], [196, 74, 14],
                  [122, 40, 4]], np.float64)  # the candidates' one-hue ramp, light to dark (RGB)
 LINE_OPACITY = 0.25  # a candidate path's opacity, a 1-px AA line
+DASH = 5, 9  # px, a dashed chart line's dash and gap, before its 2-px width's round caps
 KICK_STEPS = 25  # env steps a kick's border shows
 NO_CALL = "no CEM call yet: executed path"
 
@@ -575,15 +576,26 @@ class _Plot:
 
     def line(self, img, x, v, colour, dashed=False):
         ok = np.isfinite(v)
-        pts = np.round(np.stack([self.px(np.asarray(x)[ok]), self.py(v[ok])], -1) * 16)
-        lines = [pts]
-        if dashed:  # every other run of 3 segments
-            lines = [pts[k : k + 4] for k in range(0, len(pts) - 1, 6)]
-        cv2.polylines(img, [p.astype(np.int32) for p in lines], False, colour, 2, cv2.LINE_AA, 4)
+        pts = np.stack([self.px(np.asarray(x)[ok]), self.py(v[ok])], -1)
+        lines = _dashes(pts) if dashed else [pts]
+        cv2.polylines(img, [np.round(p * 16).astype(np.int32) for p in lines], False, colour, 2,
+                      cv2.LINE_AA, 4)
 
     def cursor(self, img, x, x0):
         """A 1-px ink column at x across the plot area, the chart's 0 at img's column x0."""
         img[self.y0 : self.y0 + self.ph, x0 + self.col(x)] = INK
+
+
+def _dashes(pts):
+    """A polyline (n, 2) px cut by its arc length into dashes DASH[0] px long, DASH[1] px apart,
+    whatever its points' density."""
+    s = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
+    out = []
+    for a in np.arange(0, s[-1] if len(pts) > 1 else 0, sum(DASH)):
+        b = min(a + DASH[0], s[-1])
+        ends = [[np.interp(u, s, pts[:, k]) for k in (0, 1)] for u in (a, b)]
+        out.append(np.vstack([ends[0], pts[(s > a) & (s < b)], ends[1]]))
+    return out
 
 
 def _run_dir(path):
@@ -695,8 +707,9 @@ def _contact_curves(col, i0, i1, window):
 
 
 def _angle_range(periods):
-    """The angle plot's y range: 0 to the largest error the objects' curves reach, half their
-    largest symmetry period (_period): 45 deg for squares alone, else 180."""
+    """The angle plot's y range: 0 to the largest error the objects' curves can reach, half their
+    largest symmetry period (_period): 45 deg for squares with nothing grown on them alone, else
+    180."""
     return 0.0, max(periods) / 2
 
 

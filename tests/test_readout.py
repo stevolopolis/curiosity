@@ -23,7 +23,8 @@
 3. an eval's latent distance to its goal on a third plot, per state of the goal's slot;
 4. --scale's frames keep even sides;
 5. an eval's angle plot: a curve per object, a square's error folded by its 90-deg symmetry to
-   0-45, a grown square's the raw shortest arc, a circle's too, dashed.
+   0-45, a grown square's the raw shortest arc, a circle's too, dashed, its dashes as long at
+   any density of states.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -583,6 +584,18 @@ def test_a_two_object_evals_angle_plot_draws_a_curve_per_object(tmp_path, monkey
     assert curves == [((0, 180), circle, True, [114.6] * 21),
                       ((0, 180), square, False, [32.7] * 21)]
     assert [(("dashed", 1), "circle's angle: not scored")] in video.rows
+
+
+def test_a_dashed_line_keeps_its_gaps_at_any_density():
+    """A flat dashed line of 21 or 501 points (a slot of max_iter 4 or 100) draws its dashes and
+    gaps, each 4 px or more, along its row."""
+    plot = R._Plot(0, 21, (0, 1), (0, 1))
+    for n in (21, 501):
+        img = np.zeros((21, R.SIZE, 3), np.uint8)
+        plot.line(img, np.linspace(0, 1, n), np.full(n, 0.5), (255, 255, 255), dashed=True)
+        drawn = img[10, R.LEFT + 1 : R.LEFT + R.PW - 1, 0] > 127  # the line's row, end caps off
+        runs = np.diff(np.flatnonzero(np.diff(drawn.astype(int))))  # dash and gap lengths, px
+        assert len(runs) > 30 and runs.min() >= 4, (n, runs)
 
 
 def test_scaled_frames_keep_even_sides():
