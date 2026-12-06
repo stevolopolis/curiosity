@@ -176,6 +176,8 @@ class CEMPlanner(BasePlanner):
         a no-op with DNS off. Every _rollout_loss calls it on the tokens it scored."""
         if self.dns_k is not None:
             self._descriptor = z.flatten(1).float()
+        if getattr(self.recorder, "wants_details", False):
+            self.recorder.record_visual(z)
 
     def _dns_step(self, dns, g, action, loss, carry):
         """DNS search's step for goals g. The pool: this iteration's candidates action

@@ -23,6 +23,8 @@ max_action: null              # px: cap on each env action's PD-target displacem
                               # (cap_projection); null: uncapped. The eval's MPC stays uncapped
 record_trajectory: true       # the trajectory's rows (trajectory/, online/trajectory.py) also
                               # hold CEM's candidates, scores and plan (cem_*)
+cem_detail_windows: []        # inclusive loop-step windows; save full candidate actions and
+                              # predicted visual tokens in cem_details/ (float32, opt-in)
 
 eval:                         # the held-out losses and the checkpoints
   every: 200                  # steps: held-out losses and a checkpoint at step 0, every k, the

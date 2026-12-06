@@ -125,13 +125,35 @@ class CEMRecorder:
     which goals each call planned; horizon: the model steps every call's fields are padded to
     (None: each call's longest), so a run whose calls differ still stacks."""
 
-    def __init__(self, env, preprocessor, frameskip, where, clip, fields=True, horizon=None):
+    def __init__(self, env, preprocessor, frameskip, where, clip, fields=True, horizon=None,
+                 detail_windows=()):
         self.env, self.frameskip, self.where, self.clip = env, frameskip, where, clip
         self.fields, self.horizon = fields, horizon
         self.mean = torch.as_tensor(preprocessor.action_mean, dtype=torch.float64)
         self.std = torch.as_tensor(preprocessor.action_std, dtype=torch.float64)
         self._calls = []
         self._scored = []
+        self.detail_windows = tuple(tuple(w) for w in detail_windows)
+        if any(len(w) != 2 or w[0] < 1 or w[1] < w[0] for w in self.detail_windows):
+            raise ValueError("detail_windows needs inclusive [first, last] loop steps >= 1")
+        if self.detail_windows and not fields:
+            raise ValueError("CEM details require trajectory fields")
+        self._visual = None
+        self._detail_batches, self._details = [], []
+
+    @property
+    def wants_details(self):
+        """Capture only requested calls; no model pass or RNG draw is added."""
+        if not self.detail_windows:
+            return False
+        step, _ = self.where()
+        return any(first <= step <= last for first, last in self.detail_windows)
+
+    def record_visual(self, z):
+        """Copy the very predicted frames used by DNS, before CUDA graph buffers are reused."""
+        if self._visual is not None:
+            raise RuntimeError("a predicted batch was not paired with scored actions")
+        self._visual = z.detach().flatten(2).float().cpu().clone()
 
     def record(self, goals, action, loss, **extras):
         """Keep a scored batch: goals (g,), their candidates (g, samples, T, action dim), T the
@@ -143,6 +165,14 @@ class CEMRecorder:
         if self.fields:
             kept = {k: v.detach().clone() for k, v in extras.items() if v is not None}
             self._scored.append((goals, action.detach().clone(), loss.detach().clone(), kept))
+        if self.wants_details:
+            if self._visual is None:
+                raise RuntimeError("the planner did not describe this scored batch")
+            visual, self._visual = self._visual, None
+            if visual.shape[:2] != (action.shape[0] * action.shape[1], action.shape[2]):
+                raise ValueError("predicted frames do not align with candidate actions")
+            self._detail_batches.append((action.detach().float().cpu().clone(),
+                                         visual.unflatten(0, action.shape[:2])))
 
     def planned(self, plan, goals):
         """Close the call: a call per goal planned (goals), from the batches kept since the last,
@@ -188,6 +218,22 @@ class CEMRecorder:
         for j, goal in enumerate(idx):
             self._calls.append({"step": step, "goal": int(goal),
                                 **{k: v[j] for k, v in arrays.items()}})
+        if self._detail_batches:
+            batches, self._detail_batches = self._detail_batches, []
+            if len(batches) != len(scored):
+                raise ValueError("CEM detail batches do not match the scored batches")
+            actions = per_goal(torch.cat([_pad(b[0], width) for b in batches])).numpy()
+            visual = per_goal(torch.cat([_pad(b[1], width) for b in batches])).numpy()
+            for j, goal in enumerate(idx):
+                self._details.append({"step": np.int32(step), "goal": np.int32(goal),
+                                      "cem_actions": actions[j], "cem_visual": visual[j],
+                                      "cem_horizon": steps[j].numpy().astype(np.int32),
+                                      **{k: v[j] for k, v in arrays.items()}})
+
+    def pop_details(self):
+        """Return full candidate actions and visual descriptors, separately from row logs."""
+        details, self._details = self._details, []
+        return details
 
     def pop(self):
         """The calls since the last pop, one per goal planned (step, goal and, with fields, the

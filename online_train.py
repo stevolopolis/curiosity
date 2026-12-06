@@ -186,7 +186,8 @@ def main(cfg: OmegaConf):
     recorder, rows = None, []  # the CEM calls; the trajectory's rows not yet saved
     if hasattr(policy, "cem"):  # a policy without CEM plans no row
         recorder = CEMRecorder(env, preprocessor, frameskip, where, clip=not per_task,
-                               fields=cfg.record_trajectory, horizon=policy.cem.horizon)
+                               fields=cfg.record_trajectory, horizon=policy.cem.horizon,
+                               detail_windows=cfg.cem_detail_windows)
         policy.cem.recorder = recorder
 
     config = OmegaConf.to_container(cfg, resolve=True)
@@ -332,6 +333,18 @@ def main(cfg: OmegaConf):
             evaluate(step)
 
             calls = recorder.pop() if recorder is not None else []
+            for detail in recorder.pop_details() if recorder is not None else []:
+                directory = run_dir / "cem_details"
+                directory.mkdir(exist_ok=True)
+                path = directory / f"step{int(detail['step'])}_goal{int(detail['goal'])}.npz"
+                detail.update(schema_version=np.int32(1),
+                              descriptor="predicted_visual_per_model_step",
+                              action_units="normalized_projected_model_actions",
+                              objective=f"policy/{cfg.policy.name}")
+                tmp = path.with_suffix(".tmp")
+                with tmp.open("wb") as f:
+                    np.savez_compressed(f, **detail)
+                os.replace(tmp, path)
             assert len(calls) <= 1 and all(c["step"] == step for c in calls), calls
             row = {
                 "episode": target_idx,
