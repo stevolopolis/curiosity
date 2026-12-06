@@ -1,6 +1,6 @@
-"""The success check up to each shape's rotational symmetry (eval_state, PushTEnv.SYMMETRY): a shape
-turned by its period about its centre looks the same and meets the goal; 20 deg past that turn it
-does not; a shape without a symmetry, and a grown object, keep the check as it was.
+"""The success check up to each shape's rotational symmetry (eval_state): a shape turned by its
+period about its centre looks the same and meets the goal; 20 deg past that turn it does not; a
+shape without a symmetry, and a grown object, keep the check as it was.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -20,6 +20,13 @@ GOAL = np.array([100, 420, 250, 260, 0.4, 0, 0], np.float32)  # the agent apart,
 TOL = np.pi / 9  # the angle's tolerance, 20 deg
 DEG = np.pi / 180
 GROWING = OmegaConf.load(ENV_DIR / "square_growing.yaml")
+SYMMETRY = {  # per shape that turns into itself: (period, rad; centre, body frame, px at 40)
+    "square": (np.pi / 2, (0.0, 0.0)),
+    "+": (np.pi / 2, (0.0, 0.0)),
+    "triangle": (2 * np.pi / 3, (0.0, 0.0)),
+    "I": (np.pi, (0.0, 0.0)),
+    "Z": (np.pi, (20.0, 0.0)),  # its centre of mass
+}
 
 
 def _world(objects):
@@ -82,12 +89,12 @@ def _probes(goal, n_objects, seed):
     return out
 
 
-@pytest.mark.parametrize("shape", sorted(PushTEnv.SYMMETRY))
+@pytest.mark.parametrize("shape", sorted(SYMMETRY))
 def test_a_turn_by_the_period_looks_the_same_and_meets_the_goal(shape):
-    """Every multiple of the period, about the table's centre, leaves the env's own outline
+    """Every multiple of the period, about the shape's centre, leaves the env's own outline
     (block_polygons) where it was, and the check passes."""
     obj = {"shape": shape}
-    world, (period, centre) = _world([obj]), PushTEnv.SYMMETRY[shape]
+    world, (period, centre) = _world([obj]), SYMMETRY[shape]
     goal = _footprint(obj, GOAL, 0)
     for k in range(1, round(2 * np.pi / period)):
         for turn in (k * period, -k * period):
@@ -96,11 +103,11 @@ def test_a_turn_by_the_period_looks_the_same_and_meets_the_goal(shape):
             assert world.eval_state(GOAL, cur)["success"], (k, turn)
 
 
-@pytest.mark.parametrize("shape", sorted(PushTEnv.SYMMETRY))
+@pytest.mark.parametrize("shape", sorted(SYMMETRY))
 def test_the_tolerance_holds_about_each_turn(shape):
     """Within 20 deg of a multiple of the period the check passes, its margin the angle's share
     of the tolerance; just past 20 deg it fails."""
-    world, (period, centre) = _world([{"shape": shape}]), PushTEnv.SYMMETRY[shape]
+    world, (period, centre) = _world([{"shape": shape}]), SYMMETRY[shape]
     for k in range(round(2 * np.pi / period)):
         for sign in (1, -1):
             for share, success in ((0.5, True), (0.975, True), (1.025, False)):
