@@ -707,3 +707,14 @@ def test_a_call_without_cem_horizon_has_its_record_width_every_iteration(tmp_pat
     video, _ = R.video(["x.gif", str(run), "--iterations"])
     k = int(video.col.cem[video.calls[0]])
     assert "cem_horizon" not in video.col.t and video._horizons(k).tolist() == [FS] * ITERS
+
+
+def test_the_no_call_legend_counts_the_shown_rows_alone(tmp_path):
+    """Rows without a call before --steps (a random start) put no "no CEM call" line in the
+    legend of a window CEM planned throughout; a window with one does."""
+    run = _video_run(tmp_path / "run", _recorded(_table(6, 6)), policy=PREDERROR)  # row 0 not
+    labels = lambda v: [label for row in v.rows for _, label in row]  # noqa: E731
+    shown, _ = R.video(["x.gif", str(run), "--cem", "--steps", "3-6"])
+    assert not any(x.startswith("no CEM call") for x in labels(shown))
+    whole, _ = R.video(["x.gif", str(run), "--cem"])
+    assert any(x.startswith("no CEM call") for x in labels(whole))

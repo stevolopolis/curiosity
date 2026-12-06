@@ -1051,7 +1051,7 @@ class _Video:
                      [("ring", "plan end"), (None, "path: its model-step ends")]]
             if not col.recorded:
                 rows.append([(None, f"path: the next {self.fs ** 2} env steps' executed path")])
-            elif not col.planned.all():
+            elif not self._shown_planned().all():
                 rows.append([(None, f"no CEM call: the next {self.fs ** 2} env steps' path")])
         if a.chart == "contact":
             rows += [[(None, "contact ratio: share of env steps touching it")],
@@ -1095,6 +1095,14 @@ class _Video:
             rate = f"{a.fps:g} frames/s, {a.stride} env step a frame: {speed:g}x real time"
         rows += [[(None, line)] for line in _wrap("playback: " + rate)]
         return rows
+
+    def _shown_planned(self):
+        """planned of the rows the video shows: a run's --steps, an eval's all."""
+        col = self.col
+        if col.eval:
+            return col.planned
+        L0, L1 = self.a.steps
+        return col.planned[(col.t["step"] >= L0) & (col.t["step"] <= L1)]
 
     def _legend(self, img):
         for k, row in enumerate(self.rows):
