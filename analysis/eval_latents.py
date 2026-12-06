@@ -22,11 +22,15 @@ Where the eval's rows hold goal_latent_dist (#72's column: the planner's objecti
 alpha-weighted, per state), visual_mse + alpha * proprio_mse must reproduce it (alpha: the
 eval's plan_cfg's objective.alpha): within REL of it plus ABS at every env step, else the
 script stops; per goal its largest relative and absolute gaps are kept (NaN without the column).
-ABS is there because the eval encodes on the GPU and this script on the CPU: their float32
-encoders differ by ~1e-4 absolute (at most 2.9e-4 over 5 tuning runs' 50 goals, 2026-12-06),
-which near the goal (a distance ~0.01) is over 1e-3 relative. A wrong frame, step or alpha
-misses by far more: on those 50 goals, ours shifted by 1 env step or 1 model step (5) against
-theirs passes on ~1% of steps and on no whole goal.
+ABS is there because ours and the eval's differ by ~1e-4 absolute (at most 2.9e-4 over the
+tuning runs' 60 goals, 2026-12-06), which near the goal (a distance ~0.01) is over 1e-3 relative.
+The likely cause is the device (the eval encodes on the GPU, this script on the CPU); not shown.
+A matched CPU check (6 goals, 2026-12-06) ran the eval's own online.success.goal_latent_dist on
+this script's frames: it equals ours within 2.7e-7 and moves at most 4.8e-7 between 1 and 256
+frames a batch, yet misses the stored values by the same 0.9-2.9e-4. So the code, reduction and
+batching are ruled out; the device and the eval's own render of the frames are not compared.
+A wrong frame, step or alpha misses by far more: on those 60 goals, ours shifted by 1 env step
+or 1 model step (5) against theirs passes on ~1% of steps and on 0/60 goals (all 60 fail).
 
 Out (npz): per goal given, in order, its env steps' rows: episode (the goal id), env_step,
 visual_mse, proprio_mse (float64), state (D,) float32; and fields: goals, parity_max_abs (per
@@ -57,7 +61,7 @@ from online.trajectory import load  # noqa: E402
 
 TOL = 1e-3  # px: a replayed state against the recorded one
 REL = 1e-3  # relative gap allowed to the eval's own goal_latent_dist (float32 against float64)
-ABS = 5e-4  # plus this absolute gap: GPU against CPU float32 encoders
+ABS = 5e-4  # plus this absolute gap: the eval (GPU) against this script (CPU), see above
 DEFINITION = ("current observation vs goal observation, frozen eval checkpoint encoder; "
               "mean over latent dims of the squared difference, visual and proprio apart "
               "(confirmed by Hanqi, 2026-12-05)")
