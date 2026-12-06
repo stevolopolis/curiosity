@@ -106,14 +106,15 @@ load and load_steps. Three groups, a subcommand each.
    2. failure_causes.png: per policy, the share of its failed episodes that fail each test: the
       object's position >= 20 px, its angle >= 20 deg (the raw shortest arc, as the env scores
       it) and the agent's position >= 20 px, alone; they overlap, not stacked. The caption gives
-      the failures of the joint norm alone (each < 20 px, the 4-D norm >= 20 px).
+      the failures of the 4-D norm alone (none of the three, the 4-D norm >= 20 px).
    3. latent_vs_distance.png: a panel per policy, a dot per env step of every episode (a row's
       states 1.., as its state 0 repeats the previous row's last): x the distance to the goal in
       the check's tolerances, max(4-D norm / 20 px, folded angle / 20 deg), 1 the success
       boundary up to the fold; y the state's goal_latent_dist; both log. Evals without
       goal_latent_dist are left out, a policy without any named in the caption.
    `pending:<env>=<note>` adds a note to the env's captions, e.g. the seeds still to come. An
-   eval of more than one object is refused.
+   eval of more than one object, or of a circle, whose angle the check ignores, is refused; one
+   whose end states the env's own check (eval_state) does not pass exactly as the eval did too.
 
 usage (repo root, ts env):
   python analysis/readout.py figure <out> [<policy>:<env>=<run dir> ...]
@@ -1093,21 +1094,23 @@ def _video_main(argv):
 
 def _end_errors(col, obj):
     """An eval's errors at each episode's end state, its last row's last state, by episode, of
-    its one object obj (stage_world's): "object" and "agent", px, (x, y) to the goal; "joint",
-    px, the 4-D norm of both, the success check's position test; "angle", deg, the shortest arc,
-    its angle test; "folded", the arc folded by the object's symmetry (_fold); "success", the
-    eval's. Raises if the check on the end states is not the eval's success."""
+    its one object obj (stage_world's, not a circle): "object" and "agent", px, (x, y) to the
+    goal; "joint", px, the 4-D norm of both, the success check's position test; "angle", deg,
+    the shortest arc, its angle test; "folded", the arc folded by the object's symmetry (_fold);
+    "success", the eval's. Raises if the env's own check (eval_state) on the end states, as
+    stored (float32), is not the eval's success."""
     t = col.t
     last = np.flatnonzero(np.append(t["episode"][1:] != t["episode"][:-1], True))
     assert len(last) == len(t["success"]), "an episode without rows"
-    end, goal = t["states"][last, -1].astype(np.float64), t["goal"][last].astype(np.float64)
-    d = _distances(end, goal, [_period(obj)])
-    e = {"object": d[0], "agent": d["agent"], "joint": np.hypot(d[0], d["agent"]),
-         "angle": _angle_error(end[:, 4], goal[:, 4]), "folded": d[("angle", 0)],
-         "success": t["success"][t["episode"][last]]}
-    if not np.array_equal((e["joint"] < TOL) & (e["angle"] < TOL), e["success"]):
+    end, goal = t["states"][last, -1], t["goal"][last]
+    col.env.update_env({"objects": [obj]})  # the world eval_state checks
+    if [bool(col.env.eval_state(g, s)["success"]) for g, s in zip(goal, end)] != (
+            t["success"][t["episode"][last]].tolist()):
         raise ValueError("the success check on the end states is not the eval's success")
-    return e
+    d = _distances(end, goal, [_period(obj)])
+    return {"object": d[0], "agent": d["agent"], "joint": np.hypot(d[0], d["agent"]),
+            "angle": _angle_error(end[:, 4].astype(np.float64), goal[:, 4].astype(np.float64)),
+            "folded": d[("angle", 0)], "success": t["success"][t["episode"][last]]}
 
 
 def _causes(e):
@@ -1174,6 +1177,7 @@ def _end_distance(errors, labels, obj, title, notes):
     ax.set_xticks([4 * k + 1 for k in range(len(errors))], labels)
     ax.set_xticks([4 * k + c for k in range(len(errors)) for c in range(3)],
                   ["object", "agent", "angle"] * len(errors), minor=True)
+    ax.xaxis.remove_overlapping_locs = False  # keep the agent column's label, under the policy's
     ax.tick_params(axis="x", which="minor", labelsize=7, labelcolor=MUTED_HEX, length=0)
     ax.tick_params(axis="x", which="major", labelsize=8, labelcolor=INK_HEX, length=0, pad=13)
     for a in (ax, right):
@@ -1229,8 +1233,8 @@ def _failure_causes(errors, labels, title, notes):
     _caption(fig, ["Each bar: the share of the policy's failed episodes that fail that test, "
                    "alone; they overlap, not stacked. The angle: the env's shortest arc, "
                    "unfolded.",
-                   "Failed on the joint norm alone (agent and object each < 20 px, the 4-D "
-                   "norm ≥ 20 px): " + ", ".join(joint) + "."] + notes)
+                   "Failed on the 4-D norm alone (the agent and the object each < 20 px, the "
+                   "angle < 20°, the 4-D norm ≥ 20 px): " + ", ".join(joint) + "."] + notes)
     return fig
 
 
@@ -1277,8 +1281,8 @@ def results(out, args):
         col = _Column(value)
         assert col.eval and col.env_cfg.name == name, f"{value}: not an eval of {name}"
         world = stage_world(col.env_cfg, int(col.t["stage"][0]))["objects"]
-        if len(world) != 1:
-            raise ValueError(f"{value}: {len(world)} objects; results reads one-object evals")
+        if len(world) != 1 or world[0]["shape"] == "circle":  # one object, its angle scored
+            raise ValueError(f"{value}: results reads evals of one object, not a circle")
         entry["evals"].setdefault(policy, []).append((col, world[0]))
     for name, entry in envs.items():
         evals = entry["evals"]

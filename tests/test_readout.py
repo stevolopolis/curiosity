@@ -624,17 +624,21 @@ def test_results_attribute_each_failed_episode_at_its_end_state(tmp_path):
 
 def test_results_latent_points_take_each_env_step_once(tmp_path):
     """A row's state 0 repeats the previous row's last, so the points are each row's states 1..
-    alone: 5 rows of FS env steps, 25 points, each x beside its own state's latent distance."""
+    alone: 5 rows of FS env steps, 25 points, each x from its own state and its goal's, beside
+    its state's latent distance. Goal 2's x is its folded angle's (114.6 deg, folded 24.6)."""
     table = _table(5, 3, eval_=True)  # two goals; a state's agent x 100 + 2 per env step
+    table["goal"][3:] = (140, 100, 300, 300, 2, 0, 0)  # goal 2: 10 px or less, but 2 rad off
     e = FS * np.arange(5)[:, None] + np.arange(FS + 1)  # each state's env step from the first
     table["goal_latent_dist"] = 1.0 + e  # state 0 repeats the last row's last, as the states do
     col = R._Column(str(_video_run(tmp_path / "a", table, eval_=True, max_iter=4)))
     x, y = R._step_points(col, {"shape": "square", "grown": []})
     steps = e[:, 1:].ravel()
-    agent = np.hypot(100 + 2.0 * steps - 256, 100 - 256)  # px, to the goal's (256, 256)
-    joint = np.hypot(agent, np.hypot(100, 100))  # the object at (300, 300), its goal (200, 200)
+    goal = np.repeat(table["goal"], FS, axis=0).astype(float)  # each point's goal
+    joint = np.hypot(np.hypot(100 + 2.0 * steps - goal[:, 0], 100 - goal[:, 1]),
+                     np.hypot(300 - goal[:, 2], 300 - goal[:, 3]))  # the object at (300, 300)
+    angle = np.where(goal[:, 4] == 1, 90 - np.degrees(1), np.degrees(2) - 90)  # folded, deg
     assert y.tolist() == (1.0 + steps).tolist() and len(set(y.tolist())) == 25
-    assert np.allclose(x, np.maximum(joint, 90 - np.degrees(1)) / 20)  # its angle: 1 rad, folded
+    assert np.allclose(x, np.maximum(joint, angle) / 20) and (angle > joint)[15:].all()
 
 
 def test_scaled_frames_keep_even_sides():
