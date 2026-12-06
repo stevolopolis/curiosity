@@ -1,3 +1,5 @@
+from functools import partial
+
 import torch
 import numpy as np
 from einops import rearrange
@@ -131,9 +133,21 @@ class CEMPlanner(BasePlanner):
                     break  # terminate planning if all success
 
         plan = self._projected(mu, goals, project)
-        if self.recorder is not None:
-            self.recorder.planned(plan, goals)
+        if self.recorder is not None:  # its projection and scoring too, for the score map
+            score = partial(self.score, z_obs_0, z_obs_g, g=goals, step=step)
+            self.recorder.planned(plan, goals, project, score)
         return plan, np.full(n_evals, np.inf)  # all valid
+
+    def score(self, z_obs_0, z_obs_g, action, g, step=None):
+        """Minus the objective of given plans action (len(g), n, T, action_dim), normalized, of
+        goals g from their encoded start and goal frames, as plan scores its samples: num_samples
+        plans per _rollout_loss call, the last padded with its last plan, so every call has the
+        shape of plan's: (len(g), n)."""
+        n = action.shape[1]
+        pad = action[:, -1:].expand(-1, -n % self.num_samples, -1, -1)
+        batches = torch.cat([action, pad], dim=1).split(self.num_samples, dim=1)
+        loss = torch.cat([self._rollout_loss(z_obs_0, z_obs_g, a, g, step) for a in batches], 1)
+        return -loss[:, :n]
 
     @staticmethod
     def _projected(mu, goals, project):

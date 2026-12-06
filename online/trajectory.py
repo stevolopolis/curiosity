@@ -56,10 +56,16 @@ objects; the shapes are a row's):
   model step (_agent_path, from the agent in states[0]);
 - cem_score (iters, samples) float32: minus the loss CEM ranked;
 - cem_plan (T, frameskip * 2) float32: the plan returned, normalized;
-- cem_plan_path (T * frameskip, 2) float32 px: its agent position after each env step.
+- cem_plan_path (T * frameskip, 2) float32 px: its agent position after each env step;
+- cem_score_map (SCORE_MAP_CELLS, SCORE_MAP_CELLS) float16: per cell of a grid over the env's
+  frame (window_size px; cell [i, j]: row i in y, column j in x, as cem_pos), minus the loss CEM
+  gives one fixed plan, from the call's start (CEMPlanner.score): the env action held for all
+  T * frameskip env steps that ends the agent's unclipped path (_agent_path, from the agent in
+  states[0]) at the cell's centre, projected as the call's candidates were (the cap, the arena
+  clip); NaN where the projected plan's path ends outside the cell. Training.
 The cem_* fields hold the planned rows alone, in order: cem_*[j] is row flatnonzero(planned)[j]'s.
-Training records them unless record_trajectory is off; the eval only with record_trajectory.
-A file without a planned row (contact) has none.
+Training records them unless record_trajectory is off; the eval only with record_trajectory, and
+never cem_score_map. A file without a planned row (contact) has none.
 
 File fields:
 - held-out: latent_std and latent_erank (stages,) float32, per stage (online/prediction_eval.py's
@@ -74,8 +80,8 @@ File fields:
 
 A replay starts only where prepare ran, at an episode's start: the state lacks the blocks'
 velocities, the kick RNG's position and pymunk's contact state.
-Recording copies tensors off CEM's path and runs the env's success check: it draws from no RNG,
-steps no env and runs no model.
+Recording copies tensors off CEM's path, runs the env's success check and scores the score map's
+plans as CEM scores its candidates: it draws from no RNG, steps no env and trains no model.
 """
 
 import os
@@ -90,6 +96,7 @@ from omegaconf import OmegaConf
 from online.explorers.base import _agent_path
 
 TRAJECTORY_STEPS_PER_FILE = 500  # loop steps per trajectory file, ~24 MB with CEM
+SCORE_MAP_CELLS = 40  # cem_score_map's cells per side of the frame
 LOG_Z_LOSS = "policy/prederror/log_z_loss"
 HELDOUT_TERMS = ("z_loss", "z_visual_loss", "z_proprio_loss",
                  "curvature_loss_used_for_training", "loss")
@@ -101,7 +108,8 @@ EPISODE = {"goal": np.float32, "start": np.float32, "seed": np.int64, "reached":
            "planned": np.bool_}  # the columns of training and the eval
 COLUMNS = {  # each file's columns, by kind, and their dtypes
     "trajectory": {**ROW, **EPISODE, "pair": np.int32, "contacts": np.float32,
-                   "kicks": np.float32, "put_backs": np.float32, LOG_Z_LOSS: np.float32, **CEM},
+                   "kicks": np.float32, "put_backs": np.float32, LOG_Z_LOSS: np.float32, **CEM,
+                   "cem_score_map": np.float16},
     "heldout": {**ROW, **{t: np.float32 for t in HELDOUT_TERMS}},
     "success": {**ROW, **EPISODE, "goal_latent_dist": np.float32, **CEM},
 }
@@ -112,15 +120,16 @@ SUCCESS = {"success": np.bool_, "margin": np.float32, "final_state": np.float32,
 
 
 class CEMRecorder:
-    """Records a CEMPlanner's calls (cem.recorder). env gives the PD constants _agent_path reads;
-    where() gives the call's step and every goal's proprio as the env runs from it, (goals, 4):
-    the agent's position and velocity, as in its row's states[0]; clip: whether the env's actions
-    are clipped into the arena (_agent_path); fields: whether to keep the cem_* fields, or only
-    which goals each call planned."""
+    """Records a CEMPlanner's calls (cem.recorder). env gives the PD constants _agent_path reads
+    and, with score_map, the frame's side (window_size); where() gives the call's step and every
+    goal's proprio as the env runs from it, (goals, 4): the agent's position and velocity, as in
+    its row's states[0]; clip: whether the env's actions are clipped into the arena
+    (_agent_path); fields: whether to keep the cem_* fields, or only which goals each call
+    planned; score_map: whether the fields hold cem_score_map too (training's)."""
 
-    def __init__(self, env, preprocessor, frameskip, where, clip, fields=True):
+    def __init__(self, env, preprocessor, frameskip, where, clip, fields=True, score_map=False):
         self.env, self.frameskip, self.where, self.clip = env, frameskip, where, clip
-        self.fields = fields
+        self.fields, self.score_map = fields, score_map
         self.mean = torch.as_tensor(preprocessor.action_mean, dtype=torch.float64)
         self.std = torch.as_tensor(preprocessor.action_std, dtype=torch.float64)
         self._calls = []
@@ -132,9 +141,12 @@ class CEMRecorder:
         if self.fields:
             self._scored.append((goals, action.detach().clone(), loss.detach().clone()))
 
-    def planned(self, plan, goals):
+    def planned(self, plan, goals, project=None, score=None):
         """Close the call: a call per goal planned (goals), from the batches kept since the last,
-        which cover the goals in order once per iteration, and plan (all goals')."""
+        which cover the goals in order once per iteration, and plan (all goals'). With
+        score_map, project maps plans to the ones the env executes, as the call's candidates
+        were mapped (None: as they are), and score gives the goals' plans minus their loss
+        (CEMPlanner.score)."""
         step, proprio = self.where()
         if not self.fields:
             self._calls += [{"step": step, "goal": int(g)} for g in goals.cpu().numpy()]
@@ -159,6 +171,9 @@ class CEMRecorder:
             "cem_plan": plan[goals].detach().cpu().numpy().astype(np.float32),
             "cem_plan_path": self._path(plan[goals], start).cpu().numpy().astype(np.float32),
         }
+        if self.score_map:
+            cells = self._score_map(start, plan.shape[1], project, score)
+            arrays["cem_score_map"] = cells.cpu().numpy().astype(np.float16)
         for j, goal in enumerate(idx):
             self._calls.append({"step": step, "goal": int(goal),
                                 **{k: v[j] for k, v in arrays.items()}})
@@ -168,6 +183,29 @@ class CEMRecorder:
         cem_* fields but cem_objective, which the caller knows), and forget them."""
         calls, self._calls = self._calls, []
         return calls
+
+    def _score_map(self, start, horizon, project, score):
+        """cem_score_map of each goal, from start's (position, velocity), (goals, 2) each, for
+        plans of horizon model steps: (goals, cells, cells). Unclipped, the path's end is affine
+        in the held action a, end(a) = end(0) + a * (end(1) - end(0)) per axis, so two paths
+        solve a for each cell's centre."""
+        n, side = SCORE_MAP_CELLS, self.env.window_size / SCORE_MAP_CELLS
+        p0 = start[0]
+        held = p0.new_zeros(len(p0), 2, horizon * self.frameskip, 2)
+        held[:, 1] = 1  # the env actions 0 and 1, held
+        _, path = _agent_path(self.env, held, start=[x[:, None] for x in start], clip=False)
+        end0, gain = path[:, 0, -1], path[:, 1, -1] - path[:, 0, -1]  # (goals, 2)
+        idx = torch.arange(n, dtype=p0.dtype, device=p0.device)
+        cell = torch.stack(torch.meshgrid(idx, idx, indexing="xy"), -1).flatten(0, 1)  # (x, y)
+        a = ((cell + 0.5) * side - end0[:, None]) / gain[:, None]  # (goals, cells², 2)
+        a = (a - self.mean.to(a.device)) / self.std.to(a.device)  # normalized
+        plans = a.float()[..., None, :].repeat(1, 1, horizon, self.frameskip)  # (..., T, f * 2)
+        if project is not None:
+            plans = project(plans)
+        end = self._path(plans, [x[:, None] for x in start])[..., -1, :]
+        inside = (torch.div(end, side, rounding_mode="floor") == cell).all(-1)
+        cells = torch.where(inside, score(plans).double(), torch.nan)
+        return cells.view(-1, n, n)
 
     def _path(self, action, start):
         """The agent's position after each env step, (..., T * frameskip, 2) px float64, under

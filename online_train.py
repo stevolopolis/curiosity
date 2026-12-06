@@ -16,7 +16,7 @@ disagree_ensemble).
 The run's logs (online/trajectory.py's format):
 - trajectory/steps<first>-<last>.npz: a row per loop step, TRAJECTORY_STEPS_PER_FILE a file: the
   states, actions, contacts, kicks and put-backs, the goal check and, with record_trajectory (on
-  by default), where CEM planned, its candidates, their scores and the plan;
+  by default), where CEM planned, its candidates, their scores, the plan and the score map;
 - at step 0, every eval.every steps and at the last: heldout/step<k>.npz, the loss terms on each
   stage's held-out segments, a row per segment model step, and the held-out latents' std and
   effective rank, to catch collapse; and a checkpoint in the released format, so plan.py loads
@@ -187,7 +187,7 @@ def main(cfg: OmegaConf):
     recorder, rows = None, []  # the CEM calls; the trajectory's rows not yet saved
     if hasattr(policy, "cem"):  # a policy without CEM plans no row
         recorder = CEMRecorder(env, preprocessor, frameskip, where, clip=not per_task,
-                               fields=cfg.record_trajectory)
+                               fields=cfg.record_trajectory, score_map=True)
         policy.cem.recorder = recorder
 
     config = OmegaConf.to_container(cfg, resolve=True)
