@@ -1102,7 +1102,7 @@ class _Video:
         """The legend's rows, by what the frames draw: each a list of (mark, label)."""
         a, col, rows = self.a, self.col, []
         mixed = col.mixed_horizons()
-        scale = "path: score percentile in " + ("its horizon" if mixed else "call")
+        scale = "path: " + ("percentile in horizon" if mixed else "score percentile in call")
         extra = [[(None, line)] for line in _wrap(
             "scores rank only against the same horizon's: one over a shorter horizon covers "
             "fewer steps" + ("; dashed: the horizon changes" if a.iterations else ""))] if mixed else []

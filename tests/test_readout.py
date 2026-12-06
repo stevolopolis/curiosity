@@ -879,7 +879,10 @@ def test_mixed_horizons_rank_within_their_own_horizon_and_the_legend_says_so(tmp
     assert R._percentile(col.score(0))[0].max() < 1.0  # pooled, the long horizon never tops
     video, _ = R.video(["x.gif", str(run), "--iterations"])
     labels = " ".join(label for row in video.rows for _, label in row)
-    assert "score percentile in its horizon" in labels and "dashed: the horizon changes" in labels
+    assert "path: percentile in horizon" in labels and "dashed: the horizon changes" in labels
+    mark = 8 + 80 + R._text_w("100", 0.36)  # where the scale row's label starts
+    assert all(mark + R._text_w(label, 0.4) <= R.SIZE - 4
+               for row in video.rows for m, label in row if m == "scale")
     plot = R._Plot(R.TOP, R.PH_SCORE, (1, ITERS), (-200.0, 10.0))
     img = video._score_chart(0, plot)
     cx = int(round((plot.col(1) + plot.col(2)) / 2))  # between iterations 1 and 2 (5 -> 3)
