@@ -1,5 +1,5 @@
 """Readouts of runs and evals from their logs: online/trajectory.py's npz files, read through its
-load and load_steps. Two groups, a subcommand each.
+load and load_steps. Three groups, a subcommand each.
 
 1. figure: the environment suite's figure, `<out>.png`: a column per environment, a curve per
    policy against the step, in six rows:
@@ -92,16 +92,42 @@ load and load_steps. Two groups, a subcommand each.
    writes the k-th of n near-equal frame ranges alone, for parallel jobs; ffmpeg's concat demuxer
    joins the parts' MP4s.
 
+3. results: one checkpoint's eval results per environment of one object, from the evals' rows
+   (`<policy>:<env>=<success npz>`; several of one policy are its seeds, pooled), to
+   <out>/<env>/: an episode's end state is its last row's last state, where the eval stopped (at
+   its success, else after its last replan); the success check (eval_state) passes it iff the
+   4-D norm of the agent's and the object's (x, y) to the goal is < 20 px and the object's angle,
+   the shortest arc, < 20 deg. The object's angle is also shown folded by its symmetry (the
+   video's: a square's to 0-45 deg; a grown square's, square_growing's past stage 0, raw).
+   1. end_distance.png: per policy, a dot per episode at its end state in three columns,
+      jittered: the object's and the agent's position error, px, log, on the left axis; the
+      object's angle error, folded, deg, on the right (its column shaded); green if the eval
+      counts the episode a success, gray if not; dashed, the tolerances, 20 px and 20 deg.
+   2. failure_causes.png: per policy, the share of its failed episodes that fail each test: the
+      object's position >= 20 px, its angle >= 20 deg (the raw shortest arc, as the env scores
+      it) and the agent's position >= 20 px, alone; they overlap, not stacked. The caption gives
+      the failures of the joint norm alone (each < 20 px, the 4-D norm >= 20 px).
+   3. latent_vs_distance.png: a panel per policy, a dot per env step of every episode (a row's
+      states 1.., as its state 0 repeats the previous row's last): x the distance to the goal in
+      the check's tolerances, max(4-D norm / 20 px, folded angle / 20 deg), 1 the success
+      boundary up to the fold; y the state's goal_latent_dist; both log. Evals without
+      goal_latent_dist are left out, a policy without any named in the caption.
+   `pending:<env>=<note>` adds a note to the env's captions, e.g. the seeds still to come. An
+   eval of more than one object is refused.
+
 usage (repo root, ts env):
   python analysis/readout.py figure <out> [<policy>:<env>=<run dir> ...]
       [released:<env>=<dir> ...] [oracle:<env>=<dir> ...] [pending:<env>=<note> ...]
   python analysis/readout.py video <out .mp4> <run dir | success .npz>[=<title>]
       [--goal] [--cem] [--chart contact|distance] [--steps <first>-<last>]
       [--window <loop steps>] [--scale <x>] [--crf <n>] [--part <k>/<n>]
+  python analysis/readout.py results <out dir> <policy>:<env>=<success npz> ...
+      [pending:<env>=<note> ...]
 """
 
 import argparse
 import sys
+import textwrap
 from pathlib import Path
 
 import cv2
@@ -158,6 +184,12 @@ LINE_OPACITY = 0.25  # a candidate path's opacity, a 1-px AA line
 DASH = 5, 9  # px, a dashed chart line's dash and gap, before its 2-px width's round caps
 KICK_STEPS = 25  # env steps a kick's border shows
 NO_CALL = "no CEM call yet: executed path"
+
+TOL = 20  # px and deg: the success check's position and angle tolerances (eval_state)
+SUCCEEDED, FAILED = "#00a03c", MUTED_HEX  # an episode's dot, by the eval's success
+CAUSES = {"object": ("object position ≥ 20 px", LINES[0]),
+          "angle": ("object angle ≥ 20° (shortest arc)", "#eda100"),
+          "agent": ("agent position ≥ 20 px", LINES["agent"])}  # a failure's test: label, colour
 
 
 def curves(run_dir):
@@ -728,11 +760,12 @@ def _distances(states, goal, periods):
     px; ("angle", i) each object's angle, degrees: the shortest arc folded by its symmetry period
     (periods[i], _period's): a square's to 0-45, a circle's raw though the env does not score
     it."""
-    st, goal = states.astype(np.float64), goal.astype(np.float64)
-    out = {"agent": np.linalg.norm(st[:, :2] - goal[:2], axis=1)}
+    st, goal = states.astype(np.float64), goal.astype(np.float64)  # goal: one, or one a state
+    out = {"agent": np.linalg.norm(st[:, :2] - goal[..., :2], axis=1)}
     for i, period in enumerate(periods):
-        out[i] = np.linalg.norm(st[:, 2 + 3 * i : 4 + 3 * i] - goal[2 + 3 * i : 4 + 3 * i], axis=1)
-        out[("angle", i)] = _fold(_angle_error(st[:, 4 + 3 * i], goal[4 + 3 * i]), period)
+        xy = slice(2 + 3 * i, 4 + 3 * i)
+        out[i] = np.linalg.norm(st[:, xy] - goal[..., xy], axis=1)
+        out[("angle", i)] = _fold(_angle_error(st[:, 4 + 3 * i], goal[..., 4 + 3 * i]), period)
     return out
 
 
@@ -1058,6 +1091,230 @@ def _video_main(argv):
     print(f"{a.out}: frames {lo}-{hi - 1} of {v.n}")
 
 
+def _end_errors(col, obj):
+    """An eval's errors at each episode's end state, its last row's last state, by episode, of
+    its one object obj (stage_world's): "object" and "agent", px, (x, y) to the goal; "joint",
+    px, the 4-D norm of both, the success check's position test; "angle", deg, the shortest arc,
+    its angle test; "folded", the arc folded by the object's symmetry (_fold); "success", the
+    eval's. Raises if the check on the end states is not the eval's success."""
+    t = col.t
+    last = np.flatnonzero(np.append(t["episode"][1:] != t["episode"][:-1], True))
+    assert len(last) == len(t["success"]), "an episode without rows"
+    end, goal = t["states"][last, -1].astype(np.float64), t["goal"][last].astype(np.float64)
+    d = _distances(end, goal, [_period(obj)])
+    e = {"object": d[0], "agent": d["agent"], "joint": np.hypot(d[0], d["agent"]),
+         "angle": _angle_error(end[:, 4], goal[:, 4]), "folded": d[("angle", 0)],
+         "success": t["success"][t["episode"][last]]}
+    if not np.array_equal((e["joint"] < TOL) & (e["angle"] < TOL), e["success"]):
+        raise ValueError("the success check on the end states is not the eval's success")
+    return e
+
+
+def _causes(e):
+    """Per failed episode of _end_errors e, the success check's tests it fails: "object" and
+    "agent", the position alone >= TOL px; "angle", the shortest arc, as the env scores it
+    (unfolded), >= TOL deg; "jointly", none of them, so the 4-D norm alone (>= TOL px, as
+    _end_errors checks the eval failed it)."""
+    fail = ~e["success"]
+    out = {k: e[k][fail] >= TOL for k in ("object", "angle", "agent")}
+    out["jointly"] = ~(out["object"] | out["angle"] | out["agent"])
+    return out
+
+
+def _step_points(col, obj):
+    """An eval's env steps, each once, (x, y): x the distance to the goal in the success check's
+    tolerances, max(4-D norm / TOL px, folded angle / TOL deg), 1 at its boundary up to the
+    fold; y the state's goal_latent_dist. A row's states 1.. alone: its state 0 repeats the
+    previous row's last (an episode's first row's is its start)."""
+    t, fs = col.t, col.fs
+    states = t["states"][:, 1:].reshape(-1, t["states"].shape[-1])
+    d = _distances(states, np.repeat(t["goal"], fs, axis=0), [_period(obj)])
+    x = np.maximum(np.hypot(d[0], d["agent"]) / TOL, d[("angle", 0)] / TOL)
+    return x, t["goal_latent_dist"][:, 1:].ravel()
+
+
+def _angle_text(obj):
+    """How the results figures show the object's angle error."""
+    period = _period(obj)
+    if period < 360:
+        return f"folded by its {period}-deg symmetry, 0-{period // 2}"
+    return "shortest arc" + (", unfolded: a grown square has no symmetry" if obj["grown"] else "")
+
+
+def _caption(fig, lines):
+    """The lines under the figure, each wrapped to its width."""
+    text = "\n".join(textwrap.fill(line, int(14 * fig.get_figwidth())) for line in lines)
+    fig.text(0.01, -0.01, text, ha="left", va="top", fontsize=7.5, color=MUTED_HEX)
+
+
+def _end_distance(errors, labels, obj, title, notes):
+    """Figure 1, the end states' errors (see the docstring); errors: {policy: _end_errors}."""
+    fig, ax = plt.subplots(figsize=(max(6.0, 1.6 + 1.3 * len(errors)), 4.4),
+                           layout="constrained")
+    fig.set_facecolor(SURFACE)
+    ax.set_facecolor(SURFACE)
+    right = ax.twinx()
+    rng = np.random.default_rng(0)  # the jitter
+    px = np.concatenate([e[k] for e in errors.values() for k in ("object", "agent")])
+    with np.errstate(divide="ignore"):  # a 0 px error: -inf, not drawn on log
+        ax.set_ylim(*10.0 ** np.array(_decades(np.log10(px))))
+    ax.set_yscale("log")
+    right.set_ylim(*_angle_range([_period(obj)]))
+    for k, e in enumerate(errors.values()):
+        x0 = 4 * k  # the policy's columns at x0, x0 + 1, x0 + 2
+        right.axvspan(x0 + 1.55, x0 + 2.45, color=GRID, alpha=0.6, lw=0, zorder=0)
+        for c, (key, axis) in enumerate((("object", ax), ("agent", ax), ("folded", right))):
+            x = x0 + c + rng.uniform(-0.3, 0.3, len(e[key]))
+            for won, colour in ((False, FAILED), (True, SUCCEEDED)):  # successes on top
+                axis.scatter(x[e["success"] == won], e[key][e["success"] == won], s=5,
+                             color=colour, alpha=0.6, lw=0)
+        ax.hlines(TOL, x0 - 0.45, x0 + 1.45, colors=INK_HEX, linestyles="--", lw=0.8)
+        right.hlines(TOL, x0 + 1.55, x0 + 2.45, colors=INK_HEX, linestyles="--", lw=0.8)
+    ax.set_xlim(-0.7, 4 * len(errors) - 1.3)
+    ax.set_xticks([4 * k + 1 for k in range(len(errors))], labels)
+    ax.set_xticks([4 * k + c for k in range(len(errors)) for c in range(3)],
+                  ["object", "agent", "angle"] * len(errors), minor=True)
+    ax.tick_params(axis="x", which="minor", labelsize=7, labelcolor=MUTED_HEX, length=0)
+    ax.tick_params(axis="x", which="major", labelsize=8, labelcolor=INK_HEX, length=0, pad=13)
+    for a in (ax, right):
+        a.tick_params(axis="y", labelsize=8, colors=MUTED_HEX)
+        for side in a.spines.values():
+            side.set_color(AXIS)
+    ax.set_ylabel("position error, px (log)", color=INK_HEX, fontsize=9)
+    right.set_ylabel(f"object angle error, deg\n({_angle_text(obj)})", color=INK_HEX,
+                     fontsize=9)
+    handles = [plt.Line2D([], [], ls="None", marker="o", ms=4, color=SUCCEEDED,
+                          label="succeeded"),
+               plt.Line2D([], [], ls="None", marker="o", ms=4, color=FAILED, label="failed"),
+               plt.Line2D([], [], ls="--", lw=0.8, color=INK_HEX,
+                          label="tolerance: 20 px (left), 20 deg (right)")]
+    ax.legend(handles=handles, loc="lower left", bbox_to_anchor=(0, 1), ncol=3, frameon=False,
+              fontsize=7.5, labelcolor=INK_HEX)
+    ax.set_title(f"{title}: each episode's errors at its end state", loc="left", fontsize=10,
+                 color=INK_HEX, pad=20)
+    _caption(fig, ["n: episodes, pooled over the seeds. Shaded: the angle column, right axis."]
+             + notes)
+    return fig
+
+
+def _failure_causes(errors, labels, title, notes):
+    """Figure 2, the failed episodes' tests (see the docstring); errors: {policy:
+    _end_errors}."""
+    fig, ax = plt.subplots(figsize=(max(6.0, 1.6 + 1.3 * len(errors)), 3.6),
+                           layout="constrained")
+    fig.set_facecolor(SURFACE)
+    ax.set_facecolor(SURFACE)
+    width, joint, ticks = 0.27, [], []
+    for k, ((policy, e), label) in enumerate(zip(errors.items(), labels)):
+        c, n = _causes(e), int((~e["success"]).sum())
+        for j, (cause, (text, colour)) in enumerate(CAUSES.items()):
+            ax.bar(k + (j - 1) * width, c[cause].mean() if n else 0.0, 0.92 * width,
+                   color=colour, label=text if k == 0 else None)
+        joint.append(f"{policy} {int(c['jointly'].sum())} of {n}")
+        ticks.append(f"{label}\n{n} failed")
+    ax.set_ylim(0, 1)
+    ax.yaxis.set_major_formatter(ticker.PercentFormatter(1))
+    ax.set_xticks(range(len(errors)), ticks)
+    ax.tick_params(labelsize=8, colors=MUTED_HEX, length=0)
+    ax.tick_params(axis="x", labelcolor=INK_HEX)
+    ax.grid(axis="y", color=GRID, linewidth=0.6)
+    ax.set_axisbelow(True)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    ax.set_ylabel("share of the failed episodes", color=INK_HEX, fontsize=9)
+    ax.legend(loc="lower left", bbox_to_anchor=(0, 1), ncol=3, frameon=False, fontsize=7.5,
+              labelcolor=INK_HEX)
+    ax.set_title(f"{title}: why the episodes failed", loc="left", fontsize=10, color=INK_HEX,
+                 pad=20)
+    _caption(fig, ["Each bar: the share of the policy's failed episodes that fail that test, "
+                   "alone; they overlap, not stacked. The angle: the env's shortest arc, "
+                   "unfolded.",
+                   "Failed on the joint norm alone (agent and object each < 20 px, the 4-D "
+                   "norm ≥ 20 px): " + ", ".join(joint) + "."] + notes)
+    return fig
+
+
+def _latent_vs_distance(points, labels, obj, title, notes):
+    """Figure 3, the latent distance against the distance to the goal (see the docstring);
+    points: {policy: (x, y)}, labels: {policy: its panel's title}."""
+    n = len(points)
+    fig, axes = plt.subplots(1, n, figsize=(0.6 + 2.6 * n, 3.2), sharex=True, sharey=True,
+                             squeeze=False, layout="constrained")
+    fig.set_facecolor(SURFACE)
+    for ax, (policy, (x, y)) in zip(axes[0], points.items()):
+        ax.set_facecolor(SURFACE)
+        ax.scatter(x, y, s=1.5, alpha=0.12, lw=0, rasterized=True,
+                   color=CATEGORICAL[ORDER.index(_parent(policy))])
+        ax.axvline(1, color=INK_HEX, lw=0.8, ls="--")
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+        ax.grid(color=GRID, linewidth=0.6)
+        ax.tick_params(labelsize=8, colors=MUTED_HEX)
+        ax.set_title(labels[policy], loc="left", fontsize=8, color=INK_HEX)
+    axes[0, 0].set_ylabel("goal_latent_dist", color=INK_HEX, fontsize=9)
+    fig.supxlabel("distance to goal: max(4-D norm / 20 px, angle / 20 deg)", color=INK_HEX,
+                  fontsize=9)
+    fig.suptitle(f"{title}: latent distance against the distance to goal, per env step",
+                 x=0.01, ha="left", fontsize=10, color=INK_HEX)
+    _caption(fig, [f"x: the distance to goal in the success check's tolerances, the angle "
+                   f"{_angle_text(obj)}. Dashed: x = 1, the success boundary (up to the fold). "
+                   f"Each env step once."] + notes)
+    return fig
+
+
+def results(out, args):
+    """The results figures of the arguments (<policy>:<env>=<success npz>, a policy's seeds
+    pooled; pending:<env>=<note>; see the docstring) to <out>/<env>/<figure>.png."""
+    envs = {}
+    for arg in args:
+        key, _, value = arg.partition("=")
+        policy, _, name = key.partition(":")
+        entry = envs.setdefault(name, {"evals": {}, "notes": []})
+        if policy == "pending":
+            entry["notes"].append(value)
+            continue
+        assert _parent(policy) in ORDER, f"{policy}: add it to ORDER"
+        col = _Column(value)
+        assert col.eval and col.env_cfg.name == name, f"{value}: not an eval of {name}"
+        world = stage_world(col.env_cfg, int(col.t["stage"][0]))["objects"]
+        if len(world) != 1:
+            raise ValueError(f"{value}: {len(world)} objects; results reads one-object evals")
+        entry["evals"].setdefault(policy, []).append((col, world[0]))
+    for name, entry in envs.items():
+        evals = entry["evals"]
+        steps = {col.checkpoint for seeds in evals.values() for col, _ in seeds}
+        objs = [obj for seeds in evals.values() for _, obj in seeds]
+        assert len(steps) == 1, f"{name}: evals of checkpoint steps {sorted(steps)}"
+        assert all(o == objs[0] for o in objs), f"{name}: evals of other worlds"
+        title = f"{name}, step {steps.pop()}"
+        errors, labels, points, panels = {}, [], {}, {}
+        for p, seeds in evals.items():
+            ends = [_end_errors(col, obj) for col, obj in seeds]
+            errors[p] = {k: np.concatenate([e[k] for e in ends]) for k in ends[0]}
+            labels.append(f"{p}\nn={len(errors[p]['success'])}, seed "
+                          f"{', '.join(str(col.seed) for col, _ in seeds)}")
+            latent = [(col, obj) for col, obj in seeds if "goal_latent_dist" in col.t]
+            if latent:  # the seeds' env steps, pooled
+                xs, ys = zip(*(_step_points(col, obj) for col, obj in latent))
+                points[p] = np.concatenate(xs), np.concatenate(ys)
+                panels[p] = (f"{p}, seed {', '.join(str(col.seed) for col, _ in latent)}\n"
+                             f"{len(points[p][0])} env steps of "
+                             f"{sum(len(col.episodes) for col, _ in latent)} episodes")
+        figures = {"end_distance": _end_distance(errors, labels, objs[0], title, entry["notes"]),
+                   "failure_causes": _failure_causes(errors, labels, title, entry["notes"])}
+        left_out = [p for p in evals if p not in points]
+        if points:
+            notes = ([f"Left out, no goal_latent_dist: {', '.join(left_out)}."] if left_out
+                     else []) + entry["notes"]
+            figures["latent_vs_distance"] = _latent_vs_distance(points, panels, objs[0], title,
+                                                                notes)
+        (Path(out) / name).mkdir(parents=True, exist_ok=True)
+        for kind, fig in figures.items():
+            fig.savefig(Path(out) / name / f"{kind}.png", dpi=150, bbox_inches="tight")
+            plt.close(fig)
+            print(f"wrote {Path(out) / name / kind}.png")
+
+
 def _angle_error(angle, goal):
     """The shortest arc from angle to goal, degrees, as the env's success check takes it."""
     return np.degrees(np.abs((goal - angle + np.pi) % (2 * np.pi) - np.pi))
@@ -1079,7 +1336,8 @@ def _fold(error, period):
 
 
 def main(argv):
-    commands = {"figure": lambda a: figure(a[0], a[1:]), "video": _video_main}
+    commands = {"figure": lambda a: figure(a[0], a[1:]), "video": _video_main,
+                "results": lambda a: results(a[0], a[1:])}
     if not argv or argv[0] not in commands:
         sys.exit(f"usage: readout.py {{{'|'.join(commands)}}} ...; see its docstring")
     commands[argv[0]](argv[1:])

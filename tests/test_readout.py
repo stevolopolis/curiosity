@@ -24,7 +24,10 @@
 4. --scale's frames keep even sides;
 5. an eval's angle plot: a curve per object, a square's error folded by its 90-deg symmetry to
    0-45, a grown square's the raw shortest arc, a circle's too, dashed, its dashes as long at
-   any density of states.
+   any density of states;
+6. results: each episode's errors at its end state, its last row's last state, and the success
+   check's tests each failed episode fails, the angle's on the raw arc; the latent figure's
+   points, each env step once, its x paired with its state's goal_latent_dist.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -596,6 +599,42 @@ def test_a_dashed_line_keeps_its_gaps_at_any_density():
         drawn = img[10, R.LEFT + 1 : R.LEFT + R.PW - 1, 0] > 127  # the line's row, end caps off
         runs = np.diff(np.flatnonzero(np.diff(drawn.astype(int))))  # dash and gap lengths, px
         assert len(runs) > 30 and runs.min() >= 4, (n, runs)
+
+
+def test_results_attribute_each_failed_episode_at_its_end_state(tmp_path):
+    """Five goals of two rows, every state far from the goal but each goal's last: one succeeds,
+    then one fails on the object's position, one on its angle (80 deg; folded, 10), one on the
+    agent's position, one on the 4-D norm alone (15 and 15 px)."""
+    table = _table(10, 2, reached=[1], eval_=True)  # goal: agent (256, 256), object (200, 200, 1)
+    table["states"][:] = (100, 100, 400, 400, 3, 0, 0)  # far, in every test
+    ends = [(261, 256, 205, 200, 1 + np.radians(10)), (256, 256, 230, 200, 1),
+            (256, 256, 200, 200, 1 + np.radians(80)), (281, 256, 200, 200, 1),
+            (271, 256, 215, 200, 1)]  # agent x, y; object x, y, angle
+    table["states"][1::2, -1, :5] = ends  # each goal's last row's last state
+    col = R._Column(str(_video_run(tmp_path / "a", table, eval_=True, max_iter=4)))
+    e = R._end_errors(col, {"shape": "square", "grown": []})
+    want = {"object": [5, 30, 0, 0, 15], "agent": [5, 0, 0, 25, 15], "angle": [10, 0, 80, 0, 0],
+            "folded": [10, 0, 10, 0, 0]}
+    assert all(np.allclose(e[k], v) for k, v in want.items())
+    assert e["success"].tolist() == [True, False, False, False, False]
+    causes = {k: v.tolist() for k, v in R._causes(e).items()}
+    assert causes == {"object": [True, False, False, False], "angle": [False, True, False, False],
+                      "agent": [False, False, True, False], "jointly": [False, False, False, True]}
+
+
+def test_results_latent_points_take_each_env_step_once(tmp_path):
+    """A row's state 0 repeats the previous row's last, so the points are each row's states 1..
+    alone: 5 rows of FS env steps, 25 points, each x beside its own state's latent distance."""
+    table = _table(5, 3, eval_=True)  # two goals; a state's agent x 100 + 2 per env step
+    e = FS * np.arange(5)[:, None] + np.arange(FS + 1)  # each state's env step from the first
+    table["goal_latent_dist"] = 1.0 + e  # state 0 repeats the last row's last, as the states do
+    col = R._Column(str(_video_run(tmp_path / "a", table, eval_=True, max_iter=4)))
+    x, y = R._step_points(col, {"shape": "square", "grown": []})
+    steps = e[:, 1:].ravel()
+    agent = np.hypot(100 + 2.0 * steps - 256, 100 - 256)  # px, to the goal's (256, 256)
+    joint = np.hypot(agent, np.hypot(100, 100))  # the object at (300, 300), its goal (200, 200)
+    assert y.tolist() == (1.0 + steps).tolist() and len(set(y.tolist())) == 25
+    assert np.allclose(x, np.maximum(joint, 90 - np.degrees(1)) / 20)  # its angle: 1 rad, folded
 
 
 def test_scaled_frames_keep_even_sides():
