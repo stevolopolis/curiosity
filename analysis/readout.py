@@ -85,16 +85,16 @@ load and load_steps. Two groups, a subcommand each.
      range the goal's angles, min to max, padded; where the eval holds goal_latent_dist, the
      latent distance to the goal per state on a third, log y over whole decades;
    - a legend, stacked to the chart's width.
-   The output is an MP4 (H.264, CRF 28, yuv420p), FPS frames a second. --part <k>/<n> writes
-   the k-th of n near-equal frame ranges alone, for parallel jobs; ffmpeg's concat demuxer joins
-   the parts' MP4s.
+   The output is an MP4 (H.264, CRF 28 or --crf, yuv420p), FPS frames a second. --part <k>/<n>
+   writes the k-th of n near-equal frame ranges alone, for parallel jobs; ffmpeg's concat demuxer
+   joins the parts' MP4s.
 
 usage (repo root, ts env):
   python analysis/readout.py figure <out> [<policy>:<env>=<run dir> ...]
       [released:<env>=<dir> ...] [oracle:<env>=<dir> ...] [pending:<env>=<note> ...]
   python analysis/readout.py video <out .mp4> <run dir | success .npz>[=<title>]
       [--goal] [--cem] [--chart contact|distance] [--steps <first>-<last>]
-      [--window <loop steps>] [--scale <x>] [--part <k>/<n>]
+      [--window <loop steps>] [--scale <x>] [--crf <n>] [--part <k>/<n>]
 """
 
 import argparse
@@ -137,7 +137,7 @@ LEVELS = {"released": ("released model (step 0)", dict(color=MUTED_HEX, lw=0.75,
                      dict(color=INK_HEX, lw=0.6, ls=(0, (5, 3))))}  # a level's label, style
 WINDOW = 100  # loop steps per point of the movement and contact rows
 
-FPS, CRF = 25, 28  # frames a second; the MP4's quality
+FPS, CRF = 25, 28  # frames a second; the MP4's default quality (--crf)
 SIZE = 320  # px, a panel's side and a chart's width
 ARENA_PX = 512  # px; the env draws at this size, then resizes to its render_size
 HEADER, TITLE = 40, 24  # px, the strips' heights: the header's two lines, the title
@@ -987,6 +987,7 @@ def _video_args(argv):
     p.add_argument("--steps", help="a run: the loop steps <first>-<last>")
     p.add_argument("--window", type=int, default=100, help="the contact chart's loop steps")
     p.add_argument("--scale", type=float, default=1.0, help="the output's size, of the full")
+    p.add_argument("--crf", type=int, default=CRF, help="the MP4's quality: lower is sharper")
     p.add_argument("--part", default="0/1", help="<k>/<n>: the k-th of n frame ranges alone")
     return p.parse_args(argv)
 
@@ -1010,11 +1011,11 @@ def _scaled(frames, scale):
         yield f if size == (w, h) else cv2.resize(f, size, interpolation=cv2.INTER_AREA)
 
 
-def _write(out, frames):
+def _write(out, frames, crf=CRF):
     """Write the frames to out as an MP4."""
     with imageio.get_writer(out, fps=FPS, codec="libx264", quality=None, pixelformat="yuv420p",
                             macro_block_size=2,
-                            ffmpeg_params=["-crf", str(CRF), "-movflags", "+faststart"]) as w:
+                            ffmpeg_params=["-crf", str(crf), "-movflags", "+faststart"]) as w:
         for frame in frames:
             w.append_data(frame)
 
@@ -1027,7 +1028,7 @@ def _video_main(argv):
     lo, hi = np.linspace(0, v.n, n + 1).round().astype(int)[k : k + 2]
     if hi <= lo:
         sys.exit(f"--part {a.part}: no frames, the video has {v.n}")
-    _write(a.out, _scaled(v.frames(lo, hi), a.scale))
+    _write(a.out, _scaled(v.frames(lo, hi), a.scale), a.crf)
     print(f"{a.out}: frames {lo}-{hi - 1} of {v.n}")
 
 
