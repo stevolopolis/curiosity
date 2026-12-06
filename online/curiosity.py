@@ -549,8 +549,9 @@ class ContactPredErrorPolicy(PredErrorPolicy):
     (contact.yaml's ContactPolicy), from the first chunk, counted across targets. Each contact
     phase starts a new push from where the agent stands. contact_first starts with contact
     instead of exploration; its default preserves the old order. Both phases' transitions join
-    the head's replay, and the loop's buffer, so the world model trains on both. With head_contact_only, the
-    head takes its Adam steps only at contact chunks' starts, on that same replay of both
+    the head's replay, and the loop's buffer, so the world model trains on both. With
+    head_contact_only, the head takes its Adam steps only at contact chunks' starts, on the
+    same replay of both
     phases; the estimates and the calibration of every transition are still taken. So the last
     contact transition, recorded at the next explore chunk's start, first trains the head at the
     next contact phase. Contact play ignores max_action, as the warm-up does: the cap binds the
