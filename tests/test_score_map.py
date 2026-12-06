@@ -8,7 +8,8 @@ path at the cell's centre.
   outside the arena or, at 5 model steps, past the cap, are NaN; uncapped, the far ones are not.
 - Each explorer's map value of a cell is minus the loss its own CEM gives that cell's plan in a
   call of its own, from the same start (the current frame and the policy's real frames before
-  it): prederror, disagree_ensemble, novelty and empowerment, at the plan config's 200 samples
+  it); the map of a chunk start CEM does not plan is the same, on a record not planned:
+  prederror, disagree_ensemble, novelty and empowerment, at the plan config's 200 samples
   and 5 model steps; at 300 samples, whose last batch of the map is padded; and at policy.cem's
   horizon of 100 env steps, 20 model steps, whose map spans 20.
 The world model is a tiny VWorldModel on the CPU (a linear encoder, a frame-causal linear
@@ -213,8 +214,15 @@ def test_a_cells_value_is_its_plans_cem_objective(name, samples, horizon):
     policy._project = policy._projection(env)  # as act sets it at the chunk start
     policy._plan(obs)
     assert scored[0].shape[2] == cem.horizon == (T if horizon is None else horizon // FRAMESKIP)
-    cells = recorder.pop()[0]["cem_score_map"]
+    record, = recorder.pop()
+    cells = record["cem_score_map"]
+    assert record["planned"] and "cem_pos" in record  # the plan's and the map's, one record
     assert cells.dtype == np.float16 and cells.shape == (SCORE_MAP_CELLS,) * 2
+    obs_0 = {k: v[None, None] for k, v in obs.items()}
+    cem.record_score_map(obs_0, obs_0, policy._project)  # as at a chunk CEM does not plan
+    record, = recorder.pop()
+    assert not record["planned"] and "cem_pos" not in record
+    assert np.array_equal(record["cem_score_map"], cells, equal_nan=True)
     finite = np.flatnonzero(np.isfinite(cells))
     assert len(finite) > 1000
     picks = np.random.default_rng(0).choice(finite, 3, replace=False)
@@ -222,7 +230,6 @@ def test_a_cells_value_is_its_plans_cem_objective(name, samples, horizon):
     alone = CEMRecorder(env, _preprocessor(), FRAMESKIP, lambda: (1, obs["proprio"][None]),
                         clip=True)
     cem.recorder = alone
-    obs_0 = {k: v[None, None] for k, v in obs.items()}
     for k in picks:  # the cell's plan as the first sample of a CEM call of its own: mu itself
         cem.plan(obs_0=obs_0, obs_g=obs_0, actions=scored[0][:, k].clone())
         own = stack(alone.pop())["cem_score"][0, 0, 0]
