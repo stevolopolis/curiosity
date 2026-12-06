@@ -2,6 +2,7 @@
 The real agent follows their recorded PD paths; proposals enter CEM with its normal cap/clip.
 """
 import copy
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -40,6 +41,10 @@ def test_sampler_does_not_step_physics_or_consume_live_rng_and_projects_correctl
         assert torch.equal(torch_rng, torch.get_rng_state())
         again, _ = HeuristicCandidates(contact, pre, 5, seed=0).sample(env, 5, True, 15)
         assert torch.equal(a, again)
+        live = copy.deepcopy(contact)  # same seed: the proposals must not replay its pushes
+        mine = HeuristicCandidates(contact, pre, 5, seed=0).contact
+        assert [live._new_push(env)["start"].tolist() for _ in range(3)] != [
+            mine._new_push(env)["start"].tolist() for _ in range(3)]
         radial = pre.denormalize_actions(a[0, :32].reshape(32, -1, 2))
         assert torch.allclose(radial, radial[:, :1].expand_as(radial), atol=1e-7)
         direction = radial[:, 0] / radial[:, 0].norm(dim=-1, keepdim=True)
@@ -94,3 +99,83 @@ def test_recorded_sources_round_trip_and_mix_with_older_calls():
         assert table["cem_source"].dtype == np.uint8
     finally:
         env.close()
+
+
+def test_routing_with_geometry_taken_once_matches_routing_from_the_env():
+    """The sampler takes the blocks' geometry once per call; the live contact policy takes it at
+    each step. Both must route the same: the cache changes speed, not paths."""
+    from online.policies import _approach, _obstacles
+    env, _, _ = _fixture()
+    try:
+        env.update_env({"objects": [{"shape": "square"}, {"shape": "circle"}]})
+        env.prepare(0, np.array([140, 256, 256, 256, 0, 300, 350, 0, 0, 0], np.float32))
+        cached = _obstacles(env)
+        rng = np.random.default_rng(0)
+        for agent, start in rng.uniform(20, 492, size=(300, 2, 2)):
+            assert np.array_equal(_approach(env, agent, start, 35),
+                                  _approach(env, agent, start, 35, cached))
+    finally:
+        env.close()
+
+
+def _drive(initial, dns_k, chunks=6):
+    """PredErrorPolicy (the toy world model of test_prederror_stats) exploring over a real PushT
+    env's geometry for chunks chunks: the env actions, and each scored batch's source labels
+    (None where the planner passed none)."""
+    from test_prederror_stats import _obs, _wm
+    from datasets.pusht_dset import PROPRIO_MEAN, PROPRIO_STD
+    from online.curiosity import PredErrorPolicy
+    from online.stream import model_segment
+    from utils import aggregate_dct
+    env, _, _ = _fixture()
+    torch.manual_seed(0)
+    policy = PredErrorPolicy(
+        wm=_wm(), preprocessor=Preprocessor(ACTION_MEAN, ACTION_STD, None, None, PROPRIO_MEAN,
+                                            PROPRIO_STD, lambda x: x),
+        frameskip=5, action_dim=10, seed=0, plan_cfg="adajepa_plan_cem_pushobj.yaml",
+        hidden=16, replay_size=2000, min_replay=3, train_steps=1, batch_size=256, lr=1e-3,
+        warmup=0, cem={"dns_k": dns_k},
+        contact={"_target_": "online.policies.ContactPolicy", "approach_speed": 35,
+                 "push_speed": 20, "push_len": [40, 120], "lateral": 20, "wall_margin": 80},
+        initial_candidates=initial)
+    sources = []
+    policy.cem.recorder = SimpleNamespace(
+        record=lambda g, a, loss, **kw: sources.append(kw.get("source")),
+        planned=lambda *a: None)
+    pos, buffer, actions = np.array([256.0, 256.0]), ([], []), []
+    try:
+        for _ in range(chunks):
+            frames = [_obs(pos)]
+            for _ in range(5):
+                actions.append(policy.act(env, frames[-1]))  # the sampler reads env's geometry
+                pos = np.clip(pos + 100 * actions[-1], 0, 511)
+                frames.append(_obs(pos))
+            obs, act = model_segment(policy.preprocessor, aggregate_dct(frames),
+                                     np.stack(actions[-5:]), 5)
+            buffer[0].append(obs)
+            buffer[1].append(act)
+            policy.observe(*buffer)
+    finally:
+        env.close()
+    return np.stack(actions), sources, dict(policy.cem.cost)
+
+
+@pytest.mark.parametrize("dns_k", [None, 3])
+def test_an_enabled_policy_records_the_proposals_in_each_calls_first_iteration_only(dns_k):
+    """End to end through PredErrorPolicy: off, no source is recorded; on, each CEM call's first
+    iteration holds 32 radial and 32 contact-rule proposals after mu's slot, later iterations
+    none; the budget is the same, and the random draws before CEM are untouched."""
+    off_actions, off_sources, off_cost = _drive(None, dns_k)
+    on_actions, on_sources, on_cost = _drive({"radial_directions": 16, "contact_samples": 32},
+                                             dns_k)
+    assert off_sources and all(s is None for s in off_sources)
+    calls = len(on_sources) // 10
+    assert calls == len(off_sources) // 10 == 3  # chunks 4-6 plan, 10 iterations each
+    for c in range(calls):
+        first, *rest = on_sources[10 * c: 10 * (c + 1)]
+        assert first.shape == (1, 200) and first[0, 0] == 0
+        assert first[0, 1:].tolist() == [1] * 32 + [2] * 32 + [0] * 135
+        assert not any(s.any() for s in rest)
+    assert on_cost["candidates"] == off_cost["candidates"] and on_cost["calls"] == 3
+    assert np.array_equal(on_actions[:15], off_actions[:15])  # the random chunks 1-3
+    assert not np.array_equal(on_actions[15:], off_actions[15:])  # proposals change the plans

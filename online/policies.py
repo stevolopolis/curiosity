@@ -360,21 +360,32 @@ def wall_shift(verts):
     return np.maximum(WALLS[0] - verts.min(0), 0) + np.minimum(WALLS[1] - verts.max(0), 0)
 
 
-def _approach(env, agent, start, speed):
+def _obstacles(env):
+    """The blocks' geometry _approach routes around, as they stand now: the agent's radius, each
+    block's footprint grown by it, its centre and its outline points."""
+    agent_r = _agent_radius(env)
+    return {"agent_r": agent_r,
+            "footprints": [pymunk_to_shapely(b, b.shapes).buffer(agent_r) for b in env.blocks],
+            "centres": [_block_centre(b) for b in env.blocks],
+            "vertices": [_block_vertices(b) for b in env.blocks]}
+
+
+def _approach(env, agent, start, speed, obstacles=None):
     """The agent's PD-target displacement (px) toward start, at most speed px, orbiting the
     block where the straight line would touch it. Of several in the way (the pushed one or
     another), the nearest, with every block the agent cannot pass between: footprints closer
-    than its diameter."""
-    agent_r = _agent_radius(env)
-    footprints = [pymunk_to_shapely(b, b.shapes).buffer(agent_r) for b in env.blocks]
+    than its diameter. obstacles: _obstacles(env), taken once by a caller whose blocks stay put
+    over many calls; None takes it now."""
+    o = obstacles if obstacles is not None else _obstacles(env)
+    agent_r, footprints = o["agent_r"], o["footprints"]
     line = LineString([agent, start])
     in_way = [i for i, f in enumerate(footprints) if line.intersects(f)]
     target = start
     if in_way:  # orbit the nearest block in the way, with its neighbours, toward the start
         nearest = min(in_way, key=lambda i: footprints[i].distance(Point(agent)))
-        group = [env.blocks[i] for i in _touching(footprints, nearest)]
-        c = np.mean([_block_centre(b) for b in group], axis=0)
-        verts = np.concatenate([_block_vertices(b) for b in group])
+        group = _touching(footprints, nearest)
+        c = np.mean([o["centres"][i] for i in group], axis=0)
+        verts = np.concatenate([o["vertices"][i] for i in group])
         radius = np.max(np.linalg.norm(verts - c, axis=1)) + agent_r + 5
         ang = np.arctan2(agent[1] - c[1], agent[0] - c[0])
         to_start = np.arctan2(start[1] - c[1], start[0] - c[0]) - ang

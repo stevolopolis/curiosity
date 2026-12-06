@@ -1,0 +1,17 @@
+# @package _global_
+# Hanqi's heuristic-candidates arm (2026-12-06), on DNS k3 as he chose ("use the DNS (skip
+# standard CEM since we know DNS is better)"): the capped 10k prederror recipe of the fresh DNS
+# runs (explorers_capped_three_seeds/prederror with policy.cem.dns_k=3), its CEM's first
+# iteration seeded with 32 radial and 32 contact-rule proposals (prederror_heuristic.yaml). The
+# environment and seed come from the command line: environment=<name> seed=0.
+defaults:
+  - /experiment/explorers_capped_three_seeds/prederror
+  - override /policy: prederror_heuristic
+  - _self_
+
+policy:
+  name: prederror_heuristic_dns  # labels and the run dir only
+  cem:
+    dns_k: 3
+wandb:
+  group: codex-exp-heuristic-candidates

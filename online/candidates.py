@@ -11,7 +11,10 @@ import copy
 import numpy as np
 import torch
 
-from online.policies import ARENA, ARENA_MARGIN, _approach, _clip_norm
+from online.policies import ARENA, ARENA_MARGIN, _approach, _clip_norm, _obstacles
+
+
+CANDIDATE_STREAM = 0x68657572  # the proposals' RNG stream, apart from the live contact policy's
 
 
 class HeuristicCandidates:
@@ -21,7 +24,9 @@ class HeuristicCandidates:
                 or not isinstance(contact_samples, int) or contact_samples < 1):
             raise ValueError("radial_directions and contact_samples must be positive integers")
         self.contact = copy.deepcopy(contact)  # never consume the live contact policy's RNG
-        self.contact.rng = np.random.default_rng(seed)
+        # A stream of its own: the live contact policy draws default_rng(seed), so the same seed
+        # would make these proposals repeat the live controller's push draws.
+        self.contact.rng = np.random.default_rng([seed, CANDIDATE_STREAM])
         self.preprocessor, self.frameskip = preprocessor, frameskip
         self.radial_directions, self.contact_samples = radial_directions, contact_samples
         self.count = 2 * radial_directions + contact_samples
@@ -35,7 +40,8 @@ class HeuristicCandidates:
         speeds = np.array([self.contact.push_speed, self.contact.approach_speed])
         radial = (directions[:, None] * speeds[None, :, None]).reshape(-1, 2)
         radial = np.repeat(radial[:, None], steps, axis=1) / env.action_scale
-        contact = np.stack([self._contact_path(env, steps, clip, max_action)
+        obstacles = _obstacles(env)  # the blocks stay put in every proposal: route once
+        contact = np.stack([self._contact_path(env, steps, clip, max_action, obstacles)
                             for _ in range(self.contact_samples)])
         actions = torch.from_numpy(np.concatenate([radial, contact])).float()
         actions = self.preprocessor.normalize_actions(actions)
@@ -43,7 +49,7 @@ class HeuristicCandidates:
         source = torch.tensor([1] * len(radial) + [2] * len(contact), dtype=torch.uint8)[None]
         return actions, source
 
-    def _contact_path(self, env, steps, clip, max_action):
+    def _contact_path(self, env, steps, clip, max_action, obstacles):
         push = self.contact._new_push(env)  # the same object/direction/offset/length rules
         start, direction = push["start"], push["d"]
         pos, vel = np.array(env.agent.position), np.array(env.agent.velocity)
@@ -59,7 +65,8 @@ class HeuristicCandidates:
                 target = np.clip(start + progress * direction, *ARENA)
                 displacement = _clip_norm(target - pos, self.contact.push_speed)
             else:
-                displacement = _approach(env, pos, start, self.contact.approach_speed)
+                displacement = _approach(env, pos, start, self.contact.approach_speed,
+                                         obstacles)
             if max_action is not None:
                 displacement = _clip_norm(displacement, max_action)
             target = pos + displacement
