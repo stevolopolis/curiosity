@@ -1203,7 +1203,7 @@ class PushTEnv(gym.Env):
             raise ValueError(f"Unknown shape type: {shape}")
 
 
-PERIODS = (np.pi / 2, 2 * np.pi / 3, np.pi)  # the turns block_symmetry tries, finest first
+_PERIODS = (np.pi / 2, 2 * np.pi / 3, np.pi)  # try the finest turn first
 
 
 def block_polygons(obj):
@@ -1222,13 +1222,13 @@ def block_polygons(obj):
 @functools.lru_cache(maxsize=None)
 def block_symmetry(shape, grown=()):
     """An object's rotational symmetry, from its outline (block_polygons' of {shape, grown};
-    grown: its triangles as tuples): the finest of PERIODS (rad) by which the outline turns into
+    grown: its triangles as tuples): the finest of _PERIODS (rad) by which the outline turns into
     itself about its area centroid, the one point such a turn keeps, and that centroid (body
     frame, px, rounded to 1e-6 px, so a centre at the origin is the origin itself); else none,
     (2 pi, the origin). e.g. a square's (pi / 2, (0, 0)), a Z's (pi, (20, 0))."""
     outline = unary_union([sg.Polygon(p) for p in block_polygons({"shape": shape, "grown": grown})])
     centre = outline.centroid
-    for period in PERIODS:
+    for period in _PERIODS:
         turned = rotate(outline, period, origin=centre, use_radians=True)
         if outline.symmetric_difference(turned).area < 1e-9 * outline.area:
             return period, tuple(float(v) + 0.0 for v in np.round((centre.x, centre.y), 6))
