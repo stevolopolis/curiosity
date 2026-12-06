@@ -546,8 +546,8 @@ class ContactPredErrorPolicy(PredErrorPolicy):
     the replay holds min_replay transitions, then CEM) with contact_chunks chunks of contact play
     (contact.yaml's ContactPolicy), from the first chunk, counted across targets. Each contact
     phase starts a new push from where the agent stands. contact_first starts with contact
-    instead of exploration; its default preserves the old order. Both phases' transitions join the head's
-    replay, and the loop's buffer, so the world model trains on both. With head_contact_only, the
+    instead of exploration; its default preserves the old order. Both phases' transitions join
+    the head's replay, and the loop's buffer, so the world model trains on both. With head_contact_only, the
     head takes its Adam steps only at contact chunks' starts, on that same replay of both
     phases; the estimates and the calibration of every transition are still taken. So the last
     contact transition, recorded at the next explore chunk's start, first trains the head at the
@@ -567,8 +567,8 @@ class ContactPredErrorPolicy(PredErrorPolicy):
         self.contact_first = contact_first
 
     def _contact_chunk(self, chunk):
-        """Select contact chunks, resetting the push at each contact phase's start.
-        contact_first rotates the same cycle so chunk 0 begins the contact phase."""
+        """Select contact chunks, dropping the push made before exploration moved the agent.
+        Reset at each contact phase's start. contact_first rotates the cycle to start there."""
         offset = self.explore_chunks if self.contact_first else 0
         phase = (chunk + offset) % (self.explore_chunks + self.contact_chunks)
         if phase == self.explore_chunks:
