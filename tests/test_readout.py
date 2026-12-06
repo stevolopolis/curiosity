@@ -21,7 +21,9 @@
    frame's step alone, so parts rendered apart match the whole's frames bit for bit; a goal the
    eval counts as success shows the badge in all its frames, a failed one in none;
 3. an eval's latent distance to its goal on a third plot, per state of the goal's slot;
-4. --scale's frames keep even sides.
+4. --scale's frames keep even sides;
+5. an eval's angle plot: a curve per object, a square's error folded by its 90-deg symmetry to
+   0-45, a grown square's the raw shortest arc, a circle's too, dashed.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -247,6 +249,7 @@ def _bands(ax):
 
 
 SQUARE = OmegaConf.to_container(OmegaConf.load(ENV_DIR / "square.yaml"))
+SQUARE_CIRCLE = OmegaConf.to_container(OmegaConf.load(ENV_DIR / "square_circle.yaml"))
 RENDER = R._Column.render  # unpatched, as each video's recorder wraps it
 
 
@@ -272,12 +275,13 @@ def _table(n, episode_len, reached=(), kicks=(), x0=100, eval_=False):
     return table
 
 
-def _video_run(path, table, eval_=False, reset="never", max_iter=None, cem=None):
-    """A square world's run dir of 200 loop steps configured: its config, and the table as its
-    trajectory (as an eval's success/step10.npz: that file's path; with max_iter, a variant's
-    that sets it); cem: {row: its cem_* fields}."""
+def _video_run(path, table, eval_=False, reset="never", max_iter=None, cem=None,
+               environment=SQUARE):
+    """A run dir of 200 loop steps configured, in a square world or environment's: its config,
+    and the table as its trajectory (as an eval's success/step10.npz: that file's path; with
+    max_iter, a variant's that sets it); cem: {row: its cem_* fields}."""
     (path / ".hydra").mkdir(parents=True)
-    cfg = {"seed": 0, "steps": 200, "policy": {"name": "contact"}, "environment": SQUARE,
+    cfg = {"seed": 0, "steps": 200, "policy": {"name": "contact"}, "environment": environment,
            "reset": reset}
     (path / ".hydra" / "config.yaml").write_text(yaml.safe_dump(cfg))
     env = {"name": "pushobj", "args": [], "kwargs": {"with_velocity": True, "with_target": True}}
@@ -518,9 +522,9 @@ def test_an_evals_latent_distance_draws_on_a_third_plot(tmp_path, monkeypatch):
     table["goal_latent_dist"] = 1 + 10.0 * np.arange(6)[:, None] + np.arange(FS + 1)  # row, state
     lines, line = [], R._Plot.line
 
-    def record(plot, img, x, v, colour):
+    def record(plot, img, x, v, *args):
         lines.append((plot.y0, np.asarray(v, np.float64).tolist()))
-        return line(plot, img, x, v, colour)
+        return line(plot, img, x, v, *args)
 
     monkeypatch.setattr(R._Plot, "line", record)
     y0 = R.TOP + R.PH_DIST + R.GAP + R.PH_ANGLE + R.GAP  # the third plot's
@@ -538,6 +542,47 @@ def test_an_evals_latent_distance_draws_on_a_third_plot(tmp_path, monkeypatch):
             for g in range(2)]
     assert np.allclose(drawn["with"], np.log10(want)) and drawn["without"] == []
     assert heights["with"] - heights["without"] == R.GAP + R.PH_LATENT
+
+
+def test_a_squares_angle_error_folds_by_its_symmetry():
+    """A square looks the same every 90 deg: its angle error, the shortest arc, folds to 0-45; a
+    circle's and a grown square's (square_growing's at stage 1) stay the arc."""
+    turns = np.array([0, 30, 60, 90, 135, 180, -60, 405])  # deg, from the goal's angle
+    world = [stage_world(SQUARE_GROWING, 0)["objects"][0], {"shape": "circle", "grown": []},
+             stage_world(SQUARE_GROWING, 1)["objects"][0]]
+    states, goal = np.zeros((len(turns), 13)), np.zeros(13)
+    goal[4::3] = 1.0  # the objects' goal angles, rad
+    states[:, 4::3] = 1.0 + np.radians(turns)[:, None]
+    dist = R._distances(states, goal, [R._period(o) for o in world])
+    arcs = [0, 30, 60, 90, 135, 180, 60, 45]
+    assert np.allclose(dist[("angle", 0)], [0, 30, 30, 0, 45, 0, 30, 45])
+    assert np.allclose(dist[("angle", 1)], arcs) and np.allclose(dist[("angle", 2)], arcs)
+
+
+def test_a_two_object_evals_angle_plot_draws_a_curve_per_object(tmp_path, monkeypatch):
+    """A square and a circle: the angle plot, 0-180 deg, draws a curve per object in its colour,
+    the circle's dashed (the env does not score it), the square's solid and folded."""
+    table = _table(6, 3, eval_=True)  # the square 1 rad from its goal angle: 57.3 deg, folded 32.7
+    for k, circle in (("states", (400, 400, 0)), ("goal", (400, 400, 2)),
+                      ("start", (400, 400, 0))):  # the circle 2 rad from its goal angle
+        v = table[k]
+        table[k] = np.concatenate([v[..., :5], np.broadcast_to(circle, (*v.shape[:-1], 3)),
+                                   v[..., 5:]], -1).astype(v.dtype)
+    run = _video_run(tmp_path / "a", table, eval_=True, max_iter=4, environment=SQUARE_CIRCLE)
+    curves, line = [], R._Plot.line
+
+    def record(plot, img, x, v, colour, *dashed):
+        if plot.y0 == R.TOP + R.PH_DIST + R.GAP:  # the angle plot's
+            curves.append((plot.ys, colour, any(dashed), np.round(v, 1).tolist()))
+        return line(plot, img, x, v, colour, *dashed)
+
+    monkeypatch.setattr(R._Plot, "line", record)
+    video, _ = R.video(["x.mp4", str(run), "--chart", "distance"])
+    list(video.frames(0, 21))  # goal 0's slot
+    circle, square = R._rgb(R.LINES[1]), R._rgb(R.LINES[0])
+    assert curves == [((0, 180), circle, True, [114.6] * 21),
+                      ((0, 180), square, False, [32.7] * 21)]
+    assert [(("dashed", 1), "circle's angle: not scored")] in video.rows
 
 
 def test_scaled_frames_keep_even_sides():

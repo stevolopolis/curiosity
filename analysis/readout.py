@@ -81,9 +81,12 @@ load and load_steps. Two groups, a subcommand each.
      configured steps (its config's steps), drawn from the run's start up to the frame's state
      alone, so parts rendered apart join into one video; --chart distance (evals),
      the distance to the goal over the goal's slot: the agent's and each object's (x, y), px, on
-     one plot, and each object's angle but a circle's, degrees, shortest arc, on another, its
-     range the goal's angles, min to max, padded; where the eval holds goal_latent_dist, the
-     latent distance to the goal per state on a third, log y over whole decades;
+     one plot, and each object's angle, degrees, on another: the shortest arc, folded by the
+     object's rotational symmetry (SYMMETRY: a square looks the same every 90 deg, so its arc
+     folds to 0-45; a square grown on keeps its arc), a circle's raw and dashed, as the env does
+     not score it; y from 0 to 45 with folded squares alone, else to 180; where the eval holds
+     goal_latent_dist, the latent distance to the goal per state on a third, log y over whole
+     decades;
    - a legend, stacked to the chart's width.
    The output is an MP4 (H.264, CRF 28 or --crf, yuv420p), FPS frames a second. --part <k>/<n>
    writes the k-th of n near-equal frame ranges alone, for parallel jobs; ffmpeg's concat demuxer
@@ -148,6 +151,7 @@ INK, MUTED, HALO, ORANGE = (11, 11, 11), (82, 81, 78), (255, 255, 255), (235, 10
 GREEN, RED, BORDER = (0, 160, 60), (220, 30, 30), 4  # the reached goal's, a kick's border; px
 BADGE = 4, 20  # px, the success badge's margin from the frame's top right, its side
 LINES = {"agent": "#2a78d6", 0: "#e34948", 1: "#6250d6"}  # the distance lines, by object
+SYMMETRY = {"square": 90}  # deg, a shape's rotational symmetry period; others 360: the raw arc
 RAMP = np.array([[253, 226, 207], [248, 172, 128], [244, 114, 48], [196, 74, 14],
                  [122, 40, 4]], np.float64)  # the candidates' one-hue ramp, light to dark (RGB)
 LINE_OPACITY = 0.25  # a candidate path's opacity, a 1-px AA line
@@ -569,11 +573,13 @@ class _Plot:
             _text(img, s, y + 15, 0.34, MUTED, min(round(x - _text_w(s, 0.34) / 2),
                                                    SIZE - _text_w(s, 0.34) - 2))
 
-    def line(self, img, x, v, colour):
+    def line(self, img, x, v, colour, dashed=False):
         ok = np.isfinite(v)
-        pts = np.stack([self.px(np.asarray(x)[ok]), self.py(v[ok])], -1)
-        cv2.polylines(img, [np.round(pts * 16).astype(np.int32)], False, colour, 2,
-                      cv2.LINE_AA, 4)
+        pts = np.round(np.stack([self.px(np.asarray(x)[ok]), self.py(v[ok])], -1) * 16)
+        lines = [pts]
+        if dashed:  # every other run of 3 segments
+            lines = [pts[k : k + 4] for k in range(0, len(pts) - 1, 6)]
+        cv2.polylines(img, [p.astype(np.int32) for p in lines], False, colour, 2, cv2.LINE_AA, 4)
 
     def cursor(self, img, x, x0):
         """A 1-px ink column at x across the plot area, the chart's 0 at img's column x0."""
@@ -688,14 +694,10 @@ def _contact_curves(col, i0, i1, window):
         return ((c[e] - c[lo]) / (e - lo)[:, None]).T  # NaN at the table's first state
 
 
-def _angle_range(angles):
-    """The angle plot's y range, shared by the columns: their angles' min to max, padded by 5%
-    of it (at least 0.5 deg) and rounded out to whole degrees; 0-180 without an angle."""
-    if not angles:
-        return 0.0, 180.0
-    lo, hi = min(a.min() for a in angles), max(a.max() for a in angles)
-    pad = max(0.05 * (hi - lo), 0.5)
-    return float(np.floor(lo - pad)), float(np.ceil(hi + pad))
+def _angle_range(periods):
+    """The angle plot's y range: 0 to the largest error the objects' curves reach, half their
+    largest symmetry period (_period): 45 deg for squares alone, else 180."""
+    return 0.0, max(periods) / 2
 
 
 def _decades(logs):
@@ -708,15 +710,16 @@ def _decades(logs):
     return lo, max(float(np.ceil(v.max())), lo + 1)
 
 
-def _distances(states, goal, objects):
+def _distances(states, goal, periods):
     """Per series, the distance from each state to the goal: "agent" and each object's (x, y),
-    px; ("angle", i) each object's angle but a circle's, degrees, shortest arc."""
+    px; ("angle", i) each object's angle, degrees: the shortest arc folded by its symmetry period
+    (periods[i], _period's): a square's to 0-45, a circle's raw though the env does not score
+    it."""
     st, goal = states.astype(np.float64), goal.astype(np.float64)
     out = {"agent": np.linalg.norm(st[:, :2] - goal[:2], axis=1)}
-    for i, shape in enumerate(objects):
+    for i, period in enumerate(periods):
         out[i] = np.linalg.norm(st[:, 2 + 3 * i : 4 + 3 * i] - goal[2 + 3 * i : 4 + 3 * i], axis=1)
-        if shape != "circle":
-            out[("angle", i)] = _angle_error(st[:, 4 + 3 * i], goal[4 + 3 * i])
+        out[("angle", i)] = _fold(_angle_error(st[:, 4 + 3 * i], goal[4 + 3 * i]), period)
     return out
 
 
@@ -749,6 +752,10 @@ def _mark(img, mark, x, y):
     if mark in ("green", "red"):  # a border's swatch
         _box(img, y - 10, x, 14, 22, GREEN if mark == "green" else RED, 3)
         return x + 28
+    if isinstance(mark, tuple):  # an object's dashed angle line, ("dashed", object)
+        for x0 in range(x, x + 18, 7):
+            img[y - 5 : y - 3, x0 : x0 + 4] = _rgb(LINES[mark[1]])
+        return x + 22
     if mark is not None:  # a distance series' line
         img[y - 5 : y - 3, x : x + 18] = _rgb(LINES[mark])
         return x + 22
@@ -760,8 +767,9 @@ class _Video:
 
     def __init__(self, col, args):
         self.col, self.a, self.fs = col, args, col.fs
-        stage_ = int(col.t["stage"][0])  # the shapes the charts name: the first row's
-        self.objects = [o["shape"] for o in stage_world(col.env_cfg, stage_)["objects"]]
+        world = stage_world(col.env_cfg, int(col.t["stage"][0]))["objects"]  # the first row's
+        self.objects = [o["shape"] for o in world]  # the shapes the charts name
+        self.periods = [_period(o) for o in world]  # deg, each object's angle's fold
         self.y_panels = HEADER + TITLE
         self.rows = self._legend_rows()
         legend = 6 + 16 * len(self.rows) if self.rows else 0
@@ -808,6 +816,8 @@ class _Video:
         elif a.chart == "distance":
             rows += [[("agent", "agent"), *enumerate(self.objects)],
                      [(None, "distance to goal (angle: own plot)")]]
+            rows += [[(("dashed", i), f"{o}'s angle: not scored")]
+                     for i, o in enumerate(self.objects) if o == "circle"]
         if a.goal:
             rows.append([(None, "orange: the goal"), ("green", "goal reached")])
         if col.kicks[-1]:
@@ -854,15 +864,16 @@ class _Video:
         img = np.full((self.y_legend - self.y_chart, SIZE, 3), 255, np.uint8)
         pd, pa, *pl = plots
         pd.axes(img, "distance to goal, px", (0, pd.ys[1] / 2, pd.ys[1]))
-        angled = [i for i, o in enumerate(self.objects) if o != "circle"]
-        label = f" ({self.objects[angled[0]]})" if len(self.objects) > 1 and angled else ""
+        folds = [f"{o}: folded to 0-{p // 2}"
+                 for o, p in dict.fromkeys(zip(self.objects, self.periods)) if p < 360]
+        label = f" ({'; '.join(folds)})" if folds else ""
         pa.axes(img, "angle to goal, deg" + label, (pa.ys[0], sum(pa.ys) / 2, pa.ys[1]))
         x = np.arange(self.S + 1)
         for i in reversed(range(len(self.objects))):
             pd.line(img, x, dist[i], _rgb(LINES[i]))
         pd.line(img, x, dist["agent"], _rgb(LINES["agent"]))
-        for i in angled:
-            pa.line(img, x, dist[("angle", i)], _rgb(LINES[i]))
+        for i in reversed(range(len(self.objects))):  # a circle's dashed: the env ignores it
+            pa.line(img, x, dist[("angle", i)], _rgb(LINES[i]), self.objects[i] == "circle")
         for p in pl:
             p.axes(img, "latent distance to goal", np.arange(p.ys[0], p.ys[1] + 1), "log")
             p.line(img, x, latent, INK)
@@ -960,11 +971,11 @@ class _Video:
                 base, plots = self.base.copy(), []
                 if self.a.chart == "distance":
                     dist = _distances(np.stack([col.t["states"][i, j] for i, j in picks]),
-                                      col.t["goal"][r[0]], self.objects)
+                                      col.t["goal"][r[0]], self.periods)
                     top = max(d.max() for k, d in dist.items() if not isinstance(k, tuple))
-                    angles = [d for k, d in dist.items() if isinstance(k, tuple)]
                     plots = [_Plot(TOP, PH_DIST, (0, S), (0, max(50.0, 50 * np.ceil(top / 50)))),
-                             _Plot(TOP + PH_DIST + GAP, PH_ANGLE, (0, S), _angle_range(angles))]
+                             _Plot(TOP + PH_DIST + GAP, PH_ANGLE, (0, S),
+                                   _angle_range(self.periods))]
                     latent = None
                     if "goal_latent_dist" in col.t:
                         with np.errstate(divide="ignore"):  # a 0 distance: -inf, not drawn
@@ -983,7 +994,9 @@ def _video_args(argv):
     p.add_argument("input", help="<run dir | success .npz>[=<title>]")
     p.add_argument("--goal", action="store_true", help="the goal, its border, the reach count")
     p.add_argument("--cem", action="store_true", help="the CEM candidates and the plan")
-    p.add_argument("--chart", choices=("contact", "distance"), help="the bottom row")
+    p.add_argument("--chart", choices=("contact", "distance"),
+                   help="the chart: a run's contact ratios, or an eval's distance and angle to "
+                        "its goal (a square's angle folded to 0-45 deg, a circle's dashed)")
     p.add_argument("--steps", help="a run: the loop steps <first>-<last>")
     p.add_argument("--window", type=int, default=100, help="the contact chart's loop steps")
     p.add_argument("--scale", type=float, default=1.0, help="the output's size, of the full")
@@ -1035,6 +1048,21 @@ def _video_main(argv):
 def _angle_error(angle, goal):
     """The shortest arc from angle to goal, degrees, as the env's success check takes it."""
     return np.degrees(np.abs((goal - angle + np.pi) % (2 * np.pi) - np.pi))
+
+
+def _period(obj):
+    """An object's rotational symmetry period, deg, from stage_world's {shape, grown}: its
+    shape's (SYMMETRY) while nothing has grown on it, else 360 (none: a grown square's outline
+    has lost its square's symmetry)."""
+    return 360 if obj["grown"] else SYMMETRY.get(obj["shape"], 360)
+
+
+def _fold(error, period):
+    """An angle error e (_angle_error's, 0-180 deg) folded by a symmetry period p (_period's):
+    the arc to the nearest pose that looks the same, min(e mod p, p - e mod p), 0 to p / 2; a
+    square's 0-45; p = 360 keeps the arc."""
+    m = np.mod(error, period)
+    return np.minimum(m, period - m)
 
 
 def main(argv):
