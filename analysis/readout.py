@@ -1265,7 +1265,7 @@ class _Video:
         t = self.col.t
         if "cem_horizon" in t:
             return t["cem_horizon"][k]
-        return np.full(self.iters, t["cem_pos"].shape[2])
+        return np.full(self.iters, t["cem_pos"].shape[-2])  # (calls, iters, samples, T, 2)
 
     def _score_chart(self, k, plot):
         """Call k's score per iteration: best, elites' mean and median, no cursor."""

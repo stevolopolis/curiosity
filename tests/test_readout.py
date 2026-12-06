@@ -698,3 +698,12 @@ def test_the_latent_plots_follow_the_frames_env_step(tmp_path, monkeypatch):
     np.savez(other, **{**dict(np.load(other)), "eval_sha256": "0" * 64})
     with pytest.raises(ValueError, match="another eval"):
         R.video(["x.gif", str(ev), "--chart", "distance", "--latents", str(other)])
+
+
+def test_a_call_without_cem_horizon_has_its_record_width_every_iteration(tmp_path):
+    """A standard run records no cem_horizon: each iteration's horizon is cem_pos's T (5 model
+    steps here), not its samples (40)."""
+    run = _video_run(tmp_path / "run", _recorded(_table(6, 6)), policy=PREDERROR)
+    video, _ = R.video(["x.gif", str(run), "--iterations"])
+    k = int(video.col.cem[video.calls[0]])
+    assert "cem_horizon" not in video.col.t and video._horizons(k).tolist() == [FS] * ITERS
