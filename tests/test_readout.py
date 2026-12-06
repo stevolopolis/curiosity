@@ -26,8 +26,9 @@
    0-45, a grown square's the raw shortest arc, a circle's too, dashed, its dashes as long at
    any density of states;
 6. results: each episode's errors at its end state, its last row's last state, and the success
-   check's tests each failed episode fails, the angle's on the raw arc; the latent figure's
-   points, each env step once, its x paired with its state's goal_latent_dist.
+   check's tests each failed episode fails, by the symmetric rule (a square's angle folded); the
+   latent figure's points, each env step once, its x from its own state and goal, beside its
+   state's goal_latent_dist.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -602,19 +603,19 @@ def test_a_dashed_line_keeps_its_gaps_at_any_density():
 
 
 def test_results_attribute_each_failed_episode_at_its_end_state(tmp_path):
-    """Five goals of two rows, every state far from the goal but each goal's last: one succeeds,
-    then one fails on the object's position, one on its angle (80 deg; folded, 10), one on the
-    agent's position, one on the 4-D norm alone (15 and 15 px)."""
+    """Five goals of two rows, every state far from the goal but each goal's last, checked by the
+    symmetric rule (a square's angle folded by 90 deg): one succeeds 80 deg off (folded, 10),
+    then one fails on the object's position (80 deg off, folded within), one on its angle (30),
+    one on the agent's position, one on the 4-D norm alone (15 and 15 px)."""
     table = _table(10, 2, reached=[1], eval_=True)  # goal: agent (256, 256), object (200, 200, 1)
     table["states"][:] = (100, 100, 400, 400, 3, 0, 0)  # far, in every test
-    ends = [(261, 256, 205, 200, 1 + np.radians(10)), (256, 256, 230, 200, 1),
-            (256, 256, 200, 200, 1 + np.radians(80)), (281, 256, 200, 200, 1),
-            (271, 256, 215, 200, 1)]  # agent x, y; object x, y, angle
-    table["states"][1::2, -1, :5] = ends  # each goal's last row's last state
+    off = 1 + np.radians([80, 30])  # the object's angle 80 and 30 deg from its goal's
+    ends = [(261, 256, 205, 200, off[0]), (256, 256, 230, 200, off[0]),
+            (256, 256, 200, 200, off[1]), (281, 256, 200, 200, 1), (271, 256, 215, 200, 1)]
+    table["states"][1::2, -1, :5] = ends  # each goal's last row's last state: agent, object
     col = R._Column(str(_video_run(tmp_path / "a", table, eval_=True, max_iter=4)))
     e = R._end_errors(col, {"shape": "square", "grown": []})
-    want = {"object": [5, 30, 0, 0, 15], "agent": [5, 0, 0, 25, 15], "angle": [10, 0, 80, 0, 0],
-            "folded": [10, 0, 10, 0, 0]}
+    want = {"object": [5, 30, 0, 0, 15], "agent": [5, 0, 0, 25, 15], "folded": [10, 10, 30, 0, 0]}
     assert all(np.allclose(e[k], v) for k, v in want.items())
     assert e["success"].tolist() == [True, False, False, False, False]
     causes = {k: v.tolist() for k, v in R._causes(e).items()}
