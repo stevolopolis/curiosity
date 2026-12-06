@@ -138,13 +138,20 @@ def _drive(initial, dns_k, chunks=6):
         contact={"_target_": "online.policies.ContactPolicy", "approach_speed": 35,
                  "push_speed": 20, "push_len": [40, 120], "lateral": 20, "wall_margin": 80},
         initial_candidates=initial)
-    sources = []
+    sources, batches = [], []
     policy.cem.recorder = SimpleNamespace(
-        record=lambda g, a, loss, **kw: sources.append(kw.get("source")),
+        record=lambda g, a, loss, **kw: sources.append(kw.get("source"))
+        or batches.append(a.clone()),
         planned=lambda *a: None)
-    pos, buffer, actions = np.array([256.0, 256.0]), ([], []), []
+    pos, buffer, actions, expected = np.array([256.0, 256.0]), ([], []), [], None
     try:
-        for _ in range(chunks):
+        for chunk in range(chunks):
+            if chunk == 3 and initial is not None:  # the first CEM chunk: move the agent, so
+                # the proposals must read where it stands at plan time, not where it started
+                env.prepare(0, np.array([330, 180, 256, 256, 0, 0, 0], np.float32))
+                fresh = HeuristicCandidates(copy.deepcopy(policy.contact), policy.preprocessor,
+                                            5, 0, **initial)
+                expected = fresh.sample(env, policy.cem.horizon, False, None)[0]
             frames = [_obs(pos)]
             for _ in range(5):
                 actions.append(policy.act(env, frames[-1]))  # the sampler reads env's geometry
@@ -157,7 +164,7 @@ def _drive(initial, dns_k, chunks=6):
             policy.observe(*buffer)
     finally:
         env.close()
-    return np.stack(actions), sources, dict(policy.cem.cost)
+    return np.stack(actions), sources, dict(policy.cem.cost), batches, expected
 
 
 @pytest.mark.parametrize("dns_k", [None, 3])
@@ -165,9 +172,11 @@ def test_an_enabled_policy_records_the_proposals_in_each_calls_first_iteration_o
     """End to end through PredErrorPolicy: off, no source is recorded; on, each CEM call's first
     iteration holds 32 radial and 32 contact-rule proposals after mu's slot, later iterations
     none; the budget is the same, and the random draws before CEM are untouched."""
-    off_actions, off_sources, off_cost = _drive(None, dns_k)
-    on_actions, on_sources, on_cost = _drive({"radial_directions": 16, "contact_samples": 32},
-                                             dns_k)
+    off_actions, off_sources, off_cost, _, _ = _drive(None, dns_k)
+    on_actions, on_sources, on_cost, batches, expected = _drive(
+        {"radial_directions": 16, "contact_samples": 32}, dns_k)
+    # the first call's proposals are the ones drawn from the agent's pose at plan time
+    assert torch.equal(batches[0][:, 1:65], expected.to(batches[0].dtype))
     assert off_sources and all(s is None for s in off_sources)
     calls = len(on_sources) // 10
     assert calls == len(off_sources) // 10 == 3  # chunks 4-6 plan, 10 iterations each

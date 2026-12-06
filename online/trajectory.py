@@ -74,6 +74,10 @@ objects; the shapes are a row's):
 - cem_dns (iters, samples) float32: the score a diversity search ranked on (NaN where it made
   none); cem_carried (iters, samples) bool: a candidate carried into the iteration from an
   earlier one; only where the planner passes them;
+- cem_source (iters, samples) uint8: where a heuristic population seeded the call, each
+  candidate's source in the first iteration (0 search, 1 radial push, 2 contact rule; slot 0 is
+  the mean), 0 in every later iteration: not ancestry. Only where the planner passes it; stack
+  gives 0 to the planned rows of calls without it;
 - cem_plan (T, frameskip * 2) float32: the plan returned, normalized; NaN past its length;
 - cem_plan_path (T * frameskip, 2) float32 px: its agent position after each env step; NaN past
   the plan's end.
