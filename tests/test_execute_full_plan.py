@@ -84,21 +84,24 @@ def _put_back(policy, buffer):
     policy.observe(*buffer)
 
 
-def _chunks(policy, n, event=None, at=None, probe=None):
-    """n chunks of the policy, each env action moving the agent 100 px per unit, each chunk into
-    the buffer observe reads after it, the event instead after chunk at; probe(policy, obs)
-    after each chunk start: the chunks' env actions, (n, FRAMESKIP, 2), and per chunk the
-    policy's state at its first env step. policy.proprio is the agent's, as where() reads it."""
+def _chunks(policy, n, event=None, at=None, probe=None, env=None):
+    """n chunks of the policy, each env action moving the agent 100 px per unit (env.agent, the
+    projection's, too), each chunk into the buffer observe reads after it, the event instead
+    after chunk at; probe(policy, obs) after each chunk start: the chunks' env actions, (n,
+    FRAMESKIP, 2), and per chunk the policy's state at its first env step. policy.proprio is the
+    agent's, as where() reads it."""
     pos, actions, seen, buffer = np.array([256.0, 256.0]), [], [], ([], [])
     for chunk in range(n):
         policy.chunk, frames = chunk, []
         for e in range(FRAMESKIP):
             frames.append(_obs(pos))
             policy.proprio = frames[-1]["proprio"][None]
-            actions.append(policy.act(None, frames[-1]))  # no arena clip nor cap: no env read
-            pos = np.clip(pos + 100 * actions[-1], 0, 511)
-            if e == 0 and probe is not None:
+            actions.append(policy.act(env, frames[-1]))  # env None: no arena clip nor cap
+            if e == 0 and probe is not None:  # the agent still where the chunk starts
                 probe(policy, frames[-1])
+            pos = np.clip(pos + 100 * actions[-1], 0, 511)
+            if env is not None:
+                env.agent.position = tuple(pos)
             if e == 0:
                 memory = getattr(policy, "_frames", None)
                 seen.append({"frames": 0 if memory is None else len(memory),
@@ -145,18 +148,18 @@ def test_each_chunk_start_still_learns(name):
     assert torch.equal(executed, planned[: len(executed)])
 
 
-def _recorder(policy):
-    """A recorder of the policy's CEM calls and maps, as online_train.py's: where() the chunk
-    and the agent's proprio."""
-    return CEMRecorder(_env((256.0, 256.0), (0.0, 0.0)), policy.preprocessor, FRAMESKIP,
-                       lambda: (policy.chunk, policy.proprio), clip=False)
+def _recorder(policy, env):
+    """A recorder of the policy's CEM calls and maps in env, as online_train.py's: where() the
+    chunk and the agent's proprio."""
+    return CEMRecorder(env, policy.preprocessor, FRAMESKIP,
+                       lambda: (policy.chunk, policy.proprio), clip=policy.arena_clip)
 
 
 def _plans_map(policy, obs):
     """The map _plan records from the policy's state at this chunk start, its own effects
     undone: CEM's draws (fork_rng), the memo and the recorder's records."""
     recorder, memo = policy.cem.recorder, policy._memo
-    policy.cem.recorder = _recorder(policy)
+    policy.cem.recorder = _recorder(policy, recorder.env)
     with torch.random.fork_rng(devices=[]):
         policy._plan(obs)
     record, = policy.cem.recorder.pop()
@@ -168,23 +171,30 @@ def _plans_map(policy, obs):
 @pytest.mark.parametrize("name", EXPLORERS)
 def test_every_chunk_start_after_the_warm_up_records_its_own_map(name):
     """Each chunk start from the warm-up's end records one map, planned or not; a chunk without
-    a CEM call records the map _plan would record from its state: the chunk's frame, novelty's
-    memory and prederror's head after it, the real frames before it."""
-    policy = _policy(name)
-    policy.cem.recorder, records, alone = _recorder(policy), [], []
+    a CEM call records the map _plan would record from its state, under the 50 px cap and the
+    arena clip from where the agent stands: the chunk's frame, novelty's memory and prederror's
+    head after it, the newest real frames, encoded under the current encoder."""
+    policy, env = _policy(name), _env((256.0, 256.0), (0.0, 0.0))
+    policy.arena_clip, policy.max_action = True, 50.0  # as online_train.py passes them
+    policy.cem.recorder, records, alone = _recorder(policy, env), [], []
 
     def probe(policy, obs):
         records.append(policy.cem.recorder.pop())
-        if records[-1] and not records[-1][0]["planned"]:
-            alone.append((records[-1][0]["cem_score_map"], _plans_map(policy, obs)))
+        if not records[-1] or records[-1][0]["planned"]:
+            return
+        if getattr(policy, "_hist", None) is not None:  # the rollout's real frames, refreshed
+            (obs_h, act_h), (z_h, a_h) = policy._hist, policy.cem.hist
+            z = policy.wm.encode_obs(obs_h)
+            assert all(torch.equal(z_h[k], z[k]) for k in z) and torch.equal(a_h, act_h)
+        alone.append((records[-1][0]["cem_score_map"], _plans_map(policy, obs)))
 
-    _chunks(policy, N + 2 * H, probe=probe)
+    _chunks(policy, N + 2 * H, probe=probe, env=env)
     assert [len(r) for r in records] == [0] * N + [1] * 2 * H  # one record per chunk start
     assert [r[0]["planned"] for r in records[N:]] == ([True] + [False] * (H - 1)) * 2
     assert len(alone) == 2 * (H - 1)
     for cells, planned in alone:
-        assert cells.shape == (SCORE_MAP_CELLS,) * 2 and np.isfinite(cells).all()  # unclipped
-        assert np.array_equal(cells, planned)
+        assert cells.shape == (SCORE_MAP_CELLS,) * 2 and np.isfinite(cells).any()
+        assert np.array_equal(cells, planned, equal_nan=True)
 
 
 @pytest.mark.parametrize("event, replans", [(_target, False), (_jump, True), (_put_back, True)],
