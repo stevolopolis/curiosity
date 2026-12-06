@@ -593,6 +593,13 @@ def test_the_footer_names_the_planner_in_model_steps(tmp_path):
     dns = _video_run(tmp_path / "dns", _recorded(_table(4, 4)), policy={**PREDERROR,
                                                                          "cem": {"dns_k": 3}})
     assert R._Column(str(dns)).planner() == "CEM: DNS search, k 3"
+    # the arms' configs (#77) write every key, the unused ones null: a null names nothing
+    fixed = _video_run(tmp_path / "fixed", _recorded(_table(4, 4)), policy={**PREDERROR, "cem": {
+        "horizon": 100, "horizon_schedule": None, "dns_k": None}})
+    assert R._Column(str(fixed)).planner() == "CEM: horizon 20 model steps"
+    none = _video_run(tmp_path / "none", _recorded(_table(4, 4)), policy={**PREDERROR, "cem": {
+        "horizon": None, "horizon_schedule": None, "dns_k": None}})
+    assert R._Column(str(none)).planner() == "standard CEM"
 
 
 def test_a_contact_run_says_it_plans_with_no_exploration_cem(tmp_path):

@@ -813,6 +813,7 @@ class _Column:
         if "plan_cfg" not in pol:
             return None
         extra = OmegaConf.to_container(pol.get("cem") or OmegaConf.create({}), resolve=True)
+        extra = {k: v for k, v in extra.items() if v is not None}  # null: that setting is off
         if not extra:
             return "standard CEM"
         words = []  # its horizons are env steps, as sub_planner's; shown in model steps
