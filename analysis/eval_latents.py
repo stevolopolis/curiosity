@@ -20,12 +20,16 @@ of a goal with n replans, the rows' own timestamps; nothing is interpolated.
 
 Where the eval's rows hold goal_latent_dist (#72's column: the planner's objective_fn_last,
 alpha-weighted, per state), visual_mse + alpha * proprio_mse must reproduce it (alpha: the
-eval's plan_cfg's objective.alpha): within REL of it, else the script stops; its largest
-relative gap per goal is kept (NaN without the column).
+eval's plan_cfg's objective.alpha): within REL of it plus ABS at every env step, else the
+script stops; per goal its largest relative and absolute gaps are kept (NaN without the column).
+ABS is there because the eval encodes on the GPU and this script on the CPU: their float32
+encoders differ by ~1e-4 absolute (at most 2.1e-4 over 4 tuning runs' 40 goals, 2026-12-06),
+which near the goal (a distance ~0.01) is over 1e-3 relative. A wrong frame, step or alpha
+misses by far more.
 
 Out (npz): per goal given, in order, its env steps' rows: episode (the goal id), env_step,
 visual_mse, proprio_mse (float64), state (D,) float32; and fields: goals, parity_max_abs (per
-goal), objective_max_rel (per goal), alpha, ckpt (path), ckpt_sha256, ckpt_step, eval_file,
+goal), objective_max_rel, objective_max_abs (per goal), alpha, ckpt (path), ckpt_sha256, ckpt_step, eval_file,
 eval_sha256, run_dir, commit (this repo's HEAD), definition.
 
 usage (repo root, ts env; CPU is enough, ~1 s a frame; TORCH_HOME must hold the DINOv2 hub copy
@@ -52,6 +56,7 @@ from online.trajectory import load  # noqa: E402
 
 TOL = 1e-3  # px: a replayed state against the recorded one
 REL = 1e-3  # relative gap allowed to the eval's own goal_latent_dist (float32 against float64)
+ABS = 5e-4  # plus this absolute gap: GPU against CPU float32 encoders
 DEFINITION = ("current observation vs goal observation, frozen eval checkpoint encoder; "
               "mean over latent dims of the squared difference, visual and proprio apart "
               "(confirmed by Hanqi, 2026-12-05)")
@@ -110,14 +115,16 @@ def eval_alpha(eval_file):
 
 
 def objective_gap(table, rows, mse, alpha):
-    """The largest relative gap of visual + alpha * proprio to the rows' goal_latent_dist, over
-    the goal's env steps; NaN where the rows have no such column."""
+    """visual + alpha * proprio against the rows' goal_latent_dist over the goal's env steps:
+    (the largest relative gap, the largest absolute gap, whether every step is within
+    REL * |theirs| + ABS); (NaN, NaN, True) where the rows have no such column."""
     if "goal_latent_dist" not in table:
-        return float("nan")
+        return float("nan"), float("nan"), True
     d = table["goal_latent_dist"]
     theirs = np.concatenate([d[rows[0]]] + [d[r][1:] for r in rows[1:]]).astype(np.float64)
-    ours = mse["visual"] + alpha * mse["proprio"]
-    return float(np.max(np.abs(ours - theirs) / np.maximum(np.abs(theirs), 1e-12)))
+    gap = np.abs(mse["visual"] + alpha * mse["proprio"] - theirs)
+    rel = gap / np.maximum(np.abs(theirs), 1e-12)
+    return float(rel.max()), float(gap.max()), bool((gap <= REL * np.abs(theirs) + ABS).all())
 
 
 def _sha256(path):
@@ -180,24 +187,26 @@ def main(argv):
             raise ValueError(f"goal {g}: the replay's states miss the rows' by {diff} px")
         parity.append(diff)
         mse = latent_mse(wm, pre, obses, goal_obs(sim, table, rows), a.device)
-        gap = objective_gap(table, rows, mse, alpha)
-        if gap > REL:
+        gap, gap_abs, ok = objective_gap(table, rows, mse, alpha)
+        if not ok:
             raise ValueError(f"goal {g}: visual + {alpha} * proprio misses the eval's "
-                             f"goal_latent_dist by {gap:.2e} (relative)")
-        gaps.append(gap)
+                             f"goal_latent_dist by more than {REL} relative + {ABS} "
+                             f"(largest: {gap:.2e} relative, {gap_abs:.2e} absolute)")
+        gaps.append((gap, gap_abs))
         n = len(states)
         out["episode"].append(np.full(n, g, np.int32))
         out["env_step"].append(np.arange(n, dtype=np.int32))
         out["visual_mse"].append(mse["visual"])
         out["proprio_mse"].append(mse["proprio"])
         out["state"].append(states.astype(np.float32))
-        print(f"goal {g}: {n} env steps, parity {diff:.2e} px, objective gap {gap:.1e}, visual mse "
+        print(f"goal {g}: {n} env steps, parity {diff:.2e} px, objective gap {gap:.1e} rel {gap_abs:.1e} abs, visual mse "
               f"{mse['visual'][0]:.4g} -> {mse['visual'][-1]:.4g}, proprio mse "
               f"{mse['proprio'][0]:.4g} -> {mse['proprio'][-1]:.4g}")
     fields = {k: np.concatenate(v) for k, v in out.items()}
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     np.savez(a.out, **fields, goals=np.asarray(goals, np.int32),
-             parity_max_abs=np.asarray(parity), objective_max_rel=np.asarray(gaps), alpha=alpha,
+             parity_max_abs=np.asarray(parity), objective_max_rel=np.asarray([r for r, _ in gaps]),
+             objective_max_abs=np.asarray([b for _, b in gaps]), alpha=alpha,
              ckpt=str(ckpt), ckpt_sha256=_sha256(ckpt),
              ckpt_step=step, eval_file=str(Path(a.eval_file).resolve()),
              eval_sha256=_sha256(a.eval_file), run_dir=str(Path(a.run_dir).resolve()),

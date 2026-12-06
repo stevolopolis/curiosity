@@ -95,7 +95,8 @@ def test_latent_mse_is_the_objectives_components_and_zero_at_the_goal():
 
 def test_the_components_reproduce_the_evals_goal_latent_dist_and_a_changed_one_fails():
     """#72's goal_latent_dist (objective_fn_last at plan_cfg's alpha, per state of each row)
-    against visual + alpha * proprio; alpha read from the eval's plan_cfg (default: 1)."""
+    against visual + alpha * proprio, within REL relative plus ABS absolute; alpha read from the
+    eval's plan_cfg (default: 1)."""
     sim = _sim()
     table = _eval_table(sim)
     rows = L.goal_rows(table, 7)
@@ -111,8 +112,14 @@ def test_the_components_reproduce_the_evals_goal_latent_dist_and_a_changed_one_f
         dist = create_objective_fn(alpha, 2, "last")(z, {k: v.expand_as(z[k]) for k, v in
                                                          zg.items()}).numpy().astype(np.float32)
     table["goal_latent_dist"] = np.stack([dist[r * FS : (r + 1) * FS + 1] for r in range(3)])
-    assert L.objective_gap(table, rows, mse, alpha) < 1e-5
-    table["goal_latent_dist"][1, 3] *= 1.01  # negative control: one state's value off by 1%
-    assert L.objective_gap(table, rows, mse, alpha) == pytest.approx(0.01 / 1.01, rel=1e-3)
+    rel, gap, ok = L.objective_gap(table, rows, mse, alpha)
+    assert rel < 1e-5 and ok
+    v = float(table["goal_latent_dist"][1, 3])
+    table["goal_latent_dist"][1, 3] = v + 0.9 * (L.REL * v + L.ABS)  # inside the tolerance
+    assert L.objective_gap(table, rows, mse, alpha)[2]
+    table["goal_latent_dist"][1, 3] = v + 2 * (L.REL * v + L.ABS)  # negative control: outside
+    rel, gap, ok = L.objective_gap(table, rows, mse, alpha)
+    assert not ok and gap == pytest.approx(2 * (L.REL * v + L.ABS), rel=1e-2)
     del table["goal_latent_dist"]
-    assert np.isnan(L.objective_gap(table, rows, mse, alpha))
+    rel, gap, ok = L.objective_gap(table, rows, mse, alpha)
+    assert np.isnan(rel) and np.isnan(gap) and ok
