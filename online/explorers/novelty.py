@@ -20,15 +20,11 @@ seed), its chunk starts joining the memory; then it plans with CEM. In a never-r
 No heads and no training: the signal is the world model's encoder and predictor alone.
 """
 
-from pathlib import Path
-
 import hydra
 import torch
-from omegaconf import OmegaConf
 
 from online.explorers.base import _ChunkPolicy
-from online.explorers.curiosity import _PredictionScoreCEM
-from plan import DummyWandbRun
+from online.explorers.curiosity import _PredictionScoreCEM, _score_cem
 
 _ENCODE_FRAMES = 128  # frames per encoder call, as PredErrorPolicy's store encodes them (#21)
 
@@ -37,8 +33,8 @@ class NoveltyPolicy(_ChunkPolicy):
     """Contact play for the first `warmup` steps, then CEM maximizing the novelty summed over the
     rollout, replanned from the current frame at each chunk start and warm-started from the
     unexecuted tail, as GoalPolicy runs it.
-    The CEM is the plan config's sub_planner, with its horizon in model steps. online_train.py
-    calls observe after every chunk."""
+    The CEM is the plan config's sub_planner, with policy.cem's keys, its horizon in model steps
+    (_score_cem). online_train.py calls observe after every chunk."""
 
     def __init__(
         self,
@@ -53,25 +49,14 @@ class NoveltyPolicy(_ChunkPolicy):
         contact,
         arena_clip=False,
         max_action=None,
+        cem=None,
         **kwargs,
     ):
         super().__init__(preprocessor, frameskip, arena_clip, max_action)
-        path = Path(__file__).resolve().parents[2] / "conf" / plan_cfg
-        plan = OmegaConf.load(path).planner
-        sub = OmegaConf.to_container(plan.sub_planner)
-        del sub["target"]
-        sub["horizon"] //= frameskip  # env steps -> model steps, as GoalPolicy gets it
-        self.cem = _PredictionScoreCEM(
-            self._score,
-            wm=wm,
-            action_dim=action_dim,
-            preprocessor=preprocessor,
-            evaluator=None,
-            wandb_run=DummyWandbRun(),
-            log_filename=None,
-            **sub,
+        self.cem, self.reuse_actions = _score_cem(
+            _PredictionScoreCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem,
+            score_fn=self._score,
         )
-        self.reuse_actions = plan.reuse_actions
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
         self.wm = wm
         self.k = k

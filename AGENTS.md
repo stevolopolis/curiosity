@@ -77,7 +77,9 @@ and merged like any other change.
       error of the transition recorded at the chunk's start beside the head's estimate of it
       before training on it). Their CEM, novelty's and empowerment's (`_ScoreCEM` and its
       subclasses) replay each rollout from a CUDA graph on a GPU, captured once per input shape
-      (`_rollout`).
+      (`_rollout`). Each is the plan config's sub_planner with the keys `policy.cem` overrides
+      (`_score_cem`), e.g. `+policy.cem.horizon=100` (env steps, a multiple of frameskip)
+      `+policy.cem.var_scale=4`; the eval's CEM keeps the plan config's.
     - `empowerment.py`: `EmpowermentPolicy`, CEM maximizing the model's empowerment summed over
       the rollout: per step, the Gaussian-channel capacity from the action to the predicted next
       token, by water-filling on its exact Jacobian, under the warm-up's one-step error as

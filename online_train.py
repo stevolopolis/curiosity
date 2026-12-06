@@ -56,6 +56,7 @@ from omegaconf import OmegaConf
 
 from online.environment import clear_change, load, put_back, stage_world, to_prepare, validate
 from online.explorers.base import clip_to_arena
+from online.explorers.curiosity import _ScoreCEM
 from online.prediction_eval import heldout_losses
 from online.stream import model_segment, probe_segments, stream_targets
 from online.trajectory import (
@@ -178,6 +179,8 @@ def main(cfg: OmegaConf):
         arena_clip=not per_task,  # the loop clips each action into the arena (clip_to_arena)
         max_action=cfg.max_action,  # px: the planning policies' cap (cap_projection)
     )
+    if "cem" in cfg.policy and not isinstance(getattr(policy, "cem", None), _ScoreCEM):
+        raise ValueError(f"policy.cem: {cfg.policy.name} has no exploration CEM to override")
 
     def where():
         """The loop step in progress and the agent's proprio as the env runs from it, at a CEM

@@ -176,11 +176,13 @@ class _CuriosityPolicy(_ChunkPolicy):
         contact,
         arena_clip=False,
         max_action=None,
+        cem=None,
         **kwargs,
     ):
         super().__init__(preprocessor, frameskip, arena_clip, max_action)
         self.cem, self.reuse_actions = _score_cem(
-            _ScoreCEM, self._score, wm, preprocessor, frameskip, action_dim, plan_cfg
+            _ScoreCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem,
+            score_fn=self._score,
         )
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
         self.warmup = warmup
@@ -440,11 +442,13 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
         contact,
         arena_clip=False,
         max_action=None,
+        cem=None,
         **kwargs,
     ):
         super().__init__(preprocessor, frameskip, arena_clip, max_action)
         self.cem, self.reuse_actions = _score_cem(
-            _WindowScoreCEM, self._score, wm, preprocessor, frameskip, action_dim, plan_cfg
+            _WindowScoreCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem,
+            score_fn=self._score,
         )
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
         self.warmup = warmup
@@ -538,25 +542,35 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
         return torch.stack([self.wm.visual_prop(p).flatten(1) for p in preds]).var(dim=0).mean(-1)
 
 
-def _score_cem(cem_class, score_fn, wm, preprocessor, frameskip, action_dim, plan_cfg):
-    """The plan config's sub_planner as a cem_class on score_fn, with its horizon in model steps,
-    and the config's reuse_actions."""
+def _score_cem(cem_class, wm, preprocessor, frameskip, action_dim, plan_cfg, cem, **kwargs):
+    """The plan config's sub_planner, with the keys cem (policy.cem) overrides, as a cem_class
+    (kwargs: its own, e.g. score_fn), with its horizon in model steps, and the config's
+    reuse_actions. The horizon is in env steps, as the sub_planner's: a multiple of frameskip.
+    A key the sub_planner lacks raises KeyError; another horizon, ValueError."""
     path = Path(__file__).resolve().parents[2] / "conf" / plan_cfg
     plan = OmegaConf.load(path).planner
     sub = OmegaConf.to_container(plan.sub_planner)
     del sub["target"]
+    cem = dict(cem or {})
+    unknown = set(cem) - set(sub)
+    if unknown:
+        raise KeyError(f"policy.cem: not keys of {plan_cfg}'s sub_planner: {sorted(unknown)}")
+    sub.update(cem)
+    if sub["horizon"] % frameskip:
+        raise ValueError(f"policy.cem.horizon: {sub['horizon']} env steps, not a multiple of "
+                         f"frameskip ({frameskip})")
     sub["horizon"] //= frameskip  # env steps -> model steps, as GoalPolicy gets it
-    cem = cem_class(
-        score_fn,
+    planner = cem_class(
         wm=wm,
         action_dim=action_dim,
         preprocessor=preprocessor,
         evaluator=None,
         wandb_run=DummyWandbRun(),
         log_filename=None,
+        **kwargs,
         **sub,
     )
-    return cem, plan.reuse_actions
+    return planner, plan.reuse_actions
 
 
 def _random_init(predictor):
