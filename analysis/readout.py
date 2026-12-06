@@ -497,15 +497,21 @@ def _ramp(t):
     return RAMP[i] * (1 - f) + RAMP[i + 1] * f
 
 
-def _percentile(score):
-    """Each score's percentile among the call's finite ones, NaN for a non-finite one: an
-    invalid candidate (DNS's NaN score or prediction), which no layer draws. rankdata alone
-    turns every rank NaN if one score is."""
+def _percentile(score, horizon=None):
+    """Each score's (iters, samples) percentile among the call's finite ones, NaN for a
+    non-finite one: an invalid candidate (DNS's NaN score or prediction), which no layer draws.
+    rankdata alone turns every rank NaN if one score is. With horizon (iters,), each among the
+    iterations of its own horizon alone: a score over another horizon covers other steps (the
+    prederror objective sums over them), so it does not rank against it."""
     score = np.asarray(score, np.float64)
     out = np.full(score.shape, np.nan)
-    valid = np.isfinite(score)
-    if valid.any():
-        out[valid] = rankdata(score[valid]) / valid.sum()
+    groups = [np.ones(len(score), bool)] if horizon is None else [
+        np.asarray(horizon) == h for h in np.unique(horizon)]
+    for g in groups:
+        sub = np.where(g[:, None], score, np.nan)
+        valid = np.isfinite(sub)
+        if valid.any():
+            out[valid] = rankdata(sub[valid]) / valid.sum()
     return out
 
 
@@ -881,6 +887,24 @@ class _Column:
             score[self.t["cem_dns"][k] == -np.inf] = np.nan
         return score
 
+    def horizons(self, k):
+        """Call k's model steps per iteration (iters,): cem_horizon, else cem_pos's length."""
+        if "cem_horizon" in self.t:
+            return np.asarray(self.t["cem_horizon"][k])
+        return np.full(self.t["cem_score"].shape[1], self.t["cem_pos"].shape[-2])
+
+    def rank(self, k):
+        """Call k's candidates' percentiles: among their own horizon's where it varies."""
+        h = self.horizons(k)
+        return _percentile(self.score(k), h if len(np.unique(h)) > 1 else None)
+
+    def mixed_horizons(self):
+        """Whether any recorded call's iterations differ in horizon."""
+        if "cem_horizon" not in self.t:
+            return False
+        h = np.asarray(self.t["cem_horizon"])
+        return bool((h != h[:, :1]).any())
+
     def executed(self, i):
         """The agent's path over the fs ** 2 env steps from row i's start, as the frames show
         them (a curriculum change's state at its row's start), the last held past the table's
@@ -1077,6 +1101,11 @@ class _Video:
     def _legend_rows(self):
         """The legend's rows, by what the frames draw: each a list of (mark, label)."""
         a, col, rows = self.a, self.col, []
+        mixed = col.mixed_horizons()
+        scale = "path: score percentile in " + ("its horizon" if mixed else "call")
+        extra = [[(None, line)] for line in _wrap(
+            "scores rank only against the same horizon's: one over a shorter horizon covers "
+            "fewer steps" + ("; dashed: the horizon changes" if a.iterations else ""))] if mixed else []
         if a.iterations:
             top = f" (top {self.k})" if self.k else ""
             if not self.dns:
@@ -1085,7 +1114,7 @@ class _Video:
                 kept = "DNS parent, new or carried"
             else:
                 kept = "new DNS parent (carried ones not drawn)"
-            rows += [[("scale", "path: score percentile in call")],
+            rows += [[("scale", scale)], *extra,
                      [("elite", kept)],
                      [("mean", "sample 0: " + ("the elites' mean" if self.dns else "the mean"))],
                      [("thick", "executed step"), ("thin", "rest of plan")],
@@ -1095,7 +1124,7 @@ class _Video:
             rows += [[("thick", "executed step"), ("thin", "the next ones")],
                      [(None, f"path: the next {self.fs ** 2} env steps' executed path")]]
         elif a.cem:
-            rows += [[("scale", "path: score percentile in call")],
+            rows += [[("scale", scale)], *extra,
                      [("thick", "executed step"), ("thin", "rest of plan")],
                      [("ring", "plan end"), (None, "path: its model-step ends")]]
             if not col.recorded:
@@ -1267,7 +1296,7 @@ class _Video:
             agent = col.t["states"][i, 0, :2]
             if col.recorded and col.planned[i]:
                 k = col.cem[i]
-                layer = _layer(col.t["cem_pos"][k], col.score(k), agent)
+                layer = _layer(col.t["cem_pos"][k], col.score(k), agent, col.rank(k))
                 cache[i] = layer, col.t["cem_plan_path"][k], agent
             else:
                 cache[i] = None, col.executed(i), agent
@@ -1342,10 +1371,7 @@ class _Video:
 
     def _horizons(self, k):
         """Call k's model steps per iteration."""
-        t = self.col.t
-        if "cem_horizon" in t:
-            return t["cem_horizon"][k]
-        return np.full(self.iters, t["cem_pos"].shape[-2])  # (calls, iters, samples, T, 2)
+        return self.col.horizons(k)
 
     def _score_chart(self, k, plot):
         """Call k's score per iteration: best, elites' mean and median, no cursor."""
@@ -1366,6 +1392,11 @@ class _Video:
             series = [(np.nanmedian(score, 1), MUTED_HEX),
                       (np.array([np.nanmean(s[e]) for s, e in zip(score, elite)]), RAMP_HEX),
                       (np.nanmax(score, 1), INK_HEX)]
+        h = self._horizons(k)
+        for it in np.flatnonzero(np.diff(h)):  # a horizon change: a dashed line between
+            cx = int(round((plot.col(it + 1) + plot.col(it + 2)) / 2))
+            img[plot.y0 : plot.y0 + plot.ph : 4, cx] = _rgb(MUTED_HEX)
+            img[plot.y0 + 1 : plot.y0 + plot.ph : 4, cx] = _rgb(MUTED_HEX)
         for v, colour in series:
             plot.line(img, x, v, _rgb(colour))
         plot.xticks(img, list(x))
@@ -1383,7 +1414,7 @@ class _Video:
             if shown != c:
                 shown = c
                 score = col.score(k)
-                rank = _percentile(score)
+                rank = col.rank(k)
                 fin = score[np.isfinite(score)]
                 pad = max(1e-6, 0.05 * (fin.max() - fin.min()))
                 ys = float(fin.min() - pad), float(fin.max() + pad)
@@ -1412,7 +1443,7 @@ class _Video:
                 if "pooled" not in cache:
                     pos, sc = t["cem_pos"][k], col.score(k)
                     path = t["cem_plan_path"][k]
-                    cache["pooled"] = _draw(img, _layer(pos, sc, agent), path, agent, None,
+                    cache["pooled"] = _draw(img, _layer(pos, sc, agent, rank), path, agent, None,
                                             fs=fs)
                 panel = cache["pooled"]
                 header = (f"{col.env_cfg.name}, loop step {int(t['step'][i])}: CEM call",

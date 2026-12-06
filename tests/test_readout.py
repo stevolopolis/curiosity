@@ -23,7 +23,8 @@
    exploration CEM and the playback rate; the latent plots at each frame's env step;
 3. the distance to the goal: the env's success check's own;
 4. --scale's frames keep even sides;
-5. a legend line fits the panel (a long tag broken inside it), and a long title shrinks to fit.
+5. a legend line fits the panel (a long tag broken inside it), and a long title shrinks to fit;
+6. a call of mixed horizons ranks each candidate among its own horizon's, says so, and dashes the changes.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -859,3 +860,34 @@ def test_a_long_policy_title_shrinks_to_leave_the_seed_clear(tmp_path, monkeypat
     video, _ = R.video(["x.gif", f"{ev}=goal", "--goal"])
     video._title(0, 0)
     assert calls[-2][1] == 0.5
+
+
+def test_mixed_horizons_rank_within_their_own_horizon_and_the_legend_says_so(tmp_path):
+    """A shrinking call (horizons 5, 3, 3, 1, ...): each candidate's percentile is among the
+    iterations of its own horizon alone, so the best of each horizon reaches 1; the legend says
+    so, and the iteration view's chart draws a dashed line at each horizon change."""
+    horizons = [5, 3, 3] + [1] * (ITERS - 3)
+    table = _recorded(_table(4, 4), horizons=horizons)
+    table["cem_score"][:, 0] -= 100  # the long horizon's scores far below: a sum over more steps
+    run = _video_run(tmp_path / "run", table, policy=PREDERROR)
+    col = R._Column(str(run))
+    assert col.mixed_horizons()
+    r = col.rank(0)
+    for h in set(horizons):
+        g = np.asarray(horizons) == h
+        assert r[g].max() == 1.0 and np.isclose(r[g].min(), 1 / (g.sum() * SAMPLES))
+    assert R._percentile(col.score(0))[0].max() < 1.0  # pooled, the long horizon never tops
+    video, _ = R.video(["x.gif", str(run), "--iterations"])
+    labels = " ".join(label for row in video.rows for _, label in row)
+    assert "score percentile in its horizon" in labels and "dashed: the horizon changes" in labels
+    plot = R._Plot(R.TOP, R.PH_SCORE, (1, ITERS), (-200.0, 10.0))
+    img = video._score_chart(0, plot)
+    cx = int(round((plot.col(1) + plot.col(2)) / 2))  # between iterations 1 and 2 (5 -> 3)
+    same = int(round((plot.col(2) + plot.col(3)) / 2))  # between 2 and 3 (3 -> 3): no line
+    column = img[plot.y0 : plot.y0 + plot.ph]
+    assert (column[:, cx] == R._rgb(R.MUTED_HEX)).all(1).sum() >= plot.ph // 3
+    assert not (column[:, same] == R._rgb(R.MUTED_HEX)).all(1).any()
+    fixed = _video_run(tmp_path / "fixed", _recorded(_table(4, 4)), policy=PREDERROR)
+    video, _ = R.video(["x.gif", str(fixed), "--cem"])
+    labels = " ".join(label for row in video.rows for _, label in row)
+    assert not R._Column(str(fixed)).mixed_horizons() and "score percentile in call" in labels
