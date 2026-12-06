@@ -187,7 +187,7 @@ CHART_PH = {1: 98, 2: 70}  # px, a contact plot's height by the env's object cou
 PH_DIST, PH_ANGLE = 80, 44  # px, the distance and angle plots' heights
 PH_SCORE = 90  # px, the iteration view's score plot's height
 PH_LATENT = 60  # px, a latent MSE plot's height (--latents)
-LATENT_COLOUR = "#2a78d6"  # the latent MSE lines
+LATENT_COLOUR = "#3b3a37"  # the latent MSE lines: dark grey, apart from the agent blue
 INK, MUTED, HALO, ORANGE = (11, 11, 11), (82, 81, 78), (255, 255, 255), (235, 104, 52)
 GREEN, RED, BORDER = (0, 160, 60), (220, 30, 30), 4  # the reached goal's, a kick's border; px
 LINES = {"agent": "#2a78d6", 0: "#e34948", 1: "#6250d6"}  # the distance lines, by object
@@ -599,6 +599,14 @@ def _draw(frame, layer, path, agent, goal, fs=5):
     if goal is not None:
         _draw_goal(img, goal)
     return img if path is None else _draw_plan(img, path, agent, fs)
+
+
+def _fade(img, plot, end):
+    """Plot's area right of x = end, washed halfway to white: the episode's last state held."""
+    x0 = plot.col(end) + 1
+    if x0 < LEFT + PW:
+        area = img[plot.y0 : plot.y0 + plot.ph, x0 : LEFT + PW].astype(np.float64)
+        img[plot.y0 : plot.y0 + plot.ph, x0 : LEFT + PW] = np.round(area + (255 - area) * 0.6)
 
 
 class _Plot:
@@ -1100,6 +1108,9 @@ class _Video:
                      [(None, "distance to goal (angle: own plot)")]]
         if a.goal:
             rows.append([(None, "orange: the goal"), ("green", "goal reached")])
+            if a.chart == "distance":
+                rows.append([(None, "faded: after the episode ended, its")])
+                rows.append([(None, "last state held (no new steps)")])
         if col.kicks[-1]:
             rows.append([("red", f"a kick, {KICK_STEPS} env steps")])
         return rows + self._provenance()
@@ -1463,9 +1474,13 @@ class _Video:
                     if lat is not None:
                         self._latent_chart(base[self.y_chart : self.y_legend], lat, lat_plots)
                         plots = lat_plots + plots
+                    end = fs * len(r)  # the episode's last state; past it, that state held
+                    for plot in plots:  # faded past the end: not new observations
+                        _fade(base[self.y_chart : self.y_legend], plot, end)
             goal_id = int(col.episodes[g])
-            header = (header0,
-                      f"goal id {goal_id} ({g + 1}/{len(col.episodes)}), env step {s}/{S}")
+            end = fs * len(r)
+            step = f"env step {s}/{S}" if s <= end else f"env step {end} held ({s}/{S})"
+            header = (header0, f"goal id {goal_id} ({g + 1}/{len(col.episodes)}), {step}")
             yield self._frame(base, header, *picks[s], s, plots, cache)
 
 

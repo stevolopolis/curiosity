@@ -794,3 +794,32 @@ def test_under_dns_a_minus_inf_cem_dns_marks_a_finite_scored_candidate_invalid(t
     assert "invalid candidate (NaN score or prediction): not drawn" in [
         label for row in v.rows for _, label in row]
     assert len(list(v.frames(0, v.n))) == v.n
+
+
+def test_an_evals_held_states_are_named_in_the_header_and_faded_in_the_plots(tmp_path,
+                                                                             monkeypatch):
+    """Goal 1 (2 replans: env steps 0-10 in a 21-state slot): frames 11-20 hold step 10; their
+    header says so, and each plot right of x = 10 is washed toward white, left of it not."""
+    table = _table(6, 3, eval_=True)
+    table = {k: v[[0, 1, 2, 3, 4]] for k, v in table.items()}
+    ev = _video_run(tmp_path / "a", table, eval_=True, max_iter=4)
+    lat = _latents_file(tmp_path / "lat.npz", ev, table)
+    headers, real = [], R._Video._frame
+
+    def record(self, base, header, *args):
+        headers.append(header[1])
+        return real(self, base, header, *args)
+
+    monkeypatch.setattr(R._Video, "_frame", record)
+    video, _ = R.video(["x.gif", str(ev), "--goal", "--cem", "--chart", "distance",
+                        "--goals", "1", "--latents", str(lat)])
+    frames = list(video.frames(0, video.n))
+    assert headers[10].endswith("env step 10/20") and "held" not in headers[10]
+    assert headers[15].endswith("env step 10 held (15/20)")
+    plot = R._Plot(0, 20, (0, 20), (0, 1))
+    img = np.zeros((20, R.SIZE, 3), np.uint8)
+    R._fade(img, plot, 10)
+    cut = plot.col(10) + 1
+    assert (img[:, :cut] == 0).all() and (img[:, cut : R.LEFT + R.PW] == 153).all()
+    labels = [label for row in video.rows for _, label in row]
+    assert "faded: after the episode ended, its" in labels and len(frames) == 21
