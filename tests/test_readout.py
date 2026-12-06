@@ -22,7 +22,8 @@
    iteration alone then pooled then the executed step; a contact run's footer naming no
    exploration CEM and the playback rate; the latent plots at each frame's env step;
 3. the distance to the goal: the env's success check's own;
-4. --scale's frames keep even sides.
+4. --scale's frames keep even sides;
+5. a legend line fits the panel (a long tag broken inside it), and a long title shrinks to fit.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -823,3 +824,31 @@ def test_an_evals_held_states_are_named_in_the_header_and_faded_in_the_plots(tmp
     assert (img[:, :cut] == 0).all() and (img[:, cut : R.LEFT + R.PW] == 153).all()
     labels = [label for row in video.rows for _, label in row]
     assert "faded: after the episode ended, its" in labels and len(frames) == 21
+
+
+def test_a_legend_line_fits_the_panel_and_a_long_tag_breaks_inside_it():
+    """Each wrapped line fits SIZE - 16 px at 0.4; a word wider than that (a long tag) is cut
+    into pieces that rejoin it; short words stay whole."""
+    tag = "tag sweep/2026-12-05-prederror-contact-head-with-a-much-longer-name-than-fits (a84b5c5)"
+    lines = R._wrap(tag)
+    assert all(R._text_w(line, 0.4) <= R.SIZE - 16 for line in lines) and len(lines) > 1
+    assert "".join(lines).replace(" ", "") == tag.replace(" ", "")
+    assert R._wrap("a b c") == ["a b c"]
+
+
+def test_a_long_policy_title_shrinks_to_leave_the_seed_clear(tmp_path, monkeypatch):
+    """An eval title too wide for the panel beside its seed is drawn at a smaller size; a short
+    one at 0.5."""
+    table = _table(6, 3, eval_=True)
+    ev = _video_run(tmp_path / "a", table, eval_=True, max_iter=4)
+    calls = []
+    monkeypatch.setattr(R, "_text", lambda img, s, y, size=0.5, *a: calls.append((s, size)))
+    video, _ = R.video(["x.gif", f"{ev}=prederror_contact_headcontact_long", "--goal"])
+    video._title(0, 0)
+    (t, size), (s, _) = calls[-2:]
+    assert s.startswith("seed") and size < 0.5
+    assert R._text_w(t, size) <= R.SIZE - 6 - 8 - R._text_w(s, 0.4) - 8 + 1
+    calls.clear()
+    video, _ = R.video(["x.gif", f"{ev}=goal", "--goal"])
+    video._title(0, 0)
+    assert calls[-2][1] == 0.5

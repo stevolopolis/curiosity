@@ -960,11 +960,19 @@ def _nice_top(v):
     return float(next(k * e for k in (1, 2, 5, 10) if k * e >= m))
 
 
-def _wrap(text, width=44):
-    """text as lines of at most width characters, broken at spaces."""
+def _wrap(text, width=SIZE - 16, size=0.4):
+    """text as lines at most width px wide at font size, broken at spaces; a word wider than a
+    line (a path, a tag) is broken inside it."""
     lines, line = [], ""
     for word in text.split():
-        if line and len(line) + 1 + len(word) > width:
+        while _text_w(word, size) > width:  # the longest head that fits, on its own line
+            if line:
+                lines.append(line)
+                line = ""
+            n = max(k for k in range(1, len(word) + 1) if _text_w(word[:k], size) <= width)
+            lines.append(word[:n])
+            word = word[n:]
+        if line and _text_w(f"{line} {word}", size) > width:
             lines.append(line)
             line = word
         else:
@@ -1132,8 +1140,7 @@ class _Video:
             rows += [[(None, line)] for line in _wrap(
                 f"latents: {Path(a.latents).name}, checkpoint sha256 "
                 f"{str(lt['ckpt_sha256'])[:12]}, code {str(lt['commit'])[:10]}")]
-        rows += [[(None, f"source: {src}")]] + [[(None, line)] for x in a.source
-                                                 for line in _wrap(x)]
+        rows += [[(None, line)] for x in [f"source: {src}", *a.source] for line in _wrap(x)]
         if a.iterations:
             rate = f"{a.fps:g} frames/s"
         else:
@@ -1174,11 +1181,13 @@ class _Video:
     def _title(self, i, border):
         col, img = self.col, np.full((TITLE, SIZE, 3), 255, np.uint8)
         if not self.a.goal:
-            _text(img, f"{col.title}, seed {col.seed}", 17, 0.5)
+            t = f"{col.title}, seed {col.seed}"
+            _text(img, t, 17, min(0.5, 0.5 * (SIZE - 12) / _text_w(t, 0.5)))
             return img
         e = col.order[int(col.t["episode"][i])]
-        _text(img, f"{col.title} ({col.wins[e] + border} / {e + 1})", 17, 0.5)
-        s = f"seed {col.seed}"
+        t, s = f"{col.title} ({col.wins[e] + border} / {e + 1})", f"seed {col.seed}"
+        room = SIZE - 6 - 8 - _text_w(s, 0.4) - 8  # the title's px left of the seed
+        _text(img, t, 17, min(0.5, 0.5 * room / _text_w(t, 0.5)))  # shrunk to fit if long
         _text(img, s, 17, 0.4, MUTED, SIZE - 8 - _text_w(s, 0.4))
         return img
 
