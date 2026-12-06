@@ -17,6 +17,8 @@ usage (repo root, ts env, CPU): python -m pytest tests
 
 import copy
 import math
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -26,7 +28,7 @@ import torch.nn as nn
 from datasets.pusht_dset import ACTION_MEAN, ACTION_STD, PROPRIO_MEAN, PROPRIO_STD
 from models.proprio import ProprioceptiveEmbedding
 from models.visual_world_model import VWorldModel
-from online.curiosity import PredErrorPolicy
+from online.curiosity import ContactPredErrorPolicy, PredErrorPolicy
 from online.stream import model_segment
 from online.trajectory import (CALIBRATION, CHUNK_STATS, CONTACT_PLAY, HEAD_STEPS,
                                TRANSITION_STATS)
@@ -203,3 +205,39 @@ def test_calibration_skips_a_window_across_a_put_back():
     assert all(math.isnan(stats[c]) for c in list(CALIBRATION.values())[:-1])
     stats = policy.observe([], [])  # the put-back in this chunk
     assert stats[CALIBRATION["frames"]] == 0 and math.isnan(stats[CALIBRATION["z_loss"]])
+
+
+@pytest.mark.parametrize("contact_first", [False, True])
+def test_contact_schedule_and_head_updates(contact_first):
+    """Keep training on both phases' replay, but change head weights only during contact."""
+    def build(**kwargs):
+        return ContactPredErrorPolicy(explore_chunks=3, contact_chunks=2,
+                                      contact_first=contact_first, head_contact_only=True, **kwargs)
+    policy = _policy(build, 1)
+    policy.contact = SimpleNamespace(act=lambda env, obs: np.array([0.001, 0.0]),
+                                    set_task=Mock())
+    pos, buffer = np.array([256.0, 256.0]), ([], [])
+    expected = ([True, True, False, False, False] if contact_first
+                else [False, False, False, True, True]) * 2
+    for k, contact in enumerate(expected):
+        before = [p.detach().clone() for p in policy.heads.parameters()]
+        _, pos = _chunk(policy, pos, buffer)
+        stats = policy.observe(*buffer)
+        assert stats[CONTACT_PLAY] == contact
+        assert stats[HEAD_STEPS] == int(contact and k > 0)
+        changed = any(not torch.equal(a, b) for a, b in zip(before, policy.heads.parameters()))
+        assert changed == (contact and k > 0)
+        assert policy._replay_len() == k  # both controllers contribute transitions
+        assert math.isfinite(stats[CALIBRATION["z_loss"]])
+    assert policy.contact.set_task.call_args_list == [(({'jumped': True},),)] * 2
+
+
+def test_contact_first_ten_percent_schedule_has_exact_blocks():
+    """Pin the requested 25-contact/225-explore order, including the cycle boundary."""
+    policy = object.__new__(ContactPredErrorPolicy)
+    policy.explore_chunks, policy.contact_chunks, policy.contact_first = 225, 25, True
+    policy.contact = SimpleNamespace(set_task=Mock())
+    phases = [policy._contact_chunk(k) for k in range(10000)]
+    assert phases == ([True] * 25 + [False] * 225) * 40
+    assert sum(phases) == 1000
+    assert policy.contact.set_task.call_count == 40

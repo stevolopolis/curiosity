@@ -545,7 +545,8 @@ class ContactPredErrorPolicy(PredErrorPolicy):
     """PredErrorPolicy alternating explore_chunks chunks of its own play (the random draws until
     the replay holds min_replay transitions, then CEM) with contact_chunks chunks of contact play
     (contact.yaml's ContactPolicy), from the first chunk, counted across targets. Each contact
-    phase starts a new push from where the agent stands. Both phases' transitions join the head's
+    phase starts a new push from where the agent stands. contact_first starts with contact
+    instead of exploration; its default preserves the old order. Both phases' transitions join the head's
     replay, and the loop's buffer, so the world model trains on both. With head_contact_only, the
     head takes its Adam steps only at contact chunks' starts, on that same replay of both
     phases; the estimates and the calibration of every transition are still taken. So the last
@@ -553,7 +554,8 @@ class ContactPredErrorPolicy(PredErrorPolicy):
     next contact phase. Contact play ignores max_action, as the warm-up does: the cap binds the
     explore phases alone. It needs warmup 0: the alternation replaces the warm-up."""
 
-    def __init__(self, explore_chunks, contact_chunks, head_contact_only=False, **kwargs):
+    def __init__(self, explore_chunks, contact_chunks, head_contact_only=False,
+                 contact_first=False, **kwargs):
         if explore_chunks < 1 or contact_chunks < 1:
             raise ValueError("explore_chunks and contact_chunks must both be positive")
         if kwargs.get("warmup", 0) != 0:
@@ -562,11 +564,13 @@ class ContactPredErrorPolicy(PredErrorPolicy):
         self.explore_chunks = explore_chunks
         self.contact_chunks = contact_chunks
         self.head_contact_only = head_contact_only
+        self.contact_first = contact_first
 
     def _contact_chunk(self, chunk):
-        """The last contact_chunks of each explore_chunks + contact_chunks; the first of them
-        drops the contact policy's push, drawn before the explore phase moved the agent."""
-        phase = chunk % (self.explore_chunks + self.contact_chunks)
+        """Select contact chunks, resetting the push at each contact phase's start.
+        contact_first rotates the same cycle so chunk 0 begins the contact phase."""
+        offset = self.explore_chunks if self.contact_first else 0
+        phase = (chunk + offset) % (self.explore_chunks + self.contact_chunks)
         if phase == self.explore_chunks:
             self.contact.set_task({"jumped": True})
         return phase >= self.explore_chunks
