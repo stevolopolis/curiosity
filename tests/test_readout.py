@@ -771,7 +771,26 @@ def test_an_invalid_candidate_is_not_drawn_and_leaves_the_others_ranks_as_they_w
         assert len(list(v.frames(0, v.n))) == v.n
         it, _ = R.video(["x.gif", str(run), "--iterations", "--calls", "3"])  # row 2: call 1
         assert len(list(it.frames(0, it.n))) == it.n
-    assert "invalid candidate (no finite score): not drawn" in labels(it)
-    assert "invalid candidate (no finite score): not drawn" in labels(v)
+    assert "invalid candidate (NaN score or prediction): not drawn" in labels(it)
+    assert "invalid candidate (NaN score or prediction): not drawn" in labels(v)
     clean = _video_run(tmp_path / "clean", _recorded(_table(4, 4)), policy=PREDERROR)
     assert not any("invalid" in x for x in labels(R.video(["x.gif", str(clean), "--cem"])[0]))
+
+
+def test_under_dns_a_minus_inf_cem_dns_marks_a_finite_scored_candidate_invalid(tmp_path):
+    """cem-variants 69f3f7c: invalid = no finite cem_score, or cem_dns -inf (a NaN prediction
+    under an objective that leaves it out of the score); +inf (nothing fitter) stays valid."""
+    table = _recorded(_table(4, 4))
+    m = len(table["cem_score"])
+    table["cem_dns"] = np.zeros((m, ITERS, SAMPLES), np.float32)
+    table["cem_dns"][1, 2, 5] = -np.inf  # finite score, NaN prediction
+    table["cem_dns"][1, 2, 6] = np.inf
+    table["cem_elite"] = np.zeros((m, ITERS, SAMPLES), bool)
+    run = _video_run(tmp_path / "run", table, policy={**PREDERROR, "cem": {"dns_k": 3}})
+    v, _ = R.video(["x.gif", str(run), "--iterations", "--calls", "3"])
+    score = v.col.score(1)
+    assert np.isfinite(table["cem_score"][1, 2, 5]) and np.isnan(score[2, 5])
+    assert np.isnan(score).sum() == 1 and score[2, 6] == table["cem_score"][1, 2, 6]
+    assert "invalid candidate (NaN score or prediction): not drawn" in [
+        label for row in v.rows for _, label in row]
+    assert len(list(v.frames(0, v.n))) == v.n

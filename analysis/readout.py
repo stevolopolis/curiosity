@@ -861,6 +861,17 @@ class _Column:
             self.goal = e, _goal_shapes(self.world, self.t["goal"][i])
         return self.goal[1]
 
+    def score(self, k):
+        """Call k's cem_score (iters, samples) as float64, NaN for an invalid candidate: one
+        without a finite score, or, under DNS, with cem_dns -inf (cem-variants 69f3f7c: a NaN
+        loss or a NaN prediction; a valid one's cem_dns is >= 0 or +inf), whose score may be
+        finite."""
+        score = self.t["cem_score"][k].astype(np.float64)
+        score[~np.isfinite(score)] = np.nan
+        if "cem_dns" in self.t:
+            score[self.t["cem_dns"][k] == -np.inf] = np.nan
+        return score
+
     def executed(self, i):
         """The agent's path over the fs ** 2 env steps from row i's start, as the frames show
         them (a curriculum change's state at its row's start), the last held past the table's
@@ -1075,8 +1086,8 @@ class _Video:
             elif not self._shown_planned().all():
                 rows.append([(None, f"no CEM call: the next {self.fs ** 2} env steps' path")])
         if (a.iterations or a.cem) and col.recorded and len(calls := self._shown_calls()) \
-                and not np.isfinite(col.t["cem_score"][calls]).all():
-            rows.append([(None, "invalid candidate (no finite score): not drawn")])
+                and any(np.isnan(col.score(k)).any() for k in calls):
+            rows.append([(None, "invalid candidate (NaN score or prediction): not drawn")])
         if a.chart == "contact":
             rows += [[(None, "contact ratio: share of env steps touching it")],
                      [(None, f"over the trailing {a.window} loop steps")]]
@@ -1235,7 +1246,7 @@ class _Video:
             agent = col.t["states"][i, 0, :2]
             if col.recorded and col.planned[i]:
                 k = col.cem[i]
-                layer = _layer(col.t["cem_pos"][k], col.t["cem_score"][k], agent)
+                layer = _layer(col.t["cem_pos"][k], col.score(k), agent)
                 cache[i] = layer, col.t["cem_plan_path"][k], agent
             else:
                 cache[i] = None, col.executed(i), agent
@@ -1302,7 +1313,7 @@ class _Video:
         if "cem_elite" in t:
             out = t["cem_elite"][k].astype(bool)
             return out | t["cem_carried"][k].astype(bool) if "cem_carried" in t else out
-        score = self.col.t["cem_score"][k]
+        score = np.nan_to_num(self.col.score(k), nan=-np.inf)  # invalid ones never top
         top = np.argsort(-score, axis=1, kind="stable")[:, : self.k]
         out = np.zeros(score.shape, bool)
         np.put_along_axis(out, top, True, 1)
@@ -1317,7 +1328,7 @@ class _Video:
 
     def _score_chart(self, k, plot):
         """Call k's score per iteration: best, elites' mean and median, no cursor."""
-        score = self.col.t["cem_score"][k].astype(np.float64)
+        score = self.col.score(k)
         elite = self._elite(k)
         img = np.full((self.y_legend - self.y_chart, SIZE, 3), 255, np.uint8)
         lo, hi = plot.ys
@@ -1331,7 +1342,6 @@ class _Video:
         x = np.arange(1, self.iters + 1)
         with np.errstate(invalid="ignore"), warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)  # an all-invalid iteration: NaN
-            score = np.where(np.isfinite(score), score, np.nan)  # invalid ones left out
             series = [(np.nanmedian(score, 1), MUTED_HEX),
                       (np.array([np.nanmean(s[e]) for s, e in zip(score, elite)]), RAMP_HEX),
                       (np.nanmax(score, 1), INK_HEX)]
@@ -1351,7 +1361,7 @@ class _Video:
             k = int(col.cem[i])
             if shown != c:
                 shown = c
-                score = t["cem_score"][k].astype(np.float64)
+                score = col.score(k)
                 rank = _percentile(score)
                 fin = score[np.isfinite(score)]
                 pad = max(1e-6, 0.05 * (fin.max() - fin.min()))
@@ -1366,7 +1376,7 @@ class _Video:
             it = u // self.hold
             if it < self.iters:  # one iteration's candidates
                 if it not in cache:
-                    pos, sc = t["cem_pos"][k][it : it + 1], t["cem_score"][k][it : it + 1]
+                    pos, sc = t["cem_pos"][k][it : it + 1], col.score(k)[it : it + 1]
                     r = rank[it : it + 1]
                     panel = _draw(img, _layer(pos, sc, agent, r), None, agent, None, fs=fs)
                     _mark_iteration(panel, t["cem_pos"][k][it], elite[it], agent)
@@ -1379,7 +1389,7 @@ class _Video:
                 x = it + 1
             elif it == self.iters:  # all pooled, with the plan returned
                 if "pooled" not in cache:
-                    pos, sc = t["cem_pos"][k], t["cem_score"][k]
+                    pos, sc = t["cem_pos"][k], col.score(k)
                     path = t["cem_plan_path"][k]
                     cache["pooled"] = _draw(img, _layer(pos, sc, agent), path, agent, None,
                                             fs=fs)
