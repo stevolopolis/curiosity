@@ -57,15 +57,15 @@ def _warm_up(cls, **kwargs):
 
 def test_the_warm_up_fills_novelty_memory():
     policy, starts, _ = _warm_up(NoveltyPolicy, k=10)
-    assert len(policy._frames) == N + 1  # the warm-up's chunk starts, then the current one
+    assert len(policy._frames) == N + 1  # holds the warm-up's chunk starts, then the current one
     assert torch.equal(policy._frames[:N], torch.as_tensor(starts))
 
 
 def test_the_warm_up_fills_prederror_replay():
     policy, starts, actions = _warm_up(PredErrorPolicy, hidden=16, replay_size=2000,
                                        train_steps=1, batch_size=256, lr=1e-3)
-    assert policy._replay_len() == N  # a transition per warm-up chunk
+    assert policy._replay_len() == N  # holds a transition per warm-up chunk
     assert torch.equal(policy._store["visual"][:N], torch.as_tensor(starts))
-    executed = policy._store["action"][policy._end - 1]  # each transition's action
+    executed = policy._store["action"][policy._end - 1]  # takes each transition's action
     expected = _preprocessor().normalize_actions(torch.as_tensor(actions)).flatten(1)
     assert torch.allclose(executed, expected, atol=1e-6)

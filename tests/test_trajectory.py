@@ -283,8 +283,8 @@ def test_recording_leaves_training_alone(runs):
 
 
 def test_the_head_estimate_sits_on_its_own_row(runs):
-    """Each estimate prederror's head made is on the row whose action its transition took; the
-    first row, and the last, whose transition no training reached, hold NaN."""
+    """Each estimate prederror's head made is on the row whose action its transition took, the
+    warm-up's rows included; the last row, whose transition no training reached, holds NaN."""
     run, probe = runs["prederror"]
     log = load(run)
     estimates = log[LOG_Z_LOSS]
