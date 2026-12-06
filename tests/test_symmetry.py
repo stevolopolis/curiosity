@@ -1,6 +1,7 @@
 """The success check up to each shape's rotational symmetry (eval_state): a shape turned by its
 period about its centre looks the same and meets the goal; 20 deg past that turn it does not; a
-shape without a symmetry, and a grown object, keep the check as it was.
+shape without a symmetry keeps the check as it was; a grown object takes its outline's
+(block_symmetry), a square grown on two opposite sides 180 deg.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -12,7 +13,7 @@ from omegaconf import OmegaConf
 from shapely.geometry import Polygon
 from shapely.ops import unary_union
 
-from env.pusht.pusht_env import PushTEnv
+from env.pusht.pusht_env import PushTEnv, block_symmetry
 from env.pusht.pusht_wrapper import PushTWrapper
 from online.environment import ENV_DIR, block_polygons, stage_world
 
@@ -183,3 +184,33 @@ def test_a_grown_square_takes_no_square_symmetry(stage):
         assert result["success"] == success and result["margin"] == margin, cur
         outcomes.append(success)
     assert 0 < np.mean(outcomes) < 1  # both outcomes occur: the comparison is not vacuous
+
+
+@pytest.mark.parametrize("shape", ["square", "+", "triangle", "I", "Z", "T", "small_tee", "L"])
+def test_block_symmetry_reads_each_shape_off_its_outline(shape):
+    """block_symmetry gives each base shape the period and centre the table above states (a Z's
+    centre of mass (20, 0) px), and none to T, small_tee and L."""
+    assert block_symmetry(shape) == SYMMETRY.get(shape, (2 * np.pi, (0.0, 0.0)))
+
+
+@pytest.mark.parametrize("stage, period", [(0, np.pi / 2), (1, None), (2, np.pi), (3, None)])
+def test_each_grown_stage_is_checked_up_to_its_outline_symmetry(stage, period):
+    """square_growing's square at each stage (stage_world): the square's 90 deg, none after its
+    first triangle, 180 deg about its origin after the opposite second, none after the third. Of
+    the turns by 90, 120 and 180 deg, those by a multiple of the period leave the env's outline in
+    place and pass, within 20 deg of them too, not past; the others, another outline, fail."""
+    objects = stage_world(GROWING, stage)["objects"]
+    obj, world = objects[0], _world(objects)
+    goal = _footprint(obj, GOAL, 0)
+    assert world._symmetry(obj) == (period or 2 * np.pi, (0.0, 0.0))
+    for turn in (np.pi / 2, 2 * np.pi / 3, np.pi):
+        same = period is not None and np.isclose(turn % period, 0)
+        cur = _turned(GOAL, 0, turn, (0.0, 0.0))
+        assert _same(goal, _footprint(obj, cur, 0)) == same, turn
+        assert world.eval_state(GOAL, cur)["success"] == same, turn
+        if not same:
+            continue
+        for share, success in ((0.975, True), (1.025, False)):  # about a turn that looks the same
+            for sign in (1, -1):
+                cur = _turned(GOAL, 0, turn + sign * share * TOL, (0.0, 0.0))
+                assert world.eval_state(GOAL, cur)["success"] == success, (turn, share, sign)

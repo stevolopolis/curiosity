@@ -1,7 +1,7 @@
 import os
 import numpy as np
 import gym
-from env.pusht.pusht_env import PushTEnv
+from env.pusht.pusht_env import PushTEnv, block_symmetry
 from utils import aggregate_dct
 
 class PushTWrapper(PushTEnv):
@@ -61,9 +61,9 @@ class PushTWrapper(PushTEnv):
         [agent_x, agent_y, then x, y, angle per block, agent_vx, agent_vy]
         and the log margin, log max(pos_diff / 20, angle_diff / (np.pi/9)) over the blocks
         (a circle's angle left out): < 0 iff success.
-        A block whose shape turns into itself (SYMMETRY: a square every 90 deg) is checked up to
-        that turn: its angle difference modulo the period, its position at the centre it turns
-        about (origin + R(angle) centre). A grown block keeps the raw angle and its origin.
+        A block whose outline turns into itself (block_symmetry: a square every 90 deg, a square
+        grown on two opposite sides every 180) is checked up to that turn: its angle difference
+        modulo the period, its position at the centre it turns about (origin + R(angle) centre).
         """
         success, ratio = True, 0.0
         for i, obj in enumerate(self.objects):
@@ -98,12 +98,10 @@ class PushTWrapper(PushTEnv):
         }
 
     def _symmetry(self, obj):
-        """A block's rotational period (rad) and the centre it turns about (body frame, px): its
-        shape's (SYMMETRY); none (2 pi about the origin) for another shape, and for a grown block,
-        whose growths may break its shape's."""
-        if obj.get("grown"):
-            return 2 * np.pi, (0.0, 0.0)
-        return self.SYMMETRY.get(obj["shape"], (2 * np.pi, (0.0, 0.0)))
+        """A block's rotational period (rad) and the centre it turns about (body frame, px), from
+        its outline, its shape's with its growths (block_symmetry)."""
+        grown = tuple(tuple(tuple(map(float, v)) for v in t) for t in obj.get("grown", []))
+        return block_symmetry(obj["shape"], grown)
 
     def prepare(self, seed, init_state):
         """

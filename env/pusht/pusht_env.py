@@ -9,10 +9,13 @@ import pygame
 import pymunk
 import numpy as np
 import shapely.geometry as sg
+from shapely.affinity import rotate
+from shapely.ops import unary_union
 import cv2
 import skimage.transform as st
 import pymunk.pygame_util
 import collections
+import functools
 import math
 from matplotlib import cm
 import torch
@@ -1176,14 +1179,6 @@ class PushTEnv(gym.Env):
         self.space.add(body, shape1)
         return body
 
-    SYMMETRY = {  # per shape that turns into itself: (period, rad; centre, body frame, px at 40)
-        "square": (np.pi / 2, (0.0, 0.0)),
-        "+": (np.pi / 2, (0.0, 0.0)),
-        "triangle": (2 * np.pi / 3, (0.0, 0.0)),  # equilateral, its centroid at the origin
-        "I": (np.pi, (0.0, 0.0)),
-        "Z": (np.pi, (20.0, 0.0)),  # its centre of mass, (scale / 2, 0), not the origin
-    }  # T, small_tee and L have none; a circle's angle is free
-
     def add_shape(self, shape, *args, **kwargs):
         # Dispatch method based on the 'shape' parameter
         if shape == "L":
@@ -1206,6 +1201,38 @@ class PushTEnv(gym.Env):
             return self.add_plus(*args, **kwargs)
         else:
             raise ValueError(f"Unknown shape type: {shape}")
+
+
+PERIODS = (np.pi / 2, 2 * np.pi / 3, np.pi)  # the turns block_symmetry tries, finest first
+
+
+def block_polygons(obj):
+    """An object's polygons in its body frame, px, as update_env takes it ({shape, grown}): the
+    env's own builder's on an empty space (a circle's footprint's 64-gon), then the triangles
+    grown onto it. A state's object sits at position + R(angle) v, as pymunk's local_to_world
+    maps it."""
+    builder = object.__new__(PushTEnv)  # skip __init__: it draws a seed from the global RNG
+    builder.space = pymunk.Space()
+    body = builder.add_shape(obj["shape"], (0, 0), 0, scale=40)  # as PushTEnv._setup builds it
+    geom = pymunk_to_shapely(body, body.shapes)
+    polygons = [np.array(g.exterior.coords[:-1]) for g in geom.geoms]
+    return polygons + [np.array(t) for t in obj.get("grown", [])]
+
+
+@functools.lru_cache(maxsize=None)
+def block_symmetry(shape, grown=()):
+    """An object's rotational symmetry, from its outline (block_polygons' of {shape, grown};
+    grown: its triangles as tuples): the finest of PERIODS (rad) by which the outline turns into
+    itself about its area centroid, the one point such a turn keeps, and that centroid (body
+    frame, px, rounded to 1e-6 px, so a centre at the origin is the origin itself); else none,
+    (2 pi, the origin). e.g. a square's (pi / 2, (0, 0)), a Z's (pi, (20, 0))."""
+    outline = unary_union([sg.Polygon(p) for p in block_polygons({"shape": shape, "grown": grown})])
+    centre = outline.centroid
+    for period in PERIODS:
+        turned = rotate(outline, period, origin=centre, use_radians=True)
+        if outline.symmetric_difference(turned).area < 1e-9 * outline.area:
+            return period, tuple(float(v) + 0.0 for v in np.round((centre.x, centre.y), 6))
+    return 2 * np.pi, (0.0, 0.0)
 
 
 class PymunkKeypointManager:
