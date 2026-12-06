@@ -27,6 +27,8 @@
 usage (repo root, ts env, CPU): python -m pytest tests
 """
 
+import warnings
+
 import numpy as np
 import pytest
 import yaml
@@ -742,3 +744,34 @@ def test_dns_labels_say_what_cem_elite_holds_and_ring_carried_parents_when_recor
         assert ring in labels(v) and "sample 0: the elites' mean" in labels(v)
         assert not any("best so far" in x or "makes the next draw" in x for x in labels(v))
         assert np.flatnonzero(v._elite(0)[0]).tolist() == ringed
+
+
+def test_an_invalid_candidate_is_not_drawn_and_leaves_the_others_ranks_as_they_were(tmp_path):
+    """DNS's invalid candidate (NaN score or prediction: no finite score) is left out of the
+    call's percentiles, its layer, the score chart, and named in the legend; rankdata alone
+    would turn the whole call's ranks NaN."""
+    score = np.array([[0.0, np.nan, 2.0, 1.0]], np.float32)
+    r = R._percentile(score)
+    assert np.isnan(r[0, 1]) and np.allclose(r[0, [0, 2, 3]], np.array([1, 3, 2]) / 3)
+    pos = np.full((1, 4, 1, 2), np.nan, np.float16)
+    for s_, (x, y) in enumerate(((400, 100), (100, 400), (400, 400), (100, 100))):
+        pos[0, s_, 0] = (x, y)
+    layer = R._layer(pos, score, np.full(2, 256.0))
+    s = R.SIZE / R.ARENA_PX
+    mid = lambda x, y: (round((256 + y) / 2 * s), round((256 + x) / 2 * s))  # noqa: E731
+    assert layer[mid(100, 400) + (3,)] == 1  # the invalid one: no path
+    assert all(layer[mid(x, y) + (3,)] < 1 for x, y in ((400, 100), (400, 400), (100, 100)))
+    table = _recorded(_table(4, 4))
+    table["cem_score"][1, 2, 5] = np.nan
+    run = _video_run(tmp_path / "run", table, policy=PREDERROR)
+    labels = lambda v: [label for row in v.rows for _, label in row]  # noqa: E731
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        v, _ = R.video(["x.gif", str(run), "--cem"])
+        assert len(list(v.frames(0, v.n))) == v.n
+        it, _ = R.video(["x.gif", str(run), "--iterations", "--calls", "3"])  # row 2: call 1
+        assert len(list(it.frames(0, it.n))) == it.n
+    assert "invalid candidate (no finite score): not drawn" in labels(it)
+    assert "invalid candidate (no finite score): not drawn" in labels(v)
+    clean = _video_run(tmp_path / "clean", _recorded(_table(4, 4)), policy=PREDERROR)
+    assert not any("invalid" in x for x in labels(R.video(["x.gif", str(clean), "--cem"])[0]))

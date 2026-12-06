@@ -135,6 +135,7 @@ usage (repo root, ts env):
 import argparse
 import hashlib
 import sys
+import warnings
 from pathlib import Path
 
 import cv2
@@ -496,6 +497,18 @@ def _ramp(t):
     return RAMP[i] * (1 - f) + RAMP[i + 1] * f
 
 
+def _percentile(score):
+    """Each score's percentile among the call's finite ones, NaN for a non-finite one: an
+    invalid candidate (DNS's NaN score or prediction), which no layer draws. rankdata alone
+    turns every rank NaN if one score is."""
+    score = np.asarray(score, np.float64)
+    out = np.full(score.shape, np.nan)
+    valid = np.isfinite(score)
+    if valid.any():
+        out[valid] = rankdata(score[valid]) / valid.sum()
+    return out
+
+
 def _layer(pos, score, agent, rank=None):
     """A CEM call's candidates (pos (iters, samples, T, 2) px, score (iters, samples)) as a layer
     (SIZE, SIZE, 4) for the frame: colour, then transmittance. Each a polyline from the agent
@@ -503,16 +516,16 @@ def _layer(pos, score, agent, rank=None):
     top; each coloured by its percentile in the call (rank: the percentiles, (iters, samples),
     if given, e.g. the whole call's for one iteration's layer). A candidate's model steps end at
     its first NaN one (an iteration that scored a shorter horizon). A candidate without a finite
-    step, or with an inf one (float16's overflow), is skipped, and one leaving the panel is cut
-    at its edge: the eval plans without the arena clip, so its candidates can land far
-    outside."""
-    r = (rankdata(score.ravel()) / score.size if rank is None else np.asarray(rank)).ravel()
-    order = np.argsort(r, kind="stable")
-    colours = np.c_[_ramp(r[order]), np.zeros(len(order))]
+    step, or with an inf one (float16's overflow), or without a finite score (invalid), is
+    skipped, and one leaving the panel is cut at its edge: the eval plans without the arena
+    clip, so its candidates can land far outside."""
+    r = (_percentile(score) if rank is None else np.asarray(rank, np.float64)).ravel()
+    order = np.argsort(r, kind="stable")  # NaN (invalid) last
+    colours = np.c_[_ramp(np.nan_to_num(r[order])), np.zeros(len(order))]
     ends = pos.reshape(-1, *pos.shape[-2:]).astype(np.float64)[order]
     steps = (~np.isnan(ends)).all(2).cumprod(1).sum(1)  # each one's model steps before a NaN
     ok = np.isfinite(ends).all(2) | (np.arange(ends.shape[1]) >= steps[:, None])
-    finite = (steps > 0) & ok.all(1)
+    finite = (steps > 0) & ok.all(1) & np.isfinite(r[order])
     ends = np.concatenate([np.broadcast_to(agent, (len(ends), 1, 2)), ends], 1)
     with np.errstate(invalid="ignore"):
         pts = np.round(np.nan_to_num(ends, nan=0.0, posinf=0.0, neginf=0.0) * (SIZE / ARENA_PX)
@@ -1061,6 +1074,9 @@ class _Video:
                 rows.append([(None, f"path: the next {self.fs ** 2} env steps' executed path")])
             elif not self._shown_planned().all():
                 rows.append([(None, f"no CEM call: the next {self.fs ** 2} env steps' path")])
+        if (a.iterations or a.cem) and col.recorded and len(calls := self._shown_calls()) \
+                and not np.isfinite(col.t["cem_score"][calls]).all():
+            rows.append([(None, "invalid candidate (no finite score): not drawn")])
         if a.chart == "contact":
             rows += [[(None, "contact ratio: share of env steps touching it")],
                      [(None, f"over the trailing {a.window} loop steps")]]
@@ -1111,6 +1127,19 @@ class _Video:
             return col.planned
         L0, L1 = self.a.steps
         return col.planned[(col.t["step"] >= L0) & (col.t["step"] <= L1)]
+
+    def _shown_calls(self):
+        """The cem_* indices of the calls the video shows: --iterations' calls, else the planned
+        rows within --steps (an eval: all)."""
+        col, t = self.col, self.col.t
+        if self.a.iterations:
+            rows = np.asarray(self.calls, int)
+        else:
+            shown = np.ones(len(t["step"]), bool)
+            if not col.eval:
+                shown = (t["step"] >= self.a.steps[0]) & (t["step"] <= self.a.steps[1])
+            rows = np.flatnonzero(shown & col.planned)
+        return col.cem[rows].astype(int)
 
     def _legend(self, img):
         for k, row in enumerate(self.rows):
@@ -1300,10 +1329,12 @@ class _Video:
             _text(img, f"{v:.3g}", min(y + 11, plot.y0 + plot.ph - 2) if v == hi else y - 2,
                   0.32, MUTED, LEFT + 2)
         x = np.arange(1, self.iters + 1)
-        with np.errstate(invalid="ignore"):
-            series = [(np.median(score, 1), MUTED_HEX),
-                      (np.array([s[e].mean() for s, e in zip(score, elite)]), RAMP_HEX),
-                      (score.max(1), INK_HEX)]
+        with np.errstate(invalid="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # an all-invalid iteration: NaN
+            score = np.where(np.isfinite(score), score, np.nan)  # invalid ones left out
+            series = [(np.nanmedian(score, 1), MUTED_HEX),
+                      (np.array([np.nanmean(s[e]) for s, e in zip(score, elite)]), RAMP_HEX),
+                      (np.nanmax(score, 1), INK_HEX)]
         for v, colour in series:
             plot.line(img, x, v, _rgb(colour))
         plot.xticks(img, list(x))
@@ -1321,7 +1352,7 @@ class _Video:
             if shown != c:
                 shown = c
                 score = t["cem_score"][k].astype(np.float64)
-                rank = (rankdata(score.ravel()) / score.size).reshape(score.shape)
+                rank = _percentile(score)
                 fin = score[np.isfinite(score)]
                 pad = max(1e-6, 0.05 * (fin.max() - fin.min()))
                 ys = float(fin.min() - pad), float(fin.max() + pad)
