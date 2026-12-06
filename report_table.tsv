@@ -1,0 +1,17 @@
+run	success0	success10000	heldout10000	move_mean_last2k	move_std_last2k	contact1_last2k	contact2_last2k	move_mean_all	move_std_all	contact1_all	contact2_all
+contact-square	32	84	0.005799	9.507	3.012	0.5681	nan	9.569	3	0.5683	nan
+prederror-square	32	30	0.02303	9.216	4.409	0.0148	nan	11.65	4.211	0.03018	nan
+prederror_fixed4x-square	32	34	0.01943	9.624	4.066	0.1435	nan	9.153	3.968	0.05792	nan
+prederror_shrinking-square	32	22	0.02625	10.02	4.136	0.0274	nan	10.86	4.187	0.04936	nan
+prederror_dns-square	32	52	0.01202	11.46	4.507	0.7261	nan	11.95	4.413	0.5473	nan
+prederror_contact_headboth-square	32	85	0.005906	10.53	3.989	0.4122	nan	10.41	4.027	0.3819	nan
+prederror_contact_headcontact-square	32	89	0.005645	9.795	3.687	0.3988	nan	10.08	3.797	0.4239	nan
+prederror_tuningbranch-square	32	37	0.0129	11.11	4.483	0.0584	nan	10.56	4.199	0.2322	nan
+contact-square_circle	24	38	0.03529	9.965	3.769	0.1872	0.2396	10.42	3.62	0.206	0.1708
+prederror-square_circle	24	20	0.09496	11.62	4.457	0.1164	0.1133	12.05	4.413	0.118	0.09576
+prederror_fixed4x-square_circle	24	17	0.0832	7.312	3.49	0.0474	0.016	8.645	3.896	0.06782	0.06994
+prederror_shrinking-square_circle	24	15	0.07954	12.04	3.671	0.0235	0.0371	11.44	4.211	0.07782	0.08766
+prederror_dns-square_circle	24	22	0.1017	11.99	4.364	0.1235	0.2928	12.4	4.464	0.1529	0.3061
+prederror_contact_headboth-square_circle	24	29	0.04285	11.72	4.211	0.1103	0.2365	11.77	4.284	0.1545	0.1762
+prederror_contact_headcontact-square_circle	24	38	0.03949	11.66	4.2	0.1668	0.1701	11.72	4.258	0.1618	0.1463
+prederror_tuningbranch-square_circle	24	15	0.07986	9.868	4.25	0.0411	0.0067	11.82	4.32	0.04598	0.05468
