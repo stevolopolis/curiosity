@@ -2,10 +2,11 @@
 bit.
 - Training: online_train.py on the CPU with a tiny world model (this file run as a script), each
   run probed (PROBE): its wandb rows, put_back's shifts and prederror's estimates as they came:
-  - prederror in a never-reset square world under the sweep's 50 px cap, recorded or not: the
-    rows but cem_*, the held-out files and the checkpoints are equal; each planned row's plan
-    path starts from its states[0], and its first model step is the path the agent took; the
-    head's estimate of a transition sits on its own row; wandb holds the SPEC's keys alone;
+  - prederror after a 3-step contact warm-up in a never-reset square world under the sweep's
+    50 px cap, recorded or not: the rows but cem_*, the held-out files and the checkpoints are
+    equal; each planned row's plan path starts from its states[0], and its first model step is
+    the path the agent took; the head's estimate of a transition sits on its own row, the
+    warm-up's too; wandb holds the SPEC's keys alone;
   - contact play in square_circle_kick (kicks; never reset, where it puts the circle back once,
     and per task) and in square_growing (three grows): every column in its dtype and shape;
     put_backs are put_back's shifts.
@@ -98,8 +99,7 @@ MODEL_CFG = {  # the released model's hydra.yaml, the part online_train.py reads
     },
 }
 PREDERROR = ["policy=prederror", "environment=square", "steps=8", "chunks_per_target=4",
-             "policy.warmup=0", "policy.min_replay=3", "policy.hidden=16", "max_action=50",
-             "eval.every=4"]
+             "policy.warmup=3", "policy.hidden=16", "max_action=50", "eval.every=4"]
 CONTACT = ["policy=contact", "steps=40", "chunks_per_target=10", "eval.every=null"]
 RUNS = {  # online_train.py's overrides, past ckpt_base_path and the run dir
     "prederror": PREDERROR,
@@ -272,7 +272,7 @@ def test_recording_leaves_training_alone(runs):
             a, b = (w[module].state_dict() for w in weights)
             assert all(torch.equal(a[k], b[k]) for k in a), (step, module)
     assert log["step"].tolist() == list(range(1, 9))
-    assert log["planned"].tolist() == [False] * 3 + [True] * 5  # min_replay draws, then CEM
+    assert log["planned"].tolist() == [False] * 3 + [True] * 5  # contact warm-up, then CEM
     assert log["cem_pos"].shape == (5, 10, 200, 5, 2)
     assert set(log["cem_objective"].tolist()) == {"policy/prederror"}
     env = PushTWrapper()

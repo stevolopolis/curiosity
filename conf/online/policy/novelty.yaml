@@ -8,5 +8,5 @@ _target_: online.explorers.novelty.NoveltyPolicy
 _recursive_: false            # contact is built inside the policy, with its runtime seed
 name: novelty
 plan_cfg: adajepa_plan_cem_pushobj.yaml  # under conf/: its planner.sub_planner is the CEM
-k: 10                         # the neighbour whose distance is the novelty; random until k frames
+k: 10                         # the neighbour whose distance is the novelty (the farthest below k)
 warmup: 100                   # steps of contact play first, its chunk starts in the memory

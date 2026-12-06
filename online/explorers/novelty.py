@@ -14,11 +14,9 @@ imagined frames lie from the frames the stream has seen, in the world model's ow
   frames before it).
 - Only a token's visual part counts: the proprio part is the agent's own position, whose novelty
   would reward wandering without touching the block.
-Until the memory holds k frames the policy draws the random policy's actions, as the curiosity
-policies do before min_replay; in a never-reset world (arena_clip) plans and draws alike are
-projected to the actions the env executes (arena_projection). For the first `warmup` steps
-it plays contact (contact.yaml's ContactPolicy, the same seed), its chunk starts joining the
-memory.
+For the first `warmup` steps the policy plays contact (contact.yaml's ContactPolicy, the same
+seed), its chunk starts joining the memory; then it plans with CEM. In a never-reset world
+(arena_clip) the plans are projected to the actions the env executes (arena_projection).
 No heads and no training: the signal is the world model's encoder and predictor alone.
 """
 
@@ -36,9 +34,9 @@ _ENCODE_FRAMES = 128  # frames per encoder call, as PredErrorPolicy's store enco
 
 
 class NoveltyPolicy(_ChunkPolicy):
-    """Contact play for the first `warmup` steps, then random draws until the memory holds k
-    frames, then CEM maximizing the novelty summed over the rollout, replanned from the current
-    frame at each chunk start and warm-started from the unexecuted tail, as GoalPolicy runs it.
+    """Contact play for the first `warmup` steps, then CEM maximizing the novelty summed over the
+    rollout, replanned from the current frame at each chunk start and warm-started from the
+    unexecuted tail, as GoalPolicy runs it.
     The CEM is the plan config's sub_planner, with its horizon in model steps. online_train.py
     calls observe after every chunk."""
 
@@ -78,9 +76,7 @@ class NoveltyPolicy(_ChunkPolicy):
         self.wm = wm
         self.k = k
         self.warmup = warmup
-        self.action_dim = action_dim
         self.device = next(wm.parameters()).device
-        self._act_rng = torch.Generator().manual_seed(seed)  # the draws, as RandomPolicy's
         self._frames = None  # the memory: (frames, h, w, 3) uint8
         self._latents = None  # the memory under the encoder of this chunk start: (frames, dim)
         self._memo, self._env_step = None, 0
@@ -136,12 +132,8 @@ class NoveltyPolicy(_ChunkPolicy):
         return self._novelty(z_hat[..., : self.wm.encoder.emb_dim])  # drop proprio: agent xy
 
     def _plan(self, obs):
-        """Start the chunk, then the random policy's draw until the memory holds k frames, then
-        CEM's plan."""
+        """Start the chunk, then CEM's plan."""
         self._start_chunk(obs)
-        if len(self._frames) < self.k:
-            action = torch.randn(1, 1, self.action_dim, generator=self._act_rng)
-            return action if self._project is None else self._project(action)
         obs_0 = {k: v[None, None] for k, v in obs.items()}
         actions, _ = self.cem.plan(
             obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project

@@ -2,10 +2,10 @@
 training's Adam steps (none without steps) and the head's estimate, before the steps, of the log
 one-step prediction error of the transition just recorded; the estimate NaN, alone, where no
 training ran. Taking them draws from no RNG and feeds nothing back: the actions match, bit for
-bit, those of the code before them, its training loop included. The run starts with random draws
-and plans with the release's CEM once the replay holds MIN_REPLAY transitions. The world model is
-a tiny VWorldModel on the CPU: the release's proprio and action embeddings, a linear encoder and
-a frame-causal predictor with dropout, in eval mode as the loop runs it.
+bit, those of the code before them, its training loop included. Every chunk plans with the
+release's CEM (no warm-up). The world model is a tiny VWorldModel on the CPU: the release's
+proprio and action embeddings, a linear encoder and a frame-causal predictor with dropout, in
+eval mode as the loop runs it.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -25,7 +25,7 @@ from online.explorers.curiosity import PredErrorPolicy
 from preprocessor import Preprocessor
 
 FRAMESKIP, SIDE, EMB = 5, 8, 8  # env steps per chunk; image side, px; visual token dims
-CHUNKS, MIN_REPLAY = 8, 3  # chunks 2-3 draw at random, 4-8 plan with CEM
+CHUNKS = 8  # each plans with CEM
 LOSS, ESTIMATE = "policy/prederror/head_loss", "policy/prederror/log_z_loss"
 
 
@@ -120,7 +120,7 @@ def _run(cls, train_steps):
                                   PROPRIO_STD, lambda x: x),
         frameskip=FRAMESKIP, action_dim=2 * FRAMESKIP, seed=0,
         plan_cfg="adajepa_plan_cem_pushobj.yaml", hidden=16, replay_size=2000,
-        min_replay=MIN_REPLAY, train_steps=train_steps, batch_size=256, lr=1e-3, warmup=0,
+        train_steps=train_steps, batch_size=256, lr=1e-3, warmup=0,
         contact={"_target_": "types.SimpleNamespace"},  # no warm-up: never plays
     )
     pos = np.array([256.0, 256.0])

@@ -12,8 +12,8 @@ clip_to_arena clips any policy's action, and online/environment.py's put_back mo
 object back.
 There (arena_clip), a planning policy plans only actions the env executes: arena_projection
 maps each sampled plan to the one the clip turns it into, so the clip leaves its actions alone.
-With max_action (px), a planning policy's plans and random draws are capped first: cap_projection
-scales each env action whose PD-target displacement is longer than max_action onto that circle.
+With max_action (px), a planning policy's plans are capped first: cap_projection scales each
+env action whose PD-target displacement is longer than max_action onto that circle.
 """
 
 import numpy as np

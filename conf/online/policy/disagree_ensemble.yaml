@@ -11,5 +11,4 @@ _recursive_: false            # contact is built inside the policy, with its run
 name: disagree_ensemble
 plan_cfg: adajepa_plan_cem_pushobj.yaml  # under conf/: its planner.sub_planner is the CEM
 n_members: 5                  # predictors, each randomly initialized from the policy's seed
-min_updates: 32               # until the members have trained this many updates, random actions
 warmup: 100                   # steps of contact play first

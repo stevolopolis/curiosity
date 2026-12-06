@@ -63,8 +63,8 @@ and merged like any other change.
     - `base.py`: `_ChunkPolicy`, the policies' base, and the arena's action side. In a
       never-reset world, `clip_to_arena` clips each action, and `arena_projection` makes CEM
       plan only the actions the env executes. `max_action` (px; null, the default, is off) caps
-      each env action a planning policy samples, plans or draws at random (`cap_projection`,
-      before the arena clip); the eval stays uncapped.
+      each env action a planning policy samples or plans (`cap_projection`, before the arena
+      clip); the eval stays uncapped.
     - `goal.py`: `GoalPolicy`, CEM toward the target's goal frame. `random.py`:
       `RandomPolicy`. `contact.py`: `ContactPolicy`, scripted contact play: pick an object, go
       behind it, push it, repeat.
