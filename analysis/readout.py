@@ -340,8 +340,12 @@ def _panel(ax, metric, runs, levels, cfg):
 
 
 def _parent(policy):
-    """The policy's ORDER entry: itself, or a refinement's (<parent>_<variant>) parent."""
-    return policy if policy in ORDER else policy.rsplit("_", 1)[0]
+    """The policy's ORDER entry: itself, or a refinement's (<parent>_<variant>[_<variant>...])
+    parent, its longest prefix in ORDER (prederror_contact_dns50 -> prederror); else the name
+    left when no suffix is left, which ORDER's check names."""
+    while policy not in ORDER and "_" in policy:
+        policy = policy.rsplit("_", 1)[0]
+    return policy
 
 
 def _seeds(seeds):

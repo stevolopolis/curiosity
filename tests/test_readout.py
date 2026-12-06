@@ -959,3 +959,14 @@ def test_a_proposal_mark_sits_at_its_path_end():
     assert (bad == 255).all()
     assert R._source_counts(np.array([0, 0, 1, 2, 2])) == (
         "iteration 1: 2 search, 1 radial, 2 contact rule")
+
+
+def test_a_refinement_of_any_depth_takes_its_parents_colour():
+    """The campaign's arm names nest variants: each maps to its ORDER parent."""
+    for name in ("prederror", "prederror_fixed4x", "prederror_contact_dns50",
+                 "prederror_heuristic_dns", "prederror_contact_dns50_replay",
+                 "disagree_ensemble", "disagree_ensemble_big"):
+        assert R._parent(name) in R.ORDER, name
+    assert R._parent("prederror_heuristic_dns") == "prederror"
+    assert R._parent("disagree_ensemble_big") == "disagree_ensemble"
+    assert R._parent("mystery_policy") not in R.ORDER  # still refused by name
