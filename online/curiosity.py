@@ -58,7 +58,8 @@ from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 
 from online.policies import _ChunkPolicy, clip_to_arena, score_sub_planner
 from online.stream import model_segment
-from online.trajectory import CALIBRATION, CONTACT_PLAY, HEAD_STEPS, LOG_Z_LOSS, TRANSITION_STATS
+from online.trajectory import (CALIBRATION, CONTACT_PLAY, HEAD_REPLAY, HEAD_STEPS, LOG_Z_LOSS,
+                               TRANSITION_STATS)
 from plan import DummyWandbRun
 from planning.cem import CEMPlanner
 from utils import aggregate_dct, move_to_device
@@ -347,14 +348,22 @@ class _CuriosityPolicy(_ChunkPolicy):
     def _batch(self, idx):
         return torch.cat([self._z[idx], self._a[idx]], dim=1), self._y[idx]
 
+    def _head_len(self):
+        """The transitions the heads' batches draw from: the replay's."""
+        return self._replay_len()
+
+    def _head_batch(self, idx):
+        """The heads' batch of those transitions: the replay's."""
+        return self._batch(idx)
+
     def _train(self):
         """train_steps Adam steps, each on a batch of the replay (all of it while smaller).
         Returns their mean loss, a detached tensor on the heads' device (no sync); None for no
         steps."""
         losses = []
         for _ in range(self.train_steps):
-            idx = torch.randperm(self._replay_len(), generator=self._rng)[: self.batch_size]
-            loss = self._loss(*self._batch(idx.to(self.device)))
+            idx = torch.randperm(self._head_len(), generator=self._rng)[: self.batch_size]
+            loss = self._loss(*self._head_batch(idx.to(self.device)))
             self.optimizer.zero_grad()
             loss.backward()
             self.optimizer.step()
@@ -477,8 +486,16 @@ class PredErrorPolicy(_CuriosityPolicy):
         self._end = torch.cat([self._end, self._end.new_tensor([end])])[-self.replay_size :]
         self._len = torch.cat([self._len, self._len.new_tensor([len(self._acts)])])
         self._len = self._len[-self.replay_size :]
-        first = int((self._end - self._len).min())  # the oldest window's first frame
+        first = int(self._first_frames().min())  # the oldest window's first frame
         self._store = {k: v[first:] for k, v in self._store.items()}
+        self._shift(first)
+
+    def _first_frames(self):
+        """Every kept window's first frame, in the store."""
+        return self._end - self._len
+
+    def _shift(self, first):
+        """The windows' frames, after the store drops its first frames."""
         self._end -= first
 
     def _replay_len(self):
@@ -520,16 +537,20 @@ class PredErrorPolicy(_CuriosityPolicy):
             tokens.append(self.wm.encode(obs, frame["action"])[:, 0])
         return torch.cat(tokens)[:n]
 
-    @torch.no_grad()
     def _batch(self, idx):
-        """The transitions idx under the current world model: the head's inputs (z_t, a_t) and
-        targets, the log one-step prediction error of z_{t+1} from the window's frames before it,
-        as AdaJEPA's prediction loss computes it: on the visual and proprio tokens."""
+        """The replay's transitions idx: _window_batch of their windows."""
+        return self._window_batch(self._end[idx], self._len[idx])
+
+    @torch.no_grad()
+    def _window_batch(self, end, c):
+        """The transitions whose windows end at frames end, with c frames before the last,
+        under the current world model: the head's inputs (z_t, a_t) and targets, the log
+        one-step prediction error of z_{t+1} from the window's frames before it, as AdaJEPA's
+        prediction loss computes it: on the visual and proprio tokens."""
         n = self.wm.num_hist
-        end, c = self._end[idx], self._len[idx]
         frames = (end - c)[:, None] + torch.arange(n + 1, device=self.device)  # right-padded
         z = self._tokens[frames.clamp_max(len(self._tokens) - 1)]  # padding past the newest
-        rows = torch.arange(len(idx), device=self.device)
+        rows = torch.arange(len(end), device=self.device)
         z_next = self.wm.visual_prop(z)[rows, c].flatten(1)
         err = F.mse_loss(self._predict(z[:, :n], c), z_next, reduction="none").mean(dim=1)
         z_t = self.wm.visual_only(z)[rows, c - 1].flatten(1)
@@ -555,15 +576,38 @@ class ContactPredErrorPolicy(PredErrorPolicy):
     phases; the estimates and the calibration of every transition are still taken. So the last
     contact transition, recorded at the next explore chunk's start, first trains the head at the
     next contact phase. Contact play ignores max_action, as the warm-up does: the cap binds the
-    explore phases alone. It needs warmup 0: the alternation replaces the warm-up."""
+    explore phases alone. It needs warmup 0: the alternation replaces the warm-up.
+
+    head_replay "contact" (default "mixed": the replay of both phases, as above) gives the head
+    its own replay: the last replay_size transitions whose whole window was contact play. A
+    transition's window is the replay's, unchanged (the frames since the last jump or put-back,
+    up to num_hist + 1, so the target keeps its actual context); it is eligible when every
+    action in it, the transition's own included, was the contact controller's. So a contact
+    phase's first num_hist - 1 transitions, whose windows reach back into the explore phase,
+    are left out (unless a jump or put-back shortened the window), and so is every explore
+    transition. The head's Adam steps draw only from this replay, and take none while it is
+    empty: with 25/25 phases, explore first, and num_hist 3, its first transition is chunk 28's
+    (loop step 28, the contact phase's third), recorded and first trained on at loop step 29's
+    start; CEM's readiness (min_replay) still counts the replay of both phases. Everything else is as with "mixed": the replay of both phases (the
+    newest transition's estimate, min_replay's readiness for CEM), the calibration of every
+    chunk, the loop's buffer and the world model's training on both phases. observe adds the
+    head replay's size at the chunk's start (policy/prederror/head_replay). The store keeps the
+    frames of both replays' windows, so with replay_size 2000 and 25/25 phases it spans about
+    4000 chunk starts, not 2000."""
 
     def __init__(self, explore_chunks, contact_chunks, head_contact_only=False,
-                 contact_first=False, **kwargs):
+                 contact_first=False, head_replay="mixed", **kwargs):
         if explore_chunks < 1 or contact_chunks < 1:
             raise ValueError("explore_chunks and contact_chunks must both be positive")
         if kwargs.get("warmup", 0) != 0:
             raise ValueError("the alternation replaces the warm-up: set warmup 0")
+        if head_replay not in ("mixed", "contact"):
+            raise ValueError(f"head_replay {head_replay!r}: mixed or contact")
+        self.head_replay = head_replay
         super().__init__(**kwargs)
+        self._hend = torch.zeros(0, dtype=torch.long, device=self.device)  # the head's windows
+        self._hlen = torch.zeros_like(self._hend)
+        self._closing_contact = False  # the transition being recorded: contact play
         self.explore_chunks = explore_chunks
         self.contact_chunks = contact_chunks
         self.head_contact_only = head_contact_only
@@ -579,8 +623,65 @@ class ContactPredErrorPolicy(PredErrorPolicy):
         return phase >= self.explore_chunks
 
     def _head_trains(self):
-        """Always, or with head_contact_only in contact chunks alone."""
-        return not self.head_contact_only or self._in_contact
+        """Always, or with head_contact_only in contact chunks alone; with head_replay contact,
+        only once its replay holds a transition."""
+        gate = not self.head_contact_only or self._in_contact
+        return gate and (self.head_replay == "mixed" or len(self._hend) > 0)
+
+    def observe(self, obs_buffer, act_buffer):
+        """As the parent; with head_replay contact, also the head replay's size at this chunk's
+        start (the parent's training read it then; observe runs before the next record)."""
+        stats = super().observe(obs_buffer, act_buffer)
+        if self.head_replay == "contact":
+            stats[HEAD_REPLAY] = len(self._hend)
+        return stats
+
+    def _start_chunk(self, obs):
+        """As the parent; notes whether the transition it closes is contact play: a contact
+        chunk's env actions are pending exactly when the last chunk was one."""
+        self._closing_contact = bool(self._contact)
+        super()._start_chunk(obs)
+
+    def _add_frame(self, obs):
+        """As the parent; with head_replay contact, the store also flags each frame's action as
+        contact play's (False until _record writes it)."""
+        flags = self._store.get("contact")
+        super()._add_frame(obs)
+        if self.head_replay == "contact":
+            new = torch.zeros(1, dtype=torch.bool, device=self.device)
+            self._store["contact"] = new if flags is None else torch.cat([flags, new])
+
+    def _record(self):
+        """As the parent; with head_replay contact, flag the action just written, and if the
+        contact controller played every action of the transition's window, add it, with that
+        window, to the head's replay."""
+        super()._record()
+        if self.head_replay != "contact":
+            return
+        end = len(self._store["action"]) - 1
+        self._store["contact"][end - 1] = self._closing_contact
+        if not self._closing_contact:
+            return
+        c = int(self._len[-1])  # the window's actions: the replay's window, unchanged
+        if not bool(self._store["contact"][end - c : end].all()):
+            return  # it reaches back into the explore phase
+        self._hend = torch.cat([self._hend, self._hend.new_tensor([end])])[-self.replay_size :]
+        self._hlen = torch.cat([self._hlen, self._hlen.new_tensor([c])])[-self.replay_size :]
+
+    def _first_frames(self):
+        return torch.cat([super()._first_frames(), self._hend - self._hlen])
+
+    def _shift(self, first):
+        super()._shift(first)
+        self._hend -= first
+
+    def _head_len(self):
+        return len(self._hend) if self.head_replay == "contact" else super()._head_len()
+
+    def _head_batch(self, idx):
+        if self.head_replay != "contact":
+            return super()._head_batch(idx)
+        return self._window_batch(self._hend[idx], self._hlen[idx])
 
 
 def _log(err):

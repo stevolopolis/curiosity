@@ -67,6 +67,7 @@ from online.stream import probe_segments
 from online.success import make_workspace, replay_goal_latent_dist, success_eval
 from online.trajectory import (
     CHUNK_STATS,
+    HEAD_REPLAY,
     COLUMNS,
     CONTACT_PLAY,
     HEAD_STEPS,
@@ -395,6 +396,7 @@ def test_every_column_in_its_dtype_and_shape(runs, name):
               "kicks": (FRAMESKIP, objects, 2), "put_backs": (FRAMESKIP, objects, 2)}
     if name.startswith("prederror"):
         shapes.update(dict.fromkeys((*TRANSITION_STATS, *CHUNK_STATS), ()))
+        del shapes[HEAD_REPLAY]  # head_replay contact's alone: these runs keep mixed replay
     assert sorted(k for k in log if not k.startswith("cem_")) == sorted(shapes)
     for key, shape in shapes.items():
         assert log[key].shape == (n, *shape) and log[key].dtype == COLUMNS["trajectory"][key], key

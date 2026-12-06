@@ -56,6 +56,9 @@ objects; the shapes are a row's):
   (0 where it did not train, or head_contact_only gated it). Training, prederror only;
 - policy/prederror/contact_play () bool: the policy played contact in the row (a warm-up or a
   prederror_contact contact phase). Training, prederror only;
+- policy/prederror/head_replay () int32: the error head's own replay's size at the row's chunk
+  start, the transitions of contact play alone. Training, prederror_contact with head_replay
+  contact only;
 - z_loss, z_visual_loss, z_proprio_loss, curvature_loss_used_for_training, loss () float32: the
   world model's loss terms (online/evals.py's wm_losses, in eval mode) on the window of
   num_hist + num_pred frames that ends at the row's end frame; NaN for the segment's first rows,
@@ -114,11 +117,12 @@ LOG_Z_LOSS = "policy/prederror/log_z_loss"  # the head's estimate of the row's t
 TRANSITION_STATS = (LOG_Z_LOSS,)  # a policy's, of the last row's transition
 HEAD_STEPS = "policy/prederror/head_steps"
 CONTACT_PLAY = "policy/prederror/contact_play"
+HEAD_REPLAY = "policy/prederror/head_replay"  # head_replay contact: the head's own replay's size
 CALIBRATION = {k: f"policy/prederror/calibration/{name}" for k, name in (  # PR66's, pre-update
     ("estimate", "estimated_log_z_loss"), ("z_loss", "realized_log_z_loss"),
     ("z_visual_loss", "realized_log_z_visual_loss"),
     ("z_proprio_loss", "realized_log_z_proprio_loss"), ("frames", "history_frames"))}
-CHUNK_STATS = (HEAD_STEPS, CONTACT_PLAY, *CALIBRATION.values())  # a policy's, of the row's chunk
+CHUNK_STATS = (HEAD_STEPS, CONTACT_PLAY, HEAD_REPLAY, *CALIBRATION.values())  # a policy's, of the row's chunk
 HELDOUT_TERMS = ("z_loss", "z_visual_loss", "z_proprio_loss",
                  "curvature_loss_used_for_training", "loss")
 CEM = {"cem_objective": str, "cem_pos": np.float16, "cem_horizon": np.int32,
@@ -133,6 +137,7 @@ COLUMNS = {  # each file's columns, by kind, and their dtypes
     "trajectory": {**ROW, **EPISODE, "pair": np.int32, "contacts": np.float32,
                    "kicks": np.float32, "put_backs": np.float32,
                    LOG_Z_LOSS: np.float32, HEAD_STEPS: np.int32, CONTACT_PLAY: np.bool_,
+                   HEAD_REPLAY: np.int32,
                    **{k: np.float32 for k in CALIBRATION.values()},
                    CALIBRATION["frames"]: np.int32, **CEM},
     "heldout": {**ROW, **{t: np.float32 for t in HELDOUT_TERMS}},

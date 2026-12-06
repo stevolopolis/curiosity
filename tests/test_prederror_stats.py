@@ -30,7 +30,7 @@ from models.proprio import ProprioceptiveEmbedding
 from models.visual_world_model import VWorldModel
 from online.curiosity import ContactPredErrorPolicy, PredErrorPolicy
 from online.stream import model_segment
-from online.trajectory import (CALIBRATION, CHUNK_STATS, CONTACT_PLAY, HEAD_STEPS,
+from online.trajectory import (CALIBRATION, CHUNK_STATS, CONTACT_PLAY, HEAD_REPLAY, HEAD_STEPS,
                                TRANSITION_STATS)
 from preprocessor import Preprocessor
 from utils import aggregate_dct
@@ -170,9 +170,10 @@ def test_prederror_logs_its_head_and_acts_as_before(train_steps):
     before, _ = _run(_StatsFree, train_steps)
     assert np.array_equal(actions, before)  # bit for bit
     first = rows[0][0]  # no training at the first chunk start
-    assert set(first) == {*TRANSITION_STATS, *CHUNK_STATS} and math.isnan(first[ESTIMATE])
+    chunk_stats = set(CHUNK_STATS) - {HEAD_REPLAY}  # head_replay contact's alone
+    assert set(first) == {*TRANSITION_STATS, *chunk_stats} and math.isnan(first[ESTIMATE])
     assert first[HEAD_STEPS] == 0 and first[CONTACT_PLAY] is False
-    keys = {*TRANSITION_STATS, *CHUNK_STATS, *([LOSS] if train_steps else [])}  # no steps, no loss
+    keys = {*TRANSITION_STATS, *chunk_stats, *([LOSS] if train_steps else [])}  # no steps, no loss
     for k, (stats, estimate, loss, target) in enumerate(rows):
         assert stats[CALIBRATION["frames"]] == min(3, k + 1)  # num_hist 3
         assert all(math.isfinite(stats[c]) for c in CALIBRATION.values())
@@ -241,3 +242,109 @@ def test_contact_first_ten_percent_schedule_has_exact_blocks():
     assert phases == ([True] * 25 + [False] * 225) * 40
     assert sum(phases) == 1000
     assert policy.contact.set_task.call_count == 40
+
+
+CONTACT_ACTION = np.array([0.001, 0.0])  # the stand-in contact controller's every env action
+
+
+def _contact_replay_run(explore, contact, chunks, put_back_at=(), replay_size=2000):
+    """chunks chunks of ContactPredErrorPolicy with head_replay contact and head_contact_only,
+    explore first; put-backs (an empty buffer at observe) after the chunks in put_back_at.
+    Returns the policy, per chunk observe's stats and whether the head's weights changed, and
+    every window the head's batches drew (end, c) with the store's actions then."""
+    def build(**kwargs):
+        kwargs["replay_size"] = replay_size
+        return ContactPredErrorPolicy(explore_chunks=explore, contact_chunks=contact,
+                                      head_contact_only=True, head_replay="contact", **kwargs)
+    policy = _policy(build, 1)
+    policy.contact = SimpleNamespace(act=lambda env, obs: CONTACT_ACTION.copy(), set_task=Mock())
+    drawn, real = [], policy._head_batch
+
+    def spy(idx):
+        for e, c in zip(policy._hend[idx].tolist(), policy._hlen[idx].tolist()):
+            drawn.append(policy._store["action"][e - c : e].clone())
+        return real(idx)
+
+    policy._head_batch = spy
+    pos, buffer, rows = np.array([256.0, 256.0]), ([], []), []
+    for k in range(chunks):
+        before = [p.detach().clone() for p in policy.heads.parameters()]
+        _, pos = _chunk(policy, pos, buffer)
+        if k in put_back_at:
+            buffer = ([], [])
+        stats = policy.observe(*buffer)
+        changed = any(not torch.equal(a, b) for a, b in zip(before, policy.heads.parameters()))
+        rows.append((stats, changed))
+    return policy, rows, drawn
+
+
+def _contact_model_action(policy):
+    """The model action a contact chunk's constant env actions make."""
+    obses = aggregate_dct([_obs(np.array([256.0, 256.0]))] * (FRAMESKIP + 1))
+    _, action = model_segment(policy.preprocessor, obses,
+                              np.stack([CONTACT_ACTION] * FRAMESKIP), FRAMESKIP)
+    return action.flatten()
+
+
+def test_contact_head_replay_holds_whole_contact_windows_only():
+    """3 explore, 3 contact chunks, num_hist 3: only each contact phase's third transition has a
+    window of contact play alone (chunks 5 and 11, recorded at the next chunk's start). The
+    head trains only in contact chunks, only once that replay holds one, and every window its
+    batches draw holds the contact controller's actions alone. The replay of both phases, the
+    calibration and the newest estimate go on for every chunk."""
+    policy, rows, drawn = _contact_replay_run(3, 3, 13)
+    sizes = [stats[HEAD_REPLAY] for stats, _ in rows]
+    assert sizes == [0] * 6 + [1] * 6 + [2]
+    contact = [stats[CONTACT_PLAY] for stats, _ in rows]
+    assert contact == ([False] * 3 + [True] * 3) * 2 + [False]
+    trains = [contact[k] and sizes[k] > 0 for k in range(13)]  # chunks 9, 10, 11
+    assert [changed for _, changed in rows] == trains
+    assert [stats[HEAD_STEPS] for stats, _ in rows] == [int(t) for t in trains]
+    assert len(drawn) == 3  # one window a step, from a replay of one
+    want = _contact_model_action(policy)
+    for actions in drawn:  # the window's every action: the contact controller's
+        assert len(actions) == 3
+        assert all(torch.allclose(a, want) for a in actions)
+    assert policy._replay_len() == 12  # both phases still fill the replay
+    assert all(math.isfinite(stats[CALIBRATION["z_loss"]]) for stats, _ in rows)
+    assert all(math.isfinite(stats[ESTIMATE]) for stats, _ in rows[1:])
+
+
+def test_a_put_back_shortens_a_contact_window_as_the_replay_does():
+    """A put-back after the first contact chunk (3) drops its transition; chunk 4's window then
+    starts at chunk 4 (1 action, the contact one): eligible, recorded at chunk 5's start. So a
+    short window enters only where the actual history is short."""
+    policy, rows, drawn = _contact_replay_run(3, 3, 7, put_back_at=(3,))
+    assert [stats[HEAD_REPLAY] for stats, _ in rows] == [0] * 5 + [1, 2]
+    assert policy._hlen.tolist() == [1, 2]
+    assert [changed for _, changed in rows] == [False] * 5 + [True, False]
+    assert all(torch.allclose(a, _contact_model_action(policy)) for w in drawn for a in w)
+
+
+def test_head_replay_mixed_is_the_default_and_contact_logs_its_size():
+    policy = _policy(lambda **kw: ContactPredErrorPolicy(3, 2, **kw), 1)
+    assert policy.head_replay == "mixed" and policy._head_len() == policy._replay_len()
+    policy.contact = SimpleNamespace(act=lambda env, obs: CONTACT_ACTION.copy(), set_task=Mock())
+    pos, buffer = np.array([256.0, 256.0]), ([], [])
+    _, pos = _chunk(policy, pos, buffer)
+    assert HEAD_REPLAY not in policy.observe(*buffer) and "contact" not in policy._store
+    with pytest.raises(ValueError, match="head_replay"):
+        _policy(lambda **kw: ContactPredErrorPolicy(3, 2, head_replay="contacts", **kw), 1)
+
+
+def test_contact_head_replay_survives_fifo_and_store_shifts():
+    """replay_size 3: both replays drop their oldest, the store its unheld frames, and the
+    head's windows shift with it. Every head window still holds contact actions alone, its own
+    flag and the store's agreeing; the head replay keeps the last 3 eligible transitions and
+    spans more chunks than the replay of both phases (3 explore, 5 contact: 3 a phase)."""
+    policy, rows, drawn = _contact_replay_run(3, 5, 26, replay_size=3)
+    sizes = [stats[HEAD_REPLAY] for stats, _ in rows]
+    assert sizes == [0] * 6 + [1, 2, 3, 3, 3, 3, 3, 3, 3] + [3] * 8 + [3, 3, 3]
+    assert len(policy._end) == 3 and len(policy._hend) == 3
+    assert int((policy._hend - policy._hlen).min()) >= 0  # every window inside the store
+    assert int(policy._hend.min()) < int(policy._end.min())  # older than the mixed replay's
+    want = _contact_model_action(policy)
+    for e, c in zip(policy._hend.tolist(), policy._hlen.tolist()):
+        assert bool(policy._store["contact"][e - c : e].all())
+        assert all(torch.allclose(a, want) for a in policy._store["action"][e - c : e])
+    assert drawn and all(torch.allclose(a, want) for w in drawn for a in w)

@@ -1,0 +1,21 @@
+# @package _global_
+# Hanqi's corrected head-only-during-contact arm (2026-12-06 04:36 PM EST: "updates to only be
+# when the model is running the contact exploration and only based on the model's experiences
+# in the contact exploration"). The frozen headcontact arm (#76, prederror_contact_head/
+# headcontact: 25/25 phases, explore first), with two changes: the head's replay holds only
+# transitions whose whole window was contact play (head_replay contact), and the explore phases
+# plan with DNS k 3 (Hanqi, 2026-12-06: "rather than using a standard prederror CEM, use the DNS
+# (skip standard CEM since we know DNS is better)"), as the DNS50 arm (dns_contact_duty_cycle/
+# dns50) does. So it is the DNS50 arm with head_replay contact alone; DNS50 and the frozen
+# headcontact results stay labelled mixed replay.
+defaults:
+  - /experiment/prederror_contact_head/headcontact
+  - _self_
+
+policy:
+  name: prederror_contact_dns50_replay  # labels and the run dir only
+  head_replay: contact
+  cem:
+    dns_k: 3
+wandb:
+  group: codex-contact-phase-replay
