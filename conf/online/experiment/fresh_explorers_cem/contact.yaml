@@ -10,6 +10,6 @@ defaults:
   - override /policy: contact
   - _self_
 
-max_action: 50                # px: as every arm; scripted contact never samples an action, so a no-op
+max_action: 50                # px: as every arm; scripted contact never samples one: a no-op
 wandb:
   group: codex-exp-fresh-explorers-cem-search

@@ -1,0 +1,15 @@
+# @package _global_
+# Fresh Hanqi-owned prederror arm of the CEM-search comparison: the exploration CEM keeps diverse
+# parents by Dominated Novelty Search's local competition (Bahlous-Boldi et al. 2025), fitness =
+# prederror's own score.
+# Otherwise prederror.yaml's recipe (env_suite/adapting_10k, max_action 50). Every arm executes the
+# returned plan's first model step (5 env actions) and replans each chunk; the eval's goal MPC is
+# untouched. Interface: cem-variants (#77).
+defaults:
+  - /experiment/fresh_explorers_cem/prederror
+  - _self_
+
+policy:
+  name: prederror_dns
+  cem:
+    dns_k: 3                  # Dominated Novelty Search's k nearest fitter neighbours

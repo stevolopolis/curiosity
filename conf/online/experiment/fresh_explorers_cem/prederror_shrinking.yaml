@@ -1,0 +1,15 @@
+# @package _global_
+# Fresh Hanqi-owned prederror arm of the CEM-search comparison: the exploration CEM plans 20, 15,
+# 10, then 5 model steps across its iterations within each call.
+# Otherwise prederror.yaml's recipe (env_suite/adapting_10k, max_action 50). Every arm executes the
+# returned plan's first model step (5 env actions) and replans each chunk; the eval's goal MPC is
+# untouched. Interface: cem-variants (#77).
+defaults:
+  - /experiment/fresh_explorers_cem/prederror
+  - _self_
+
+policy:
+  name: prederror_shrinking
+  cem:
+    horizon: 100
+    horizon_schedule: [100, 75, 50, 25]  # env steps per iteration: 20, 15, 10, then 5 model steps
