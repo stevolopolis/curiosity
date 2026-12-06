@@ -21,7 +21,7 @@ import torch.nn as nn
 from online.curiosity import _PredictionScoreCEM
 from online.empowerment import _EmpowermentCEM
 from online.policies import ContactPolicy, RandomPolicy, score_sub_planner
-from planning.cem import CEMPlanner, _competition
+from planning.cem import CEMPlanner, _children, _competition
 
 A = 2  # action dim of the toys
 
@@ -292,15 +292,64 @@ def test_dns_refines_near_cem_at_the_plan_size(target):
     assert losses[3] < 3 * losses[None] + 1 and losses[3] < 0.3 * 50 * target**2
 
 
-def test_dns_never_returns_a_nan_scored_candidate():
-    def score(action):  # NaN for a third of the candidates
+def test_dns_returns_the_best_finite_scored_candidate_when_some_score_nan():
+    """The NaN scores sit on the fittest third of each batch: the plan is the best candidate
+    among those scored finite, over every iteration."""
+    def score(action):
         s = _peak(action)
-        return s.masked_fill(torch.arange(len(s)) % 3 == 1, float("nan"))
+        return s.masked_fill(s > s.quantile(2 / 3), float("nan"))
 
     cem = _ToyCEM(score, **_kwargs(dns_k=3))
     torch.manual_seed(0)
     plan, _ = cem.plan(_obs(), _obs())
-    assert plan.isfinite().all() and _peak(plan).isfinite().all()
+    pool = torch.cat([a.flatten(0, 1) for _, a in cem.batches])
+    scores = torch.cat([score(a.flatten(0, 1)) for _, a in cem.batches])
+    assert scores.isnan().any()
+    best = pool[scores.nan_to_num(nan=-torch.inf).argmax()]
+    assert torch.equal(plan[0], best)
+
+
+class _Recorder:
+    def __init__(self):
+        self.rows = []
+
+    def record(self, g, action, loss, elite=None, dns=None, carried=None):
+        self.rows.append((elite.clone(), dns.clone()))
+
+    def planned(self, plan, goals):
+        pass
+
+
+def test_dns_never_keeps_a_candidate_with_a_nan_descriptor():
+    """A NaN prediction (descriptor) would have no fitter neighbour, so +inf competition, and
+    would stay a parent for good (run-report's review, 1b): it is invalid instead."""
+    class _NaNDescribed(_ToyCEM):
+        def _describe(self, z):
+            super()._describe(z.masked_fill((torch.arange(len(z)) % 3 == 1)[:, None, None],
+                                            float("nan")))
+
+    cem = _NaNDescribed(_peak, **_kwargs(dns_k=3))
+    cem.recorder = _Recorder()
+    torch.manual_seed(0)
+    plan, _ = cem.plan(_obs(), _obs())
+    bad = torch.arange(cem.num_samples) % 3 == 1
+    for elite, competition in cem.recorder.rows:
+        assert not elite[0, bad].any() and (competition[0, bad] == -torch.inf).all()
+        assert competition[0, ~bad].isnan().sum() == 0
+    assert plan.isfinite().all() and float(_peak(plan)) > -5
+
+
+def test_a_parent_that_is_also_an_elite_counts_once_in_its_niche():
+    """Counted twice, the fittest parent's niche had std ~0 and its children were copies of it
+    (run-report's review, 1a)."""
+    x0, x1, e1 = (torch.full((1, 1, 1, 1), v) for v in (0.0, 5.0, 2.0))
+    parents, elites = torch.cat([x0, x1], 1), torch.cat([x0, e1], 1)
+    joins = torch.tensor([[False, True]])
+    center, sd = _children(parents, elites, torch.tensor([[0, 1]]), joins, n=4)
+    # children 0, 1: the elites' mean 1 and std sqrt(2); 2: parent 0 alone, the elites' std;
+    # 3: parent 1's niche {5, 2}, mean 3.5, std 3 / sqrt(2)
+    assert torch.allclose(center.flatten(), torch.tensor([1.0, 1.0, 0.0, 3.5]))
+    assert torch.allclose(sd.flatten(), torch.tensor([2**0.5, 2**0.5, 2**0.5, 3 / 2**0.5]))
 
 
 def test_dns_draws_as_cem_does_and_scores_as_many_candidates():
