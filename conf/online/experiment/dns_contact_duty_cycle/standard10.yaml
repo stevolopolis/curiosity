@@ -1,0 +1,16 @@
+# @package _global_
+# Keep the frozen contact-head recipe; only exploration search and phase schedule change.
+defaults:
+  - /experiment/prederror_contact_head/headcontact
+  - _self_
+
+policy:
+  name: prederror_contact_standard10
+  explore_chunks: 225
+  contact_chunks: 25
+  contact_first: true
+  head_contact_only: true
+  cem:
+    dns_k: null
+wandb:
+  group: codex-exp-dns-contact-duty-cycle
