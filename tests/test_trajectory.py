@@ -98,7 +98,8 @@ MODEL_CFG = {  # the released model's hydra.yaml, the part online_train.py reads
     },
 }
 PREDERROR = ["policy=prederror", "environment=square", "steps=8", "chunks_per_target=4",
-             "policy.min_replay=3", "policy.hidden=16", "max_action=50", "eval.every=4"]
+             "policy.warmup=0", "policy.min_replay=3", "policy.hidden=16", "max_action=50",
+             "eval.every=4"]
 CONTACT = ["policy=contact", "steps=40", "chunks_per_target=10", "eval.every=null"]
 RUNS = {  # online_train.py's overrides, past ckpt_base_path and the run dir
     "prederror": PREDERROR,

@@ -17,8 +17,8 @@ imagined frames lie from the frames the stream has seen, in the world model's ow
 Until the memory holds k frames the policy draws the random policy's actions, as the curiosity
 policies do before min_replay; in a never-reset world (arena_clip) plans and draws alike are
 projected to the actions the env executes (arena_projection). For the first `warmup` steps
-(none by default) it plays contact (contact.yaml's ContactPolicy, the same seed), its chunk
-starts joining the memory.
+it plays contact (contact.yaml's ContactPolicy, the same seed), its chunk starts joining the
+memory.
 No heads and no training: the signal is the world model's encoder and predictor alone.
 """
 

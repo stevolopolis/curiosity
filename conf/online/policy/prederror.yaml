@@ -13,4 +13,4 @@ min_replay: 32                # until the replay holds these, the random policy'
 train_steps: 4                # Adam steps per chunk
 batch_size: 256               # or all of the replay while smaller
 lr: 1e-3
-warmup: 0                     # steps of contact play first (0: the random start alone)
+warmup: 100                   # steps of contact play first, its transitions in the replay

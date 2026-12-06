@@ -17,7 +17,7 @@ prederror's observe returns the loss of its head's training at the chunk's start
 training, of the log error of the transition recorded there, the last chunk's
 (policy/prederror/log_z_loss, which online_train.py puts on that chunk's row).
 disagree_ensemble's update returns each member's loss (policy/ensemble/member_loss/<k>).
-For the first `warmup` steps (none by default) the policy plays contact (contact.yaml's
+For the first `warmup` steps the policy plays contact (contact.yaml's
 ContactPolicy, the same seed); each contact chunk's model action is made from the env actions
 the loop executes, as the loop makes it (model_segment), so the heads learn from the warm-up too.
 Then, until the replay holds min_replay transitions, the policy draws the random policy's

@@ -58,7 +58,8 @@ and merged like any other change.
   prints the run's table: successes and the mean margin per step, with a paired sign test
   against step 0.
 - `online/`: their plug-ins and helpers.
-  - `explorers/`: the data-collection policies, a module each.
+  - `explorers/`: the data-collection policies, a module each. Every explorer plays `warmup`
+    (100) steps of contact first and learns from them as from its own rollouts.
     - `base.py`: `_ChunkPolicy`, the policies' base, and the arena's action side. In a
       never-reset world, `clip_to_arena` clips each action, and `arena_projection` makes CEM
       plan only the actions the env executes. `max_action` (px; null, the default, is off) caps
@@ -68,7 +69,7 @@ and merged like any other change.
       `RandomPolicy`. `contact.py`: `ContactPolicy`, scripted contact play: pick an object, go
       behind it, push it, repeat.
     - `curiosity.py`: exploration policies, CEM on a learned intrinsic score (`PredErrorPolicy`),
-      after an optional contact-play warm-up (`warmup`). `EnsembleDisagreePolicy`
+      after the contact-play warm-up (`warmup`). `EnsembleDisagreePolicy`
       (Plan2Explore) scores the variance of randomly initialized copies of the predictor's
       architecture, which train after each update on its batch, with its loss and optimizer.
       `online_train.py` passes each chunk to a policy's `observe`, and each update's batch to its
