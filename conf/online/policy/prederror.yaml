@@ -7,10 +7,12 @@ _target_: online.explorers.curiosity.PredErrorPolicy
 _recursive_: false            # contact is built inside the policy, with its runtime seed
 name: prederror
 plan_cfg: adajepa_plan_cem_pushobj.yaml  # under conf/: its planner.sub_planner is the CEM
+cem: {}                       # override plan_cfg's sub_planner keys for this CEM alone, e.g.
+                              # {horizon: 100, var_scale: 4}; horizon in env steps, a multiple
+                              # of frameskip
 hidden: 256                   # the head's two hidden layers
 replay_size: 2000             # the last transitions, FIFO
-min_replay: 32                # until the replay holds these, the random policy's actions
 train_steps: 4                # Adam steps per chunk
 batch_size: 256               # or all of the replay while smaller
 lr: 1e-3
-warmup: 0                     # steps of contact play first (0: the random start alone)
+warmup: 100                   # steps of contact play first, its transitions in the replay

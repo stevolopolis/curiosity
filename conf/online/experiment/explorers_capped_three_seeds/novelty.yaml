@@ -8,5 +8,8 @@ defaults:
   - _self_
 
 max_action: 50                # px: about the p95 of the pretraining actions' norm (#57)
+policy:
+  warmup: 0                   # no contact play first, as the sweep ran it (its random draws
+                              # until the memory held k frames are gone: CEM from step 1)
 wandb:
   group: online-explorers-capped-three-seeds

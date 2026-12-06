@@ -58,17 +58,18 @@ and merged like any other change.
   prints the run's table: successes and the mean margin per step, with a paired sign test
   against step 0.
 - `online/`: their plug-ins and helpers.
-  - `explorers/`: the data-collection policies, a module each.
+  - `explorers/`: the data-collection policies, a module each. Every explorer plays `warmup`
+    (100) steps of contact first and learns from them as from its own rollouts.
     - `base.py`: `_ChunkPolicy`, the policies' base, and the arena's action side. In a
       never-reset world, `clip_to_arena` clips each action, and `arena_projection` makes CEM
       plan only the actions the env executes. `max_action` (px; null, the default, is off) caps
-      each env action a planning policy samples, plans or draws at random (`cap_projection`,
-      before the arena clip); the eval stays uncapped.
+      each env action a planning policy samples or plans (`cap_projection`, before the arena
+      clip); the eval stays uncapped.
     - `goal.py`: `GoalPolicy`, CEM toward the target's goal frame. `random.py`:
       `RandomPolicy`. `contact.py`: `ContactPolicy`, scripted contact play: pick an object, go
       behind it, push it, repeat.
     - `curiosity.py`: exploration policies, CEM on a learned intrinsic score (`PredErrorPolicy`),
-      after an optional contact-play warm-up (`warmup`). `EnsembleDisagreePolicy`
+      after the contact-play warm-up (`warmup`). `EnsembleDisagreePolicy`
       (Plan2Explore) scores the variance of randomly initialized copies of the predictor's
       architecture, which train after each update on its batch, with its loss and optimizer.
       `online_train.py` passes each chunk to a policy's `observe`, and each update's batch to its
@@ -76,7 +77,9 @@ and merged like any other change.
       error of the transition recorded at the chunk's start beside the head's estimate of it
       before training on it). Their CEM, novelty's and empowerment's (`_ScoreCEM` and its
       subclasses) replay each rollout from a CUDA graph on a GPU, captured once per input shape
-      (`_rollout`).
+      (`_rollout`). Each is the plan config's sub_planner with the keys `policy.cem` overrides
+      (`_score_cem`), e.g. `+policy.cem.horizon=100` (env steps, a multiple of frameskip)
+      `+policy.cem.var_scale=4`; the eval's CEM keeps the plan config's.
     - `empowerment.py`: `EmpowermentPolicy`, CEM maximizing the model's empowerment summed over
       the rollout: per step, the Gaussian-channel capacity from the action to the predicted next
       token, by water-filling on its exact Jacobian, under the warm-up's one-step error as

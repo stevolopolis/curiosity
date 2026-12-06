@@ -17,14 +17,13 @@ prederror's observe returns the loss of its head's training at the chunk's start
 training, of the log error of the transition recorded there, the last chunk's
 (policy/prederror/log_z_loss, which online_train.py puts on that chunk's row).
 disagree_ensemble's update returns each member's loss (policy/ensemble/member_loss/<k>).
-For the first `warmup` steps (none by default) the policy plays contact (contact.yaml's
-ContactPolicy, the same seed); each contact chunk's model action is made from the env actions
-the loop executes, as the loop makes it (model_segment), so the heads learn from the warm-up too.
-Then, until the replay holds min_replay transitions, the policy draws the random policy's
-actions.
-In a never-reset world (arena_clip) plans and draws alike are projected to the actions the env
-executes (arena_projection), so the heads learn from those. With max_action, they are capped
-first (cap_projection).
+For the first `warmup` steps the policy plays contact (contact.yaml's ContactPolicy, the same
+seed); each contact chunk's model action is made from the env actions the loop executes, as the
+loop makes it (model_segment), so the heads learn from the warm-up too. Then it plans with CEM,
+on untrained heads if no transition is in yet.
+In a never-reset world (arena_clip) the plans are projected to the actions the env executes
+(arena_projection), so the heads learn from those. With max_action, they are capped first
+(cap_projection).
 The heads take nothing from the world model's gradients or RNG: they init and sample from their
 own seeded RNG.
 """
@@ -170,7 +169,6 @@ class _CuriosityPolicy(_ChunkPolicy):
         out_dim,
         hidden,
         replay_size,
-        min_replay,
         train_steps,
         batch_size,
         lr,
@@ -178,18 +176,19 @@ class _CuriosityPolicy(_ChunkPolicy):
         contact,
         arena_clip=False,
         max_action=None,
+        cem=None,
         **kwargs,
     ):
         super().__init__(preprocessor, frameskip, arena_clip, max_action)
         self.cem, self.reuse_actions = _score_cem(
-            _ScoreCEM, self._score, wm, preprocessor, frameskip, action_dim, plan_cfg
+            _ScoreCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem,
+            score_fn=self._score,
         )
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
         self.warmup = warmup
         self.wm = wm
         self.action_dim = action_dim
         self.replay_size = replay_size
-        self.min_replay = min_replay
         self.train_steps = train_steps
         self.batch_size = batch_size
         self.device = next(wm.parameters()).device
@@ -209,7 +208,6 @@ class _CuriosityPolicy(_ChunkPolicy):
             ).to(self.device)
         self.optimizer = torch.optim.Adam(self.heads.parameters(), lr=lr)
         self._rng = torch.Generator().manual_seed(seed)  # the heads' batches
-        self._act_rng = torch.Generator().manual_seed(seed)  # warm-up draws, as RandomPolicy's
         self._memo, self._acts = None, []
         self._env_step, self._contact = 0, []  # the contact chunk played: (obs, env action)s
 
@@ -262,24 +260,15 @@ class _CuriosityPolicy(_ChunkPolicy):
             self._train()
 
     def _plan(self, obs):
+        """Start the chunk, then CEM's plan from the current frame."""
         self._start_chunk(obs)
-        action = self._choose(obs)
+        obs_0 = {k: v[None, None] for k, v in obs.items()}
+        actions, _ = self.cem.plan(
+            obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project
+        )
+        self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
+        action = actions.detach()[:, :1].cpu()
         self._acts.append(action.to(self.device))
-        return action
-
-    def _choose(self, obs):
-        """The random policy's draw until the replay holds min_replay transitions, then CEM's."""
-        if self._replay_len() < self.min_replay:
-            action = torch.randn(1, 1, self.action_dim, generator=self._act_rng)
-            if self._project is not None:
-                action = self._project(action)
-        else:
-            obs_0 = {k: v[None, None] for k, v in obs.items()}
-            actions, _ = self.cem.plan(
-                obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project
-            )
-            self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
-            action = actions.detach()[:, :1].cpu()
         return action
 
     def _train(self):
@@ -435,10 +424,10 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
       at each imagined token, the members' variance (mean over dims) of their predictions of it
       from the window before it, summed over the rollout.
     observe keeps the newest real frames, which start the next plan's rollout. For the first
-    `warmup` steps the policy plays contact (contact.yaml's ContactPolicy, the same seed); then
-    the random policy's actions until the members have trained min_updates times. In a
-    never-reset world (arena_clip) plans and draws alike are projected to the actions the env
-    executes (arena_projection)."""
+    `warmup` steps the policy plays contact (contact.yaml's ContactPolicy, the same seed), whose
+    chunks the members train on as on any; then CEM, on untrained members if no update has
+    trained them yet. In a never-reset world (arena_clip) the plans are projected to the actions
+    the env executes (arena_projection)."""
 
     def __init__(
         self,
@@ -449,22 +438,21 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
         seed,
         plan_cfg,
         n_members,
-        min_updates,
         warmup,
         contact,
         arena_clip=False,
         max_action=None,
+        cem=None,
         **kwargs,
     ):
         super().__init__(preprocessor, frameskip, arena_clip, max_action)
         self.cem, self.reuse_actions = _score_cem(
-            _WindowScoreCEM, self._score, wm, preprocessor, frameskip, action_dim, plan_cfg
+            _WindowScoreCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem,
+            score_fn=self._score,
         )
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
         self.warmup = warmup
-        self.min_updates = min_updates
         self.wm = wm
-        self.action_dim = action_dim
         self.device = next(wm.parameters()).device
         with torch.random.fork_rng(devices=[]):  # the members' init; the global RNG resumes after
             torch.default_generator.manual_seed(seed)
@@ -472,8 +460,7 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
         self.members.to(self.device).requires_grad_(True).eval()
         self._optimizers = None  # one per member, built at the first update
         self._dropout_rng = torch.Generator(self.device).manual_seed(seed).get_state()
-        self._act_rng = torch.Generator().manual_seed(seed)  # random draws, as RandomPolicy's
-        self._memo, self._hist, self._env_step, self._updates = None, None, 0, 0
+        self._memo, self._hist, self._env_step = None, None, 0
 
     def set_task(self, task):
         super().set_task(task)
@@ -489,11 +476,7 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
         return self.contact.act(env, obs)
 
     def _plan(self, obs):
-        """The random policy's draw until the members have trained min_updates times, then CEM's,
-        rolled out from the last num_hist real frames."""
-        if self._updates < self.min_updates:
-            action = torch.randn(1, 1, self.action_dim, generator=self._act_rng)
-            return action if self._project is None else self._project(action)
+        """CEM's plan, rolled out from the last num_hist real frames."""
         self.cem.hist = None
         if self._hist is not None:
             obs_h, act_h = self._hist
@@ -543,7 +526,6 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
                     losses.append(loss.item())
             self._dropout_rng = rng.get_state()
         self.members.eval()
-        self._updates += 1
         return {f"policy/ensemble/member_loss/{k}": loss for k, loss in enumerate(losses)}
 
     def _score(self, z, horizon):
@@ -560,25 +542,35 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
         return torch.stack([self.wm.visual_prop(p).flatten(1) for p in preds]).var(dim=0).mean(-1)
 
 
-def _score_cem(cem_class, score_fn, wm, preprocessor, frameskip, action_dim, plan_cfg):
-    """The plan config's sub_planner as a cem_class on score_fn, with its horizon in model steps,
-    and the config's reuse_actions."""
+def _score_cem(cem_class, wm, preprocessor, frameskip, action_dim, plan_cfg, cem, **kwargs):
+    """The plan config's sub_planner, with the keys cem (policy.cem) overrides, as a cem_class
+    (kwargs: its own, e.g. score_fn), with its horizon in model steps, and the config's
+    reuse_actions. The horizon is in env steps, as the sub_planner's: a multiple of frameskip.
+    A key the sub_planner lacks raises KeyError; another horizon, ValueError."""
     path = Path(__file__).resolve().parents[2] / "conf" / plan_cfg
     plan = OmegaConf.load(path).planner
     sub = OmegaConf.to_container(plan.sub_planner)
     del sub["target"]
+    cem = dict(cem or {})
+    unknown = set(cem) - set(sub)
+    if unknown:
+        raise KeyError(f"policy.cem: not keys of {plan_cfg}'s sub_planner: {sorted(unknown)}")
+    sub.update(cem)
+    if sub["horizon"] % frameskip:
+        raise ValueError(f"policy.cem.horizon: {sub['horizon']} env steps, not a multiple of "
+                         f"frameskip ({frameskip})")
     sub["horizon"] //= frameskip  # env steps -> model steps, as GoalPolicy gets it
-    cem = cem_class(
-        score_fn,
+    planner = cem_class(
         wm=wm,
         action_dim=action_dim,
         preprocessor=preprocessor,
         evaluator=None,
         wandb_run=DummyWandbRun(),
         log_filename=None,
+        **kwargs,
         **sub,
     )
-    return cem, plan.reuse_actions
+    return planner, plan.reuse_actions
 
 
 def _random_init(predictor):

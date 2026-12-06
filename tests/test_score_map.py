@@ -169,10 +169,10 @@ def _policy(name):
                   warmup=0, contact={"_target_": "types.SimpleNamespace"}, arena_clip=True,
                   max_action=CAP)
     if name == "prederror":
-        return PredErrorPolicy(hidden=16, replay_size=2000, min_replay=0, train_steps=0,
-                               batch_size=256, lr=1e-3, **common)
+        return PredErrorPolicy(hidden=16, replay_size=2000, train_steps=0, batch_size=256,
+                               lr=1e-3, **common)
     if name == "disagree_ensemble":
-        policy = EnsembleDisagreePolicy(n_members=3, min_updates=0, **common)
+        policy = EnsembleDisagreePolicy(n_members=3, **common)
     elif name == "empowerment":
         policy = EmpowermentPolicy(**common)
         policy.cem.noise = 1e-2  # sigma^2, as the warm-up's end fixes it
