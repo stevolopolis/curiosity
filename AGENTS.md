@@ -107,10 +107,11 @@ and merged like any other change.
     decoder's forward, as the update skips it) and on held-out segments, and the held-out
     latents' std and effective rank.
   - `trajectory.py`: the run logs, npz files of rows, a row per model step (states, actions, the
-    goal check, contacts, kicks, put-backs, CEM's candidates and plan; the held-out loss terms):
-    the training's trajectory, the held-out and the success files; their writers, their loader
-    (`load`, `load_steps`) and the held-out means per stage (`heldout_means`). Its docstring is
-    the format. With the run's config, a row's `start` and `seed` replay the env bit for bit.
+    goal check, contacts, kicks, put-backs, CEM's candidates, plan and score map; the held-out
+    loss terms): the training's trajectory, the held-out and the success files; their writers,
+    their loader (`load`, `load_steps`) and the held-out means per stage (`heldout_means`). Its
+    docstring is the format. With the run's config, a row's `start` and `seed` replay the env bit
+    for bit.
   - `success_eval.py`: the success eval's workspace on (start, goal) state pairs; per goal,
     success, the final state and the log margin; each state's `goal_latent_dist`, live or from a
     replay of an older eval's rows; and the paired sign test against step 0.

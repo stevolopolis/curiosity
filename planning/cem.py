@@ -1,3 +1,5 @@
+from functools import partial
+
 import torch
 import numpy as np
 from einops import rearrange
@@ -76,15 +78,7 @@ class CEMPlanner(BasePlanner):
         Returns:
             actions: (B, T, action_dim) torch.Tensor, T <= self.horizon
         """
-        trans_obs_0 = move_to_device(
-            self.preprocessor.transform_obs(obs_0), self.device
-        )
-        trans_obs_g = move_to_device(
-            self.preprocessor.transform_obs(obs_g), self.device
-        )
-        with torch.no_grad():
-            z_obs_0 = self.wm.encode_obs(trans_obs_0)  # the start frames, once per plan
-            z_obs_g = self.wm.encode_obs(trans_obs_g)
+        z_obs_0, z_obs_g = self._encoded(obs_0, obs_g)  # the start frames, once per plan
 
         mu, sigma = self.init_mu_sigma(obs_0, actions)
         mu, sigma = mu.to(self.device), sigma.to(self.device)
@@ -134,6 +128,37 @@ class CEMPlanner(BasePlanner):
         if self.recorder is not None:
             self.recorder.planned(plan, goals)
         return plan, np.full(n_evals, np.inf)  # all valid
+
+    def record_score_map(self, obs_0, obs_g, project=None, step=None):
+        """Hand the recorder, if set, every goal's score map from obs_0 toward obs_g: the
+        objective plan would give fixed plans of horizon model steps (_score), mapped by project
+        and scored at step as plan maps and scores its samples. A policy calls it at each chunk
+        start, whether or not CEM plans there, with the objective's state (hist) set as for plan;
+        it draws from no RNG."""
+        if self.recorder is None:
+            return
+        goals = torch.arange(obs_0["visual"].shape[0], device=self.device)
+        score = partial(self._score, obs_0, obs_g, g=goals, step=step)
+        self.recorder.record_map(goals, self.horizon, project, score)
+
+    def _encoded(self, obs_0, obs_g):
+        """The start and goal frames, encoded."""
+        trans = [move_to_device(self.preprocessor.transform_obs(o), self.device)
+                 for o in (obs_0, obs_g)]
+        with torch.no_grad():
+            return self.wm.encode_obs(trans[0]), self.wm.encode_obs(trans[1])
+
+    def _score(self, obs_0, obs_g, action, g, step=None):
+        """Minus the objective of given plans action (len(g), n, T, action_dim), normalized, of
+        goals g from start and goal frames obs_0 and obs_g, as plan scores its samples:
+        num_samples plans per _rollout_loss call, the last padded with its last plan, so every
+        call has the shape of plan's: (len(g), n)."""
+        z_obs_0, z_obs_g = self._encoded(obs_0, obs_g)
+        n = action.shape[1]
+        pad = action[:, -1:].expand(-1, -n % self.num_samples, -1, -1)
+        batches = torch.cat([action, pad], dim=1).split(self.num_samples, dim=1)
+        loss = torch.cat([self._rollout_loss(z_obs_0, z_obs_g, a, g, step) for a in batches], 1)
+        return -loss[:, :n]
 
     @staticmethod
     def _projected(mu, goals, project):

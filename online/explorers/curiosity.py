@@ -271,6 +271,7 @@ class _CuriosityPolicy(_ChunkPolicy):
     def _plan(self, obs):
         """CEM's plan from the current frame."""
         obs_0 = {k: v[None, None] for k, v in obs.items()}
+        self.cem.record_score_map(obs_0, obs_0, self._project)  # record the chunk start's map
         actions, _ = self.cem.plan(
             obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project
         )
@@ -489,6 +490,7 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
             with torch.no_grad():
                 self.cem.hist = (self.wm.encode_obs(obs_h), act_h)  # under the current encoder
         obs_0 = {k: v[None, None] for k, v in obs.items()}
+        self.cem.record_score_map(obs_0, obs_0, self._project)  # record the chunk start's map
         actions, _ = self.cem.plan(
             obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project
         )
