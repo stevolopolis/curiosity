@@ -170,6 +170,20 @@ class _WindowScoreCEM(_PredictionScoreCEM):
         return self.score_fn(z, horizon)
 
 
+class _TokenScoreCEM(_PredictionScoreCEM):
+    """_PredictionScoreCEM whose score_fn(z, act, horizon) reads the whole rollout z (samples,
+    k + horizon + 1, ...): the k real frames of hist (none by default), the current frame, then
+    the imagined tokens, each token with its visual, proprio and action parts; and the sampled
+    actions act (samples, horizon). It scores the current frame and the imagined tokens before
+    the last, as _ScoreCEM does. Without hist its rollout and _describe are _ScoreCEM's."""
+
+    def _rollout_score(self, z_0, act, horizon):
+        """score_fn of the current and the horizon - 1 imagined tokens: (samples, horizon)."""
+        z = self._rollout(act, z_0)
+        self._describe(self.wm.visual_only(z[:, -horizon:]))  # the predicted frames
+        return self.score_fn(z, act[:, -horizon:], horizon)
+
+
 class _CuriosityPolicy(_ChunkPolicy):
     """Records transitions, trains the heads after each chunk and plans with CEM on their
     score. Subclasses implement _target(z) (the head's target from the encoded window, whose
@@ -388,12 +402,44 @@ class PredErrorPolicy(_CuriosityPolicy):
     contact play (policy/prederror/contact_play) and its calibration (_calibration,
     policy/prederror/calibration/*), taken in observe, before the update that follows the
     chunk, as PR66 (72e5713, 25e10dc) took it. _head_trains gates the steps; the estimates and
-    the calibration are taken either way."""
+    the calibration are taken either way.
+    head_arch picks the head; its target, replay, gate and calibration are the same for all:
+    - mlp (default): the MLP on (z_t visual, a_t), as before, bit for bit;
+    - mlp_proprio: the same MLP, reading z_t's encoded proprio too (the proprio encoder's
+      proprio_dim // num_proprio_repeat dims): (z_t visual, z_t proprio, a_t);
+    - predictor: a copy of the world model's predictor, taken once here, from the weights the
+      run starts with, reads the window of up to num_hist tokens that ends at z_t (each token's
+      visual, proprio and action parts, as the world model's prediction of z_{t+1} reads it);
+      a linear readout of its output at z_t gives the estimate. The copy and the readout are
+      the head: they train together, the copy at predictor_lr (null: lr), the readout at lr;
+      they share no parameter with the world model, whose predictor the head never steps. The
+      copy runs with dropout off. Its CEM changes exploration's rollouts: they start from the
+      real chunk-start frames before the current one too (since the last jump or put-back, up
+      to num_hist - 1, encoded under the current model with their executed actions), as
+      _PredictionScoreCEM's do, so that the world model predicts each imagined token from the
+      same window the head reads there, as in its training. mlp and mlp_proprio keep plain
+      prederror's rollout, from the current frame alone. The goal MPC is unchanged."""
 
-    def __init__(self, **kwargs):
+    HEAD_ARCHS = ("mlp", "mlp_proprio", "predictor")
+    head_arch = "mlp"  # the instance's, from __init__
+
+    def __init__(self, head_arch="mlp", predictor_lr=None, **kwargs):
+        if head_arch not in self.HEAD_ARCHS:
+            raise ValueError(f"head_arch must be one of {self.HEAD_ARCHS}, not {head_arch!r}")
+        if predictor_lr is not None and head_arch != "predictor":
+            raise ValueError("predictor_lr is the predictor head's alone")
+        self.head_arch = head_arch
+        wm = kwargs["wm"]
+        if head_arch != "mlp":
+            self._cem_class = _TokenScoreCEM  # the score reads the rollout's tokens
+        if head_arch == "mlp_proprio":
+            kwargs["in_dim"] = (wm.encoder.emb_dim + wm.proprio_dim // wm.num_proprio_repeat
+                                + kwargs["action_dim"])
         super().__init__(n_heads=1, out_dim=1, **kwargs)
         if self.wm.concat_dim != 1 or self.wm.proprio_dim < 1:  # one visual token per frame,
             raise ValueError("prederror needs concat_dim 1 and proprio dims")  # proprio dims last
+        if head_arch == "predictor":
+            self._predictor_head(kwargs["seed"], kwargs["lr"], predictor_lr)
         self._head_steps = 0  # the head's Adam steps at this chunk's start
         self._store = {}  # the chunk-start frames: visual (uint8), proprio, action executed
         self._end = torch.zeros(0, dtype=torch.long, device=self.device)  # windows' last frames
@@ -440,10 +486,14 @@ class PredErrorPolicy(_CuriosityPolicy):
         actions = frame["action"].clone()
         actions[:, -1:] = action
         z = self.wm.encode(obs, torch.cat([actions, torch.zeros_like(action)], dim=1))
-        estimate = self._score(self.wm.visual_only(z)[:, n - 1].flatten(1), action[:, 0])
         window = z[:, torch.arange(self.wm.num_hist).clamp_max(n - 1)]  # right-padded, as _batch
+        c = torch.tensor([n], device=self.device)
+        if self.head_arch == "mlp":  # as before
+            estimate = self._score(self.wm.visual_only(z)[:, n - 1].flatten(1), action[:, 0])
+        else:  # the same window as the head's training reads
+            estimate = self._head(self._head_x(window, c, action[:, 0]))[:, 0]
         z_next = self.wm.visual_prop(z)[:, n]  # (1, tokens, dims)
-        predicted = self._predict(window, torch.tensor([n], device=self.device))
+        predicted = self._predict(window, c)
         err = F.mse_loss(predicted, z_next.flatten(1), reduction="none").view_as(z_next)
         p = self.wm.proprio_dim
         values = torch.stack([estimate[0], _log(err.flatten(1).mean(dim=1))[0],
@@ -491,7 +541,7 @@ class PredErrorPolicy(_CuriosityPolicy):
         self._tokens = self._encode_store()
         x, _ = self._batch(self._end.new_tensor([len(self._end) - 1]))  # the newest
         with torch.no_grad():
-            estimate = self.heads[0](x)  # before this call's steps: held out from the head
+            estimate = self._head(x)  # before this call's steps: held out from the head
         loss = None
         if self._head_trains():
             loss = super()._train()
@@ -532,15 +582,110 @@ class PredErrorPolicy(_CuriosityPolicy):
         rows = torch.arange(len(idx), device=self.device)
         z_next = self.wm.visual_prop(z)[rows, c].flatten(1)
         err = F.mse_loss(self._predict(z[:, :n], c), z_next, reduction="none").mean(dim=1)
-        z_t = self.wm.visual_only(z)[rows, c - 1].flatten(1)
-        x = torch.cat([z_t, self._store["action"][end - 1]], dim=1)
+        x = self._head_x(z[:, :n], c, self._store["action"][end - 1])
         return x, err.clamp_min(1e-12).log()[:, None]  # a zero error would poison the head
 
-    def _loss(self, x, y):
-        return F.mse_loss(self.heads[0](x), y)
+    def _head_x(self, window, c, action):
+        """The head's input for windows of tokens (b, num_hist, 1, dim), right-padded, whose
+        frame z_t is at c - 1, with a_t, the model action executed from it (b, action_dim):
+        (z_t visual, a_t) for mlp; (z_t visual, z_t proprio, a_t) for mlp_proprio; (window, c)
+        for predictor."""
+        if self.head_arch == "predictor":
+            return window, c
+        rows = torch.arange(len(window), device=self.device)
+        z_t = self.wm.visual_only(window)[rows, c - 1].flatten(1)
+        if self.head_arch == "mlp":
+            return torch.cat([z_t, action], dim=1)
+        return torch.cat([z_t, self._proprio(window)[rows, c - 1], action], dim=1)
 
-    def _score(self, z, a):
-        return self.heads[0](torch.cat([z, a], dim=-1))[..., 0]
+    def _proprio(self, z):
+        """Each token's encoded proprio, as separate_emb takes it: (b, frames, proprio dims)."""
+        return self.wm.separate_emb(z)[0]["proprio"]
+
+    def _head(self, x):
+        """The head's estimate of the log error: (b, 1)."""
+        if self.head_arch != "predictor":
+            return self.heads[0](x)
+        window, c = x
+        head = self.heads[0]
+        out = self.wm.predict(window, predictor=head["predictor"])  # the copy, on its window
+        out = out[torch.arange(len(window), device=self.device), c - 1].flatten(1)  # at z_t
+        return head["readout"](out)
+
+    def _loss(self, x, y):
+        return F.mse_loss(self._head(x), y)
+
+    def _score(self, *x):
+        """mlp: (z visual, a) -> e, as before. Otherwise _TokenScoreCEM's score of a rollout z
+        (samples, k + horizon + 1, ...), whose first k tokens are real frames before the current
+        one, under the sampled actions act (samples, horizon): the head's estimate at the
+        current token and the horizon - 1 imagined ones after it, (samples, horizon)."""
+        if self.head_arch == "mlp":
+            z, a = x
+            return self.heads[0](torch.cat([z, a], dim=-1))[..., 0]
+        z, act, horizon = x
+        k = z.shape[1] - horizon - 1
+        if self.head_arch == "mlp_proprio":
+            tokens = z[:, k: k + horizon]  # each with its sampled action, as the rollout set it
+            x = torch.cat([self.wm.visual_only(tokens).flatten(2), self._proprio(tokens), act], -1)
+            return self.heads[0](x)[..., 0]
+        return self._score_windows(z[:, : k + horizon], horizon)
+
+    def _score_windows(self, seq, horizon):
+        """The predictor head's estimate at each of the last horizon tokens of seq (samples,
+        frames, ...): the window ending there holds up to num_hist tokens of seq, the same
+        window the world model's rollout predicted the next token from. (samples, horizon)."""
+        s, m = len(seq), self.wm.num_hist
+        last = seq.shape[1] - horizon + torch.arange(horizon, device=self.device)
+        first = (last - m + 1).clamp_min(0)
+        frames = (first[:, None] + torch.arange(m, device=self.device)).clamp_max(seq.shape[1] - 1)
+        window = seq[:, frames].flatten(0, 1)  # (s * horizon, m, ...), right-padded
+        c = (last - first + 1).repeat(s)
+        return self._head((window, c))[:, 0].view(s, horizon)
+
+    def _predictor_head(self, seed, lr, predictor_lr):
+        """Replace the MLP head by a copy of the world model's predictor, as the run starts,
+        and a linear readout of its output token, seeded as the MLP was; and the optimizer."""
+        copy_ = copy.deepcopy(self.wm.predictor).eval()  # dropout off; its own parameters
+        for p in copy_.parameters():
+            p.requires_grad_(True)
+        dim = self.wm.encoder.emb_dim + self.wm.proprio_dim + self.wm.action_dim
+        with torch.random.fork_rng(devices=[]):
+            torch.default_generator.manual_seed(seed)
+            readout = nn.Linear(dim, 1)
+        self.heads = nn.ModuleList([nn.ModuleDict({"predictor": copy_, "readout": readout})])
+        self.heads.to(self.device)
+        self.optimizer = torch.optim.Adam([
+            {"params": copy_.parameters(), "lr": lr if predictor_lr is None else predictor_lr},
+            {"params": readout.parameters(), "lr": lr},
+        ])
+
+    def _choose(self, obs):
+        """As the parent; for the predictor head, CEM's rollouts start from the real frames
+        before the current one too (_history), so the world model and the head read the same
+        windows."""
+        if self.head_arch == "predictor":
+            self.cem.hist = self._history()
+        try:
+            return super()._choose(obs)
+        finally:
+            if self.head_arch == "predictor":
+                self.cem.hist = None
+
+    @torch.no_grad()
+    def _history(self):
+        """The chunk-start frames before the current one that the current frame's window holds
+        (since the last jump or put-back, up to num_hist - 1), as _PredictionScoreCEM's hist:
+        their encode_obs under the current model, (1, k, ...), and the actions executed from
+        them, (1, k, action_dim); None for none."""
+        k = min(self.wm.num_hist - 1, len(self._acts))
+        if k == 0:
+            return None
+        end = len(self._store["action"]) - 1  # the current frame
+        frame = {key: v[end - k: end][None] for key, v in self._store.items()}
+        visual = self.preprocessor.preprocess_obs_visual(frame["visual"])
+        obs = {"visual": self.preprocessor.transform(visual), "proprio": frame["proprio"]}
+        return self.wm.encode_obs(obs), frame["action"]
 
 
 class ContactPredErrorPolicy(PredErrorPolicy):

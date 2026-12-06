@@ -1,0 +1,17 @@
+# @package _global_
+# Hanqi's error-head architecture tests (branch codex/prederror-architectures, from 3308a8f): plain
+# prederror with DNS search (k 3, Hanqi: "use the DNS") on the frozen capped 10k recipe (explorers_capped_three_seeds/
+# prederror: env_suite/adapting_10k, max_action 50), seed and environment from the command line.
+# Only the head differs from the tuning branch's plain arm (prederror_contact_head/prederror).
+defaults:
+  - /experiment/prederror_contact_head/prederror
+  - _self_
+
+# Arm A: the MLP head also reads z_t's encoded proprio (10 dims): (z visual, z proprio, a).
+policy:
+  name: prederror_head_proprio  # labels and the run dir only
+  head_arch: mlp_proprio
+  cem:
+    dns_k: 3            # DNS search in place of CEM's refit, as #74's prederror_dns
+wandb:
+  group: codex-prederror-architectures

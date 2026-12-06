@@ -13,6 +13,9 @@ cem:                          # over the sub_planner (planning/cem.py); null kee
                               # repeats (e.g. [100, 75, 50, 25])
   dns_k: null                 # DNS search: k nearest fitter candidates (null: CEM's refit)
 hidden: 256                   # the head's two hidden layers
+head_arch: mlp                # mlp: (z visual, a), as before; mlp_proprio: + z's encoded proprio;
+                              # predictor: a copy of the WM predictor on the token window
+predictor_lr: null            # the predictor head's copy (null: lr); its readout trains at lr
 replay_size: 2000             # the last transitions, FIFO
 min_replay: 32                # until the replay holds these, the random policy's actions
 train_steps: 4                # Adam steps per chunk
