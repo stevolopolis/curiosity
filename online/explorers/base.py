@@ -27,15 +27,17 @@ ARENA_MARGIN = 1e-3  # px a projected target keeps inside ARENA, so float32 roun
 
 class _ChunkPolicy:
     """Executes one model step (frameskip env actions) per chunk and returns its env actions in
-    turn. At each chunk start it builds self._project, the chunk start's map to the actions the
-    env executes (with max_action, cap_projection; with arena_clip, arena_projection; with both,
-    the cap first), runs _start_chunk(obs), what the policy learns there, then takes its plan's
-    next model step, planning anew when none is left. Subclasses implement _plan(obs) -> (1, T,
-    frameskip * action dim), normalized, the model steps to execute: one, or with
-    execute_full_plan a CEM plan's all (_executed). The map takes a whole plan along the agent's
-    path from where it stands, which no contact changes (the agent is kinematic), so the loop's
-    clip leaves a plan's later steps alone too, up to float32 round-off past ARENA_MARGIN. A jump
-    (set_task) or a put-back (observe) drops the steps left: the next chunk plans anew."""
+    turn. At each chunk start it builds self._project, the chunk start's projection to the
+    actions the env executes (with max_action, cap_projection; with arena_clip,
+    arena_projection; with both, the cap first), runs _start_chunk(obs), what the policy learns
+    there, then takes its plan's next model step, planning anew when none is left. Subclasses
+    implement _plan(obs) -> (1, T, frameskip * action dim), normalized, the model steps to
+    execute: one, or with execute_full_plan a CEM plan's all (_executed). A CEM policy records
+    its score map at every chunk start (_score_map): in _plan, or alone at a chunk without a
+    plan. The projection takes a whole plan along the agent's path from where it stands, which
+    no contact changes (the agent is kinematic), so the loop's clip leaves a plan's later steps
+    alone too, up to float32 round-off past ARENA_MARGIN. A jump (set_task) or a put-back
+    (observe) drops the steps left: the next chunk plans anew."""
 
     def __init__(
         self, preprocessor, frameskip, arena_clip=False, max_action=None, execute_full_plan=False
@@ -68,16 +70,27 @@ class _ChunkPolicy:
         return self._queue.pop(0).astype(np.float32)  # one dtype: saved actions replay
 
     def _next_step(self, env, obs):
-        """At a chunk start: the map, _start_chunk, then the plan's next model step, (1, 1,
-        frameskip * action dim), from a new plan if none is left."""
+        """At a chunk start: the projection, _start_chunk, then the plan's next model step, (1, 1,
+        frameskip * action dim), from a new plan if none is left, else after the chunk start's
+        score map."""
         self._project = self._projection(env)
         self._start_chunk(obs)
-        if not self._steps:
+        if self._steps:
+            self._score_map(obs)  # no CEM call here: its map alone
+        else:
             self._steps = list(self._plan(obs).split(1, dim=1))
         return self._steps.pop(0)
 
     def _start_chunk(self, obs):
         """What the policy learns at each chunk start, from its frame obs: nothing here."""
+
+    def _score_map(self, obs):
+        """For an exploration CEM policy (cem): record the score map from the chunk start's frame
+        obs toward itself (CEMPlanner.record_score_map), the objective's state set as _plan sets
+        it. Returns obs as CEM takes it, (1, 1, ...) per key."""
+        obs_0 = {k: v[None, None] for k, v in obs.items()}
+        self.cem.record_score_map(obs_0, obs_0, self._project)  # record the chunk start's map
+        return obs_0
 
     def _executed(self, actions):
         """For a CEM policy (reuse_actions, _memo): the model steps of CEM's plan actions (1, H,

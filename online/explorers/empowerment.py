@@ -168,17 +168,21 @@ class EmpowermentPolicy(_ChunkPolicy):
         if self.cem.noise is None and self._step >= self.warmup and self._n:
             self.cem.noise = self._sq / self._n  # the mean squared residual per dim
 
-    def _plan(self, obs):
-        """Set the rollout's real frames before the current one, under the current encoder, then
-        plan from the current frame."""
+    def _score_map(self, obs):
+        """Set the rollout's real frames before the current one, under the current encoder; then
+        _ChunkPolicy's."""
         with torch.no_grad():
             if self._hist is None:
                 self.cem.hist = None
             else:
                 obs_h, act_h = self._hist
                 self.cem.hist = (self.wm.encode_obs(obs_h), act_h)
-        obs_0 = {k: v[None, None] for k, v in obs.items()}
-        self.cem.record_score_map(obs_0, obs_0, self._project)  # record the chunk start's map
+        return super()._score_map(obs)
+
+    def _plan(self, obs):
+        """Plan from the current frame, after its score map (_score_map, which sets the
+        rollout's real frames)."""
+        obs_0 = self._score_map(obs)
         actions, _ = self.cem.plan(
             obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project
         )

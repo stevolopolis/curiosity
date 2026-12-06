@@ -67,9 +67,10 @@ objects; the shapes are a row's):
 The other cem_* fields hold the planned rows alone, in order: cem_*[j] is row
 flatnonzero(planned)[j]'s. cem_score_map holds every row the policy acts on with CEM (an
 explorer's after its contact warm-up), whether or not CEM planned there: the table's last rows,
-so cem_score_map[j] is row len(step) - len(cem_score_map) + j's; today these are the planned
-rows. Training records them unless record_trajectory is off; the eval only with
-record_trajectory, and never cem_score_map. A file without a planned row (contact) has none.
+so cem_score_map[j] is row len(step) - len(cem_score_map) + j's: the planned rows, and with
+policy.execute_full_plan the rows of each plan's later model steps too. Training records them
+unless record_trajectory is off; the eval only with record_trajectory, and never cem_score_map.
+A file without a planned row (contact) has none.
 
 File fields:
 - held-out: latent_std and latent_erank (stages,) float32, per stage (online/prediction_eval.py's
