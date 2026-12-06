@@ -846,6 +846,8 @@ class _Column:
         if first is None:
             return None
         pol, before = self.cfg.policy, []
+        if "explore_chunks" in pol:  # prederror_contact's alternation (#76): no warm-up
+            return f"CEM from loop step {first}; " + self.schedule()
         w = int(pol.get("warmup", 0) or 0)
         if w:
             before.append(f"contact play, loop steps 1-{w}")
@@ -854,6 +856,17 @@ class _Column:
                     if "min_replay" in pol else "no CEM call")
             before.append(f"{what}, loop steps {w + 1}-{first - 1}")
         return f"CEM from loop step {first}" + (f"; before: {'; '.join(before)}" if before else "")
+
+    def schedule(self):
+        """prederror_contact's phases, in words: its contact and explore loop steps (a chunk is
+        one loop step), which comes first, and where the head trains."""
+        pol = self.cfg.policy
+        c, e = int(pol.contact_chunks), int(pol.explore_chunks)
+        order = (f"contact {c}, explore {e}" if pol.get("contact_first", False)
+                 else f"explore {e}, contact {c}")
+        head = ("head trains in contact phases only" if pol.get("head_contact_only", False)
+                else "head trains in both phases")
+        return f"phases (loop steps, repeating): {order}; {head}"
 
     def no_call(self, i):
         """Why row i, of a run that planned elsewhere, has no CEM call, in words."""

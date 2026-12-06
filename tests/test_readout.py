@@ -894,3 +894,18 @@ def test_mixed_horizons_rank_within_their_own_horizon_and_the_legend_says_so(tmp
     video, _ = R.video(["x.gif", str(fixed), "--cem"])
     labels = " ".join(label for row in video.rows for _, label in row)
     assert not R._Column(str(fixed)).mixed_horizons() and "score percentile in call" in labels
+
+
+def test_an_alternating_run_names_its_phases(tmp_path):
+    """prederror_contact (#76) alternates contact and explore chunks (loop steps): the footer
+    names them, their order and the head's gate, in place of the warm-up's words."""
+    duty = {**PREDERROR, "name": "prederror_contact_dns10", "explore_chunks": 225,
+            "contact_chunks": 25, "contact_first": True, "head_contact_only": True,
+            "cem": {"dns_k": 3}}
+    col = R._Column(str(_video_run(tmp_path / "duty", _recorded(_table(4, 4)), policy=duty)))
+    assert col.warmup() == ("CEM from loop step 2; phases (loop steps, repeating): contact 25, "
+                            "explore 225; head trains in contact phases only")
+    assert col.planner() == "CEM: DNS search, k 3"
+    half = {**PREDERROR, "name": "prederror_contact", "explore_chunks": 25, "contact_chunks": 25}
+    col = R._Column(str(_video_run(tmp_path / "half", _recorded(_table(4, 4)), policy=half)))
+    assert col.warmup().endswith("explore 25, contact 25; head trains in both phases")
