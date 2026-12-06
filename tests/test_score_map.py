@@ -2,14 +2,15 @@
 minus the loss CEM gives the plan that holds one env action for the horizon and ends the agent's
 path at the cell's centre.
 - Unclipped, each cell's plan holds one env action and its path ends at the cell's centre, from a
-  moving agent too.
+  moving agent too, at horizons of 5, 20 and 40 model steps.
 - Under the training's projection (the 50 px cap, the arena clip), a cell is NaN exactly where
-  its projected plan's path ends outside it: the cells the agent cannot reach, outside the arena
-  or past the cap, are NaN; uncapped, the far ones are not.
+  its projected plan's path ends outside it, at each horizon: the cells the agent cannot reach,
+  outside the arena or, at 5 model steps, past the cap, are NaN; uncapped, the far ones are not.
 - Each explorer's map value of a cell is minus the loss its own CEM gives that cell's plan in a
   call of its own, from the same start (the current frame and the policy's real frames before
-  it): prederror, disagree_ensemble, novelty and empowerment, at the plan config's 200 samples,
-  and at 300, whose last batch of the map is padded.
+  it): prederror, disagree_ensemble, novelty and empowerment, at the plan config's 200 samples
+  and 5 model steps; at 300 samples, whose last batch of the map is padded; and at policy.cem's
+  horizon of 100 env steps, 20 model steps, whose map spans 20.
 The world model is a tiny VWorldModel on the CPU (a linear encoder, a frame-causal linear
 predictor), in eval mode as the loop runs it.
 
@@ -35,6 +36,7 @@ from online.trajectory import SCORE_MAP_CELLS, CEMRecorder, stack
 from preprocessor import Preprocessor
 
 FRAMESKIP, SIDE, EMB, T = 5, 8, 8, 5  # env steps per model step; frame side; token dims; horizon
+HORIZONS = [T, 20, 40]  # model steps: the plan config's, policy.cem.horizon=100's and 200's
 FRAME, CAP, TOL = 512, 50.0, 1e-3  # px: the frame's side, the action cap, the end's round-off
 CELL = FRAME / SCORE_MAP_CELLS
 STARTS = [((256.0, 256.0), (0.0, 0.0)), ((40.0, 470.0), (-80.0, 60.0))]  # centre; a corner, moving
@@ -97,16 +99,16 @@ def _centres():
     return np.stack([x, y], -1).reshape(-1, 2)
 
 
-def _map(clip, cap):
+def _map(clip, cap, horizon=T):
     """The map of each of STARTS under the projection a policy's _plan runs under there (clip:
-    the arena's; cap px, None for none), with a score of zeros: the maps (starts, cells, cells),
-    the plans (starts, cells², T, frameskip * 2) and their paths' ends, clipped as the env runs
-    (clip), (starts, cells², 2) px."""
+    the arena's; cap px, None for none), for plans of horizon model steps, with a score of zeros:
+    the maps (starts, cells, cells), the plans (starts, cells², horizon, frameskip * 2) and their
+    paths' ends, clipped as the env runs (clip), (starts, cells², 2) px."""
     maps, plans, ends = [], [], []
     for position, velocity in STARTS:
         env = _env(position, velocity)
         proprio = torch.tensor([[*position, *velocity]], dtype=torch.float64)
-        recorder = CEMRecorder(env, _preprocessor(), FRAMESKIP, None, clip, score_map=True)
+        recorder = CEMRecorder(env, _preprocessor(), FRAMESKIP, None, clip)
         project = _ChunkPolicy(_preprocessor(), FRAMESKIP, clip, cap)._projection(env)
         scored = []
 
@@ -115,35 +117,39 @@ def _map(clip, cap):
             return plan.new_zeros(plan.shape[:2])
 
         start = proprio[:, :2], proprio[:, 2:]
-        maps.append(recorder._score_map(start, T, project, score)[0].numpy())
-        env_a = scored[0][0].reshape(-1, T * FRAMESKIP, 2).double() * ACTION_STD + ACTION_MEAN
+        maps.append(recorder._score_map(start, horizon, project, score)[0].numpy())
+        env_a = scored[0][0].reshape(-1, horizon * FRAMESKIP, 2).double() * ACTION_STD
+        env_a = env_a + ACTION_MEAN
         _, path = _agent_path(env, env_a, start=start, clip=clip)
         plans.append(scored[0][0].numpy())
         ends.append(path[:, -1].numpy())
     return np.stack(maps), np.stack(plans), np.stack(ends)
 
 
-def test_a_cells_plan_holds_one_action_and_ends_at_the_cells_centre():
-    maps, plans, ends = _map(clip=False, cap=None)
-    held = plans.reshape(*plans.shape[:2], T * FRAMESKIP, 2)
-    assert (held == held[:, :, :1]).all()  # one env action for all T * frameskip env steps
+@pytest.mark.parametrize("horizon", HORIZONS)
+def test_a_cells_plan_holds_one_action_and_ends_at_the_cells_centre(horizon):
+    maps, plans, ends = _map(clip=False, cap=None, horizon=horizon)
+    held = plans.reshape(*plans.shape[:2], horizon * FRAMESKIP, 2)
+    assert (held == held[:, :, :1]).all()  # one env action for all horizon * frameskip env steps
     assert np.abs(ends - _centres()).max() < TOL
     assert np.isfinite(maps).all()
 
 
-def test_a_cell_the_agent_cannot_reach_is_nan():
-    maps, _, ends = _map(clip=True, cap=CAP)
+@pytest.mark.parametrize("horizon", HORIZONS)
+def test_a_cell_the_agent_cannot_reach_is_nan(horizon):
+    maps, _, ends = _map(clip=True, cap=CAP, horizon=horizon)
     inside = (np.floor(ends / CELL) == np.floor(_centres() / CELL)).all(-1)
     assert np.array_equal(np.isfinite(maps).reshape(len(STARTS), -1), inside)
     outer = np.ones((SCORE_MAP_CELLS, SCORE_MAP_CELLS), bool)
     outer[1:-1, 1:-1] = False  # cells wholly outside the agent's bounds, ARENA
     assert (np.arange(SCORE_MAP_CELLS)[1:-1] * CELL < ARENA[1]).all() and CELL < ARENA[0]
     assert np.isnan(maps[:, outer]).all()
-    far = 2, 37  # (y, x) = (32, 480) px: past the cap's reach from the corner in 25 env steps
-    assert np.isnan(maps[1][far]) and np.isfinite(maps[0][far])
-    uncapped, _, _ = _map(clip=True, cap=None)
-    assert np.isfinite(uncapped[1][far])  # the cap, not the arena, leaves it out
     assert np.isfinite(maps).sum(axis=(1, 2)).min() > 1000  # most cells reachable
+    if horizon == T:
+        far = 2, 37  # (y, x) = (32, 480) px: past the cap's reach from the corner in 25 env steps
+        assert np.isnan(maps[1][far]) and np.isfinite(maps[0][far])
+        uncapped, _, _ = _map(clip=True, cap=None)
+        assert np.isfinite(uncapped[1][far])  # the cap, not the arena, leaves it out
 
 
 def _obs(position, velocity):
@@ -161,13 +167,13 @@ def _hist():
     return obs, torch.randn(1, 2, 2 * FRAMESKIP, generator=g)
 
 
-def _policy(name):
-    """The explorer, built as online_train.py builds it (no warm-up), at a chunk start where it
-    plans with CEM, the history of real frames set where it rolls out from them."""
+def _policy(name, cem=None):
+    """The explorer, built as online_train.py builds it (no warm-up; cem: policy.cem), at a chunk
+    start where it plans with CEM, the history of real frames set where it rolls out from them."""
     common = dict(wm=_wm(), preprocessor=_preprocessor(), frameskip=FRAMESKIP,
                   action_dim=2 * FRAMESKIP, seed=0, plan_cfg="adajepa_plan_cem_pushobj.yaml",
                   warmup=0, contact={"_target_": "types.SimpleNamespace"}, arena_clip=True,
-                  max_action=CAP)
+                  max_action=CAP, cem=cem)
     if name == "prederror":
         return PredErrorPolicy(hidden=16, replay_size=2000, train_steps=0, batch_size=256,
                                lr=1e-3, **common)
@@ -184,27 +190,29 @@ def _policy(name):
     return policy
 
 
-@pytest.mark.parametrize("name, samples", [("prederror", 200), ("disagree_ensemble", 200),
-                                           ("novelty", 200), ("empowerment", 200),
-                                           ("novelty", 300)])
-def test_a_cells_value_is_its_plans_cem_objective(name, samples):
+@pytest.mark.parametrize("name, samples, horizon", [
+    ("prederror", 200, None), ("disagree_ensemble", 200, None), ("novelty", 200, None),
+    ("empowerment", 200, None), ("novelty", 300, None), ("prederror", 200, 100),
+    ("disagree_ensemble", 200, 100), ("novelty", 200, 100), ("empowerment", 200, 100)])
+def test_a_cells_value_is_its_plans_cem_objective(name, samples, horizon):
     torch.manual_seed(0)  # the world model's init, CEM's draws
     position, velocity = STARTS[1]
     env, obs = _env(position, velocity), _obs(position, velocity)
-    policy = _policy(name)
+    policy = _policy(name, None if horizon is None else {"horizon": horizon})
     cem = policy.cem
     cem.num_samples = samples
     recorder = CEMRecorder(env, _preprocessor(), FRAMESKIP, lambda: (1, obs["proprio"][None]),
-                           clip=True, score_map=True)
-    cem.recorder, scored, real = recorder, [], cem.score
+                           clip=True)
+    cem.recorder, scored, real = recorder, [], cem._score
 
     def score(*args, **kwargs):
         scored.append(args[2])  # the cells' plans
         return real(*args, **kwargs)
 
-    cem.score = score
+    cem._score = score
     policy._project = policy._projection(env)  # as act sets it at the chunk start
     policy._plan(obs)
+    assert scored[0].shape[2] == cem.horizon == (T if horizon is None else horizon // FRAMESKIP)
     cells = recorder.pop()[0]["cem_score_map"]
     assert cells.dtype == np.float16 and cells.shape == (SCORE_MAP_CELLS,) * 2
     finite = np.flatnonzero(np.isfinite(cells))

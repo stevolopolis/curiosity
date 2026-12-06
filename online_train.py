@@ -190,7 +190,7 @@ def main(cfg: OmegaConf):
     recorder, rows = None, []  # the CEM calls; the trajectory's rows not yet saved
     if hasattr(policy, "cem"):  # a policy without CEM plans no row
         recorder = CEMRecorder(env, preprocessor, frameskip, where, clip=not per_task,
-                               fields=cfg.record_trajectory, score_map=True)
+                               fields=cfg.record_trajectory)
         policy.cem.recorder = recorder
 
     config = OmegaConf.to_container(cfg, resolve=True)
@@ -346,7 +346,7 @@ def main(cfg: OmegaConf):
                 "states": np.stack(states),
                 "actions": np.stack(env_actions),
                 "reached": bool(env.eval_state(goal, state)["success"]),
-                "planned": bool(calls),
+                "planned": any(c["planned"] for c in calls),
                 **{k: v for c in calls for k, v in c.items() if k.startswith("cem_")},
             }
             if "cem_pos" in row:  # the recorded call's objective

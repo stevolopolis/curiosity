@@ -58,14 +58,18 @@ objects; the shapes are a row's):
 - cem_plan (T, frameskip * 2) float32: the plan returned, normalized;
 - cem_plan_path (T * frameskip, 2) float32 px: its agent position after each env step;
 - cem_score_map (SCORE_MAP_CELLS, SCORE_MAP_CELLS) float16: per cell of a grid over the env's
-  frame (window_size px; cell [i, j]: row i in y, column j in x, as cem_pos), minus the loss CEM
-  gives one fixed plan, from the call's start (CEMPlanner.score): the env action held for all
-  T * frameskip env steps that ends the agent's unclipped path (_agent_path, from the agent in
-  states[0]) at the cell's centre, projected as the call's candidates were (the cap, the arena
-  clip); NaN where the projected plan's path ends outside the cell. Training.
-The cem_* fields hold the planned rows alone, in order: cem_*[j] is row flatnonzero(planned)[j]'s.
-Training records them unless record_trajectory is off; the eval only with record_trajectory, and
-never cem_score_map. A file without a planned row (contact) has none.
+  frame (window_size px; cell [i, j]: row i in y, column j in x, as cem_pos), minus the loss the
+  policy's CEM gives one fixed plan from the row's start, with its objective there
+  (CEMPlanner.record_score_map): the env action held for all T * frameskip env steps (T: the
+  CEM's horizon) that ends the agent's unclipped path (_agent_path, from the agent in states[0])
+  at the cell's centre, projected as CEM's candidates there are (the cap, the arena clip); NaN
+  where the projected plan's path ends outside the cell. Training.
+The other cem_* fields hold the planned rows alone, in order: cem_*[j] is row
+flatnonzero(planned)[j]'s. cem_score_map holds every row the policy acts on with CEM (an
+explorer's after its contact warm-up), whether or not CEM planned there: the table's last rows,
+so cem_score_map[j] is row len(step) - len(cem_score_map) + j's; today these are the planned
+rows. Training records them unless record_trajectory is off; the eval only with
+record_trajectory, and never cem_score_map. A file without a planned row (contact) has none.
 
 File fields:
 - held-out: latent_std and latent_erank (stages,) float32, per stage (online/prediction_eval.py's
@@ -120,19 +124,19 @@ SUCCESS = {"success": np.bool_, "margin": np.float32, "final_state": np.float32,
 
 
 class CEMRecorder:
-    """Records a CEMPlanner's calls (cem.recorder). env gives the PD constants _agent_path reads
-    and, with score_map, the frame's side (window_size); where() gives the call's step and every
-    goal's proprio as the env runs from it, (goals, 4): the agent's position and velocity, as in
-    its row's states[0]; clip: whether the env's actions are clipped into the arena
-    (_agent_path); fields: whether to keep the cem_* fields, or only which goals each call
-    planned; score_map: whether the fields hold cem_score_map too (training's)."""
+    """Records a CEMPlanner's calls (cem.recorder) and score maps (cem.record_score_map). env
+    gives the PD constants _agent_path reads and the frame's side (window_size); where() gives
+    the call's step and every goal's proprio as the env runs from it, (goals, 4): the agent's
+    position and velocity, as in its row's states[0]; clip: whether the env's actions are
+    clipped into the arena (_agent_path); fields: whether to keep the cem_* fields, or only
+    which goals each call planned."""
 
-    def __init__(self, env, preprocessor, frameskip, where, clip, fields=True, score_map=False):
+    def __init__(self, env, preprocessor, frameskip, where, clip, fields=True):
         self.env, self.frameskip, self.where, self.clip = env, frameskip, where, clip
-        self.fields, self.score_map = fields, score_map
+        self.fields = fields
         self.mean = torch.as_tensor(preprocessor.action_mean, dtype=torch.float64)
         self.std = torch.as_tensor(preprocessor.action_std, dtype=torch.float64)
-        self._calls = []
+        self._calls = {}  # (step, goal) -> its record
         self._scored = []
 
     def record(self, goals, action, loss):
@@ -141,15 +145,13 @@ class CEMRecorder:
         if self.fields:
             self._scored.append((goals, action.detach().clone(), loss.detach().clone()))
 
-    def planned(self, plan, goals, project=None, score=None):
+    def planned(self, plan, goals):
         """Close the call: a call per goal planned (goals), from the batches kept since the last,
-        which cover the goals in order once per iteration, and plan (all goals'). With
-        score_map, project maps plans to the ones the env executes, as the call's candidates
-        were mapped (None: as they are), and score gives the goals' plans minus their loss
-        (CEMPlanner.score)."""
+        which cover the goals in order once per iteration, and plan (all goals')."""
         step, proprio = self.where()
         if not self.fields:
-            self._calls += [{"step": step, "goal": int(g)} for g in goals.cpu().numpy()]
+            for goal in goals.cpu().numpy():
+                self._record(step, goal, planned=True)
             return
         g = torch.cat([s[0] for s in self._scored])
         iters = len(g) // len(goals)
@@ -159,10 +161,7 @@ class CEMRecorder:
         loss = loss.unflatten(0, (iters, len(goals))).transpose(0, 1)
         self._scored = []
         idx = goals.cpu().numpy()
-        agent = torch.as_tensor(np.asarray(proprio)[idx], dtype=torch.float64, device=plan.device)
-        if agent.shape[-1] != 4:
-            raise ValueError("recording CEM needs the agent's velocity in the proprio")
-        start = agent[:, :2], agent[:, 2:]
+        start = self._start(proprio, idx, plan.device)
         path = self._path(action, [x[:, None, None] for x in start])
         ends = slice(self.frameskip - 1, None, self.frameskip)  # each model step's last env step
         arrays = {
@@ -171,18 +170,41 @@ class CEMRecorder:
             "cem_plan": plan[goals].detach().cpu().numpy().astype(np.float32),
             "cem_plan_path": self._path(plan[goals], start).cpu().numpy().astype(np.float32),
         }
-        if self.score_map:
-            cells = self._score_map(start, plan.shape[1], project, score)
-            arrays["cem_score_map"] = cells.cpu().numpy().astype(np.float16)
         for j, goal in enumerate(idx):
-            self._calls.append({"step": step, "goal": int(goal),
-                                **{k: v[j] for k, v in arrays.items()}})
+            self._record(step, goal, planned=True, **{k: v[j] for k, v in arrays.items()})
+
+    def record_map(self, goals, horizon, project, score):
+        """With fields, keep each goal's (goals) cem_score_map at where()'s step: of plans of
+        horizon model steps, mapped by project to the ones the env executes (None: as they
+        are), scored by score (CEMPlanner._score)."""
+        if not self.fields:
+            return
+        step, proprio = self.where()
+        idx = goals.cpu().numpy()
+        start = self._start(proprio, idx, goals.device)
+        cells = self._score_map(start, horizon, project, score).cpu().numpy().astype(np.float16)
+        for j, goal in enumerate(idx):
+            self._record(step, goal, cem_score_map=cells[j])
 
     def pop(self):
-        """The calls since the last pop, one per goal planned (step, goal and, with fields, the
-        cem_* fields but cem_objective, which the caller knows), and forget them."""
-        calls, self._calls = self._calls, []
+        """The records since the last pop, one per step and goal CEM planned or mapped: step,
+        goal, planned (CEM planned it) and, with fields, the cem_* fields but cem_objective,
+        which the caller knows; and forget them."""
+        calls, self._calls = list(self._calls.values()), {}
         return calls
+
+    def _record(self, step, goal, **fields):
+        """Add fields to goal's record at step, new ones not planned."""
+        key = step, int(goal)
+        self._calls.setdefault(key, {"step": step, "goal": int(goal), "planned": False})
+        self._calls[key].update(fields)
+
+    def _start(self, proprio, idx, device):
+        """Goals idx's agent (position, velocity), (goals, 2) px each, of where()'s proprio."""
+        agent = torch.as_tensor(np.asarray(proprio)[idx], dtype=torch.float64, device=device)
+        if agent.shape[-1] != 4:
+            raise ValueError("recording CEM needs the agent's velocity in the proprio")
+        return agent[:, :2], agent[:, 2:]
 
     def _score_map(self, start, horizon, project, score):
         """cem_score_map of each goal, from start's (position, velocity), (goals, 2) each, for
@@ -217,7 +239,7 @@ class CEMRecorder:
 
 def stack(rows):
     """The rows as one table: each field stacked over the rows that hold it (cem_*: the planned
-    rows)."""
+    rows; cem_score_map: the rows the policy acts on with CEM)."""
     keys = dict.fromkeys(k for row in rows for k in row)
     return {k: np.stack([row[k] for row in rows if k in row]) for k in keys}
 

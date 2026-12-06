@@ -174,6 +174,7 @@ class EmpowermentPolicy(_ChunkPolicy):
                 obs_h, act_h = self._hist
                 self.cem.hist = (self.wm.encode_obs(obs_h), act_h)
         obs_0 = {k: v[None, None] for k, v in obs.items()}
+        self.cem.record_score_map(obs_0, obs_0, self._project)  # record the chunk start's map
         actions, _ = self.cem.plan(
             obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project
         )

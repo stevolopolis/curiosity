@@ -283,9 +283,9 @@ def test_recording_leaves_training_alone(runs):
         assert np.abs(path[:FRAMESKIP] - log["states"][k, 1:, :2]).max() < TOL  # as executed
 
 
-def test_a_planned_row_holds_its_score_map(runs):
-    """The recorded run's planned rows each hold a score map, so the run it leaves alone is the
-    one with the map on: (40, 40) float16, NaN on the frame's outer cells, which the agent
+def test_each_row_after_the_warm_up_holds_its_score_map(runs):
+    """The recorded run's rows after the warm-up each hold a score map, so the run it leaves alone
+    is the one with the map on: (40, 40) float16, NaN on the frame's outer cells, which the agent
     cannot reach, finite on most, and a map of its own per row."""
     log = load(runs["prederror"][0])
     maps = log["cem_score_map"]
