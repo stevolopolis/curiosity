@@ -30,7 +30,7 @@ def _explorer(name, *overrides):
     with initialize_config_dir(str(CONF / "online"), version_base=None):
         cfg = compose("train", [f"policy={name}", *overrides])
     wm = _wm()
-    wm.predictor.pos_embedding = nn.Parameter(torch.zeros(1))  # disagree's _random_init draws it
+    wm.predictor.pos_embedding = nn.Parameter(torch.zeros(1))  # give _random_init the one it draws
     return hydra.utils.instantiate(cfg.policy, wm=wm, preprocessor=_preprocessor(),
                                    frameskip=FRAMESKIP, action_dim=2 * FRAMESKIP, seed=0)
 
@@ -39,7 +39,7 @@ def _explorer(name, *overrides):
 def test_the_override_reaches_each_explorers_cem(name):
     plain = _explorer(name).cem
     cem = _explorer(name, "+policy.cem.horizon=100", "+policy.cem.var_scale=4").cem
-    assert (plain.horizon, plain.var_scale) == (5, 1)  # the plan config's 25 env steps
+    assert (plain.horizon, plain.var_scale) == (5, 1)  # keep the plan config's: 25 env steps
     assert (cem.horizon, cem.var_scale) == (20, 4)
     rest = ("num_samples", "topk", "opt_steps")
     assert [getattr(cem, k) for k in rest] == [getattr(plain, k) for k in rest] == [200, 30, 10]
