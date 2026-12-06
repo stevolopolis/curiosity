@@ -1176,6 +1176,14 @@ class PushTEnv(gym.Env):
         self.space.add(body, shape1)
         return body
 
+    SYMMETRY = {  # per shape that turns into itself: (period, rad; centre, body frame, px at 40)
+        "square": (np.pi / 2, (0.0, 0.0)),
+        "+": (np.pi / 2, (0.0, 0.0)),
+        "triangle": (2 * np.pi / 3, (0.0, 0.0)),  # equilateral, its centroid at the origin
+        "I": (np.pi, (0.0, 0.0)),
+        "Z": (np.pi, (20.0, 0.0)),  # its centre of mass, (scale / 2, 0), not the origin
+    }  # T, small_tee and L have none; a circle's angle is free
+
     def add_shape(self, shape, *args, **kwargs):
         # Dispatch method based on the 'shape' parameter
         if shape == "L":
