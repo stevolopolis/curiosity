@@ -101,9 +101,11 @@ load and load_steps. Three groups, a subcommand each.
    (_fold, _period): a square's shortest arc to 0-45 deg; a grown square's (square_growing's
    past stage 0) stays the arc.
    1. end_distance.png: per policy, a dot per episode at its end state in three columns,
-      jittered: the object's and the agent's position error, px, log, on the left axis; the
-      object's angle error, folded, deg, on the right (its column shaded); green if the eval
-      counts the episode a success, gray if not; dashed, the tolerances, 20 px and 20 deg.
+      jittered: the object's and the agent's position error, px, log over the errors' whole
+      decades, on the left axis (an error of 0 px, e.g. an object whose goal is its start, on
+      the axis' floor, counted in the caption); the object's angle error, folded, deg, on the
+      right (its column shaded); green if the eval counts the episode a success, gray if not;
+      dashed, the tolerances, 20 px and 20 deg.
    2. failure_causes.png: per policy, the share of its failed episodes that fail each test: the
       object's position >= 20 px, its angle >= 20 deg (folded, as the check takes it) and the
       agent's position >= 20 px, alone; they overlap, not stacked. The caption gives the
@@ -1159,8 +1161,9 @@ def _end_distance(errors, labels, obj, title, notes):
     right = ax.twinx()
     rng = np.random.default_rng(0)  # the jitter
     px = np.concatenate([e[k] for e in errors.values() for k in ("object", "agent")])
-    with np.errstate(divide="ignore"):  # a 0 px error: -inf, not drawn on log
-        ax.set_ylim(*10.0 ** np.array(_decades(np.log10(px))))
+    with np.errstate(divide="ignore"):  # a 0 px error: -inf, left out of the decades
+        lo, hi = 10.0 ** np.array(_decades(np.log10(px)))
+    ax.set_ylim(lo, hi)
     ax.set_yscale("log")
     right.set_ylim(*_angle_range([_period(obj)]))
     for k, e in enumerate(errors.values()):
@@ -1168,9 +1171,10 @@ def _end_distance(errors, labels, obj, title, notes):
         right.axvspan(x0 + 1.55, x0 + 2.45, color=GRID, alpha=0.6, lw=0, zorder=0)
         for c, (key, axis) in enumerate((("object", ax), ("agent", ax), ("folded", right))):
             x = x0 + c + rng.uniform(-0.3, 0.3, len(e[key]))
+            v = e[key] if axis is right else np.maximum(e[key], lo)  # 0 px on the axis' floor
             for won, colour in ((False, FAILED), (True, SUCCEEDED)):  # successes on top
-                axis.scatter(x[e["success"] == won], e[key][e["success"] == won], s=5,
-                             color=colour, alpha=0.6, lw=0)
+                axis.scatter(x[e["success"] == won], v[e["success"] == won], s=5, color=colour,
+                             alpha=0.6, lw=0, clip_on=False)  # whole dots on the floor
         ax.hlines(TOL, x0 - 0.45, x0 + 1.45, colors=INK_HEX, linestyles="--", lw=0.8)
         right.hlines(TOL, x0 + 1.55, x0 + 2.45, colors=INK_HEX, linestyles="--", lw=0.8)
     ax.set_xlim(-0.7, 4 * len(errors) - 1.3)
@@ -1196,8 +1200,10 @@ def _end_distance(errors, labels, obj, title, notes):
               fontsize=7.5, labelcolor=INK_HEX)
     ax.set_title(f"{title}: each episode's errors at its end state", loc="left", fontsize=10,
                  color=INK_HEX, pad=20)
+    zeros = int((px < lo).sum())
     _caption(fig, ["n: episodes, pooled over the seeds. Shaded: the angle column, right axis."]
-             + notes)
+             + ([f"{zeros} position errors of 0 px drawn on the axis' floor, {lo:g} px."]
+                if zeros else []) + notes)
     return fig
 
 

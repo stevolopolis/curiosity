@@ -37,7 +37,7 @@ import numpy as np
 import pytest
 import yaml
 from omegaconf import OmegaConf
-from matplotlib.collections import PolyCollection
+from matplotlib.collections import PathCollection, PolyCollection
 
 from analysis import readout as R
 from online.environment import ENV_DIR, stage_world
@@ -621,6 +621,12 @@ def test_results_attribute_each_failed_episode_at_its_end_state(tmp_path):
     causes = {k: v.tolist() for k, v in R._causes(e).items()}
     assert causes == {"object": [True, False, False, False], "angle": [False, True, False, False],
                       "agent": [False, False, True, False], "jointly": [False, False, False, True]}
+    fig = R._end_distance({"a": e}, ["a"], {"shape": "square", "grown": []}, "t", [])
+    ax = fig.axes[0]  # the position errors' axis: the four 0 px errors on its floor
+    ys = np.concatenate([c.get_offsets()[:, 1] for c in ax.collections
+                         if isinstance(c, PathCollection)])  # the dots, not the dashed lines
+    assert len(ys) == 10 and (ys == ax.get_ylim()[0]).sum() == 4
+    assert "4 position errors of 0 px" in fig.texts[-1].get_text()
 
 
 def test_results_latent_points_take_each_env_step_once(tmp_path):
