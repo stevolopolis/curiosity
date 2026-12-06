@@ -29,8 +29,8 @@ objects; the shapes are a row's):
 - pair () int32: the task's index in its stage's train pairs. Training;
 - reached () bool: the goal is met at the row's end, by the env's own check (eval_state).
   Training and eval;
-- planned () bool: CEM planned the row (not contact play, a warm-up or a random draw). Training
-  and eval;
+- planned () bool: CEM planned at the row's start (not contact play, a warm-up, a random draw or,
+  with policy.execute_full_plan, a later model step of the plan). Training and eval;
 - goal_latent_dist (frameskip + 1,) float32: per state, the planner's last objective (plan_cfg's
   alpha) between the checkpoint's encoding of the state's frame and of the goal's: the mean
   squared error over the visual latents + alpha x that over the proprio latents. The eval

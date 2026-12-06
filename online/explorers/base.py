@@ -26,28 +26,67 @@ ARENA_MARGIN = 1e-3  # px a projected target keeps inside ARENA, so float32 roun
 
 
 class _ChunkPolicy:
-    """Picks one model step (frameskip env actions) at each chunk start and returns them in
-    turn. Subclasses implement _plan(obs) -> (1, 1, frameskip * action dim), normalized. While
-    _plan runs, self._project is the chunk start's map to the actions the env executes: with
-    max_action, cap_projection; with arena_clip, arena_projection; with both, the cap first."""
+    """Executes one model step (frameskip env actions) per chunk and returns its env actions in
+    turn. At each chunk start it runs _start_chunk(obs), what the policy learns there, then
+    takes its plan's next model step, planning anew when none is left. Subclasses implement
+    _plan(obs) -> (1, T, frameskip * action dim), normalized, the model steps to execute: one,
+    or with execute_full_plan a CEM plan's all (_executed). While _plan runs, self._project is
+    the chunk start's map to the actions the env executes: with max_action, cap_projection; with
+    arena_clip, arena_projection; with both, the cap first. It maps the whole plan along the
+    agent's path from where it stands, which no contact changes (the agent is kinematic), so a
+    plan's later steps stay inside ARENA too. A jump (set_task) or a put-back (observe) drops
+    the steps left: the next chunk plans anew."""
 
-    def __init__(self, preprocessor, frameskip, arena_clip=False, max_action=None):
+    def __init__(
+        self, preprocessor, frameskip, arena_clip=False, max_action=None, execute_full_plan=False
+    ):
         self.preprocessor = preprocessor
         self.frameskip = frameskip
         self.arena_clip = arena_clip
         self.max_action = max_action
-        self._queue = []
+        self.execute_full_plan = execute_full_plan
+        self._queue = []  # the chunk's env actions left
+        self._steps = []  # the plan's model steps left, each (1, 1, frameskip * action dim)
         self._project = None
 
     def set_task(self, task):
         self._queue = []
+        if task.get("jumped", True):  # the env restarts or the world changes: the plan is stale
+            self._steps = []
+
+    def observe(self, obs_buffer, act_buffer):
+        """After each chunk: an empty buffer means that the loop put an object back in the
+        chunk just executed, so its frames jump: drop the plan's steps left."""
+        if not obs_buffer:
+            self._steps = []
 
     def act(self, env, obs):
         if not self._queue:
-            self._project = self._projection(env)
-            planned = rearrange(self._plan(obs), "b t (f d) -> (b t f) d", f=self.frameskip)
+            step = self._next_step(env, obs)
+            planned = rearrange(step, "b t (f d) -> (b t f) d", f=self.frameskip)
             self._queue = list(self.preprocessor.denormalize_actions(planned).numpy())
         return self._queue.pop(0).astype(np.float32)  # one dtype: saved actions replay
+
+    def _next_step(self, env, obs):
+        """At a chunk start: _start_chunk, then the plan's next model step, (1, 1, frameskip *
+        action dim), from a new plan if none is left."""
+        self._start_chunk(obs)
+        if not self._steps:
+            self._project = self._projection(env)
+            self._steps = list(self._plan(obs).split(1, dim=1))
+        return self._steps.pop(0)
+
+    def _start_chunk(self, obs):
+        """What the policy learns at each chunk start, from its frame obs: nothing here."""
+
+    def _executed(self, actions):
+        """For a CEM policy (reuse_actions, _memo): the model steps of CEM's plan actions (1, H,
+        frameskip * action dim) to execute, on the CPU, the first or, with execute_full_plan, all
+        H. With reuse_actions the rest warm-starts the next plan (_memo); after a whole plan
+        nothing is left, so the next starts from CEM's prior (mu 0, sigma var_scale)."""
+        n = actions.shape[1] if self.execute_full_plan else 1
+        self._memo = actions.detach()[:, n:] if self.reuse_actions else None
+        return actions.detach()[:, :n].cpu()
 
     def _projection(self, env):
         """The cap, then the arena clip, each if set; None for neither. The clip keeps a capped

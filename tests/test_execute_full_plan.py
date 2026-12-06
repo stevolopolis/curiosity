@@ -1,0 +1,169 @@
+"""policy.execute_full_plan: an explorer executes each CEM plan's H model steps, then replans.
+With H = 4 (policy.cem.horizon=20 env steps) after a warm-up of N chunks:
+- CEM plans once every H chunks, and the env actions of a plan's H chunks are the plan's;
+- each policy still learns at every chunk start: novelty's memory takes each chunk-start frame,
+  prederror records each chunk's transition, its action the model step executed, and trains;
+- a jump (set_task) or a put-back (observe with an empty buffer) mid-plan replans at the next
+  chunk; a target start in a world that did not change keeps the plan;
+- through online_train.py (never reset, max_action=50): only the planning rows are planned and
+  hold cem_*, the rows' env actions, after the loop's arena clip, are each plan's and its path
+  the agent's, and prederror's head estimates every row's transition but the last.
+Each explorer is built from its yaml (test_explorer_cem's), on test_prederror_stats' tiny world
+model on the CPU; online_train.py runs test_trajectory's.
+
+usage (repo root, ts env, CPU): python -m pytest tests
+"""
+
+import json
+import os
+import subprocess
+import sys
+
+import gym
+import numpy as np
+import pytest
+import torch
+from omegaconf import OmegaConf
+
+from online.environment import stage_world
+from online.trajectory import LOG_Z_LOSS, load
+from tests.test_contact_warmup import _Contact, _preprocessor
+from tests.test_explorer_cem import EXPLORERS, _explorer
+from tests.test_prederror_stats import FRAMESKIP, _obs
+from tests.test_trajectory import MODEL_CFG, ROOT, TOL, _replay
+
+N, H = 2, 4  # warm-up chunks; the plan's model steps
+FULL = ["+policy.cem.horizon=20", "policy.execute_full_plan=true"]
+
+
+class _Stub(_Contact):
+    """_Contact with the set_task the explorers pass a task to."""
+
+    def set_task(self, task):
+        pass
+
+
+def _policy(name):
+    """The explorer under FULL, its CEM calls kept (the chunk, the plan returned)."""
+    torch.manual_seed(0)  # the world model's init and CEM's draws
+    policy = _explorer(name, *FULL, f"policy.warmup={N}")
+    policy.contact, policy.calls, policy.chunk = _Stub(), [], 0
+    if name == "empowerment":  # sigma^2 as the warm-up would fix it: plans from chunk 0
+        policy.cem.noise = 1.0
+    plan = policy.cem.plan
+
+    def recorded(*args, **kwargs):
+        actions, valid = plan(*args, **kwargs)
+        policy.calls.append((policy.chunk, actions.clone()))
+        return actions, valid
+
+    policy.cem.plan = recorded
+    return policy
+
+
+def _chunks(policy, n, event=None, at=None):
+    """n chunks of the policy, each env action moving the agent 100 px per unit, the event
+    (set_task's or observe's) after chunk at: the chunks' env actions, (n, FRAMESKIP, 2), and
+    per chunk the policy's state at its first env step."""
+    pos, actions, seen = np.array([256.0, 256.0]), [], []
+    for chunk in range(n):
+        policy.chunk = chunk
+        for e in range(FRAMESKIP):
+            actions.append(policy.act(None, _obs(pos)))  # no arena clip nor cap: no env read
+            pos = np.clip(pos + 100 * actions[-1], 0, 511)
+            if e == 0:
+                frames = getattr(policy, "_frames", None)
+                seen.append({"frames": 0 if frames is None else len(frames),
+                             "replay": policy._replay_len() if hasattr(policy, "_end") else 0})
+        if chunk == at:
+            event(policy)
+    return np.stack(actions).reshape(n, FRAMESKIP, 2), seen
+
+
+@pytest.mark.parametrize("name", EXPLORERS)
+def test_cem_plans_once_per_horizon_and_the_env_executes_the_plan(name):
+    policy = _policy(name)
+    first = 0 if name == "empowerment" else N  # empowerment's warm-up is skipped
+    actions, _ = _chunks(policy, first + 3 * H)
+    assert [c for c, _ in policy.calls] == [first, first + H, first + 2 * H]
+    for c, plan in policy.calls:
+        assert plan.shape == (1, H, 2 * FRAMESKIP)
+        env = policy.preprocessor.denormalize_actions(plan.reshape(-1, 2)).numpy()
+        assert np.array_equal(actions[c : c + H].reshape(-1, 2), env.astype(np.float32)), c
+
+
+@pytest.mark.parametrize("name", ["novelty", "prederror"])
+def test_each_chunk_start_still_learns(name):
+    policy = _policy(name)
+    trained = []
+    if name == "prederror":
+        train = policy._train
+        policy._train = lambda: trained.append(policy.chunk) or train()
+    n = N + 3 * H
+    _, seen = _chunks(policy, n)
+    if name == "novelty":  # each chunk start's frame joins the memory
+        assert [s["frames"] for s in seen] == list(range(1, n + 1))
+        return
+    assert [s["replay"] for s in seen] == list(range(n))  # a transition per chunk before it
+    assert trained == list(range(1, n))  # each chunk start with a transition in
+    executed = policy._store["action"][policy._end - 1][N:]  # the transitions' actions
+    planned = torch.cat([plan[0] for _, plan in policy.calls])  # the model steps executed
+    assert torch.equal(executed, planned[: len(executed)])
+
+
+@pytest.mark.parametrize("event, replans", [
+    (lambda p: p.set_task({"obs_g": None, "jumped": False}), False),  # a target start
+    (lambda p: p.set_task({"obs_g": None, "jumped": True}), True),  # a jump
+    (lambda p: p.observe([], []), True),  # a put-back empties the loop's buffer
+], ids=["target", "jump", "put_back"])
+@pytest.mark.parametrize("name", ["prederror", "novelty"])
+def test_a_jump_or_a_put_back_replans_at_the_next_chunk(name, event, replans):
+    policy = _policy(name)
+    _chunks(policy, N + 2 * H, event, at=N + 1)  # mid-plan
+    expected = [N, N + 2, N + 2 + H] if replans else [N, N + H]
+    assert [c for c, _ in policy.calls] == expected
+
+
+@pytest.fixture(scope="module")
+def run(tmp_path_factory):
+    """online_train.py, prederror under FULL in a never-reset square world with the 50 px cap,
+    11 steps (test_trajectory's tiny model and probe): its run dir."""
+    tmp = tmp_path_factory.mktemp("full_plan")
+    (tmp / "model").mkdir()
+    OmegaConf.save(OmegaConf.create(MODEL_CFG), tmp / "model" / "hydra.yaml")
+    env = {**os.environ, "WANDB_MODE": "disabled", "PYTHONPATH": str(ROOT),
+           "CUDA_VISIBLE_DEVICES": "", "PROBE": str(tmp / "probe.json")}
+    overrides = ["policy=prederror", "environment=square", "steps=11", "chunks_per_target=4",
+                 "policy.warmup=3", "policy.hidden=16", "max_action=50", "eval.every=null", *FULL]
+    with open(tmp / "run.log", "w") as log:
+        rc = subprocess.run(
+            [sys.executable, str(ROOT / "tests" / "test_trajectory.py"),
+             f"ckpt_base_path={tmp / 'model'}", f"hydra.run.dir={tmp / 'run'}", *overrides],
+            cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
+        ).returncode
+    assert rc == 0, (tmp / "run.log").read_text()[-3000:]
+    json.loads((tmp / "probe.json").read_text())  # the run exited through its probe
+    return tmp / "run"
+
+
+def test_a_run_plans_once_per_horizon_and_executes_each_plan(run):
+    log = load(run)
+    planned = np.flatnonzero(log["planned"])
+    assert planned.tolist() == [3, 7]  # rows 4 and 8, after the 3 warm-up rows
+    assert len(log["cem_plan"]) == len(log["cem_pos"]) == 2  # the planning rows' alone
+    assert log["cem_plan"].shape[1:] == (H, 2 * FRAMESKIP)
+    for j, k in enumerate(planned):
+        rows = slice(k, k + H)
+        plan = torch.from_numpy(log["cem_plan"][j]).reshape(-1, 2)
+        executed = _preprocessor().denormalize_actions(plan).numpy()
+        assert np.array_equal(log["actions"][rows].reshape(-1, 2), executed), k  # unclipped
+        path = log["states"][rows, 1:, :2].reshape(-1, 2)  # the agent's
+        assert np.abs(log["cem_plan_path"][j] - path).max() < TOL, k
+    estimates = log[LOG_Z_LOSS]  # the head trains at every chunk start
+    assert np.isfinite(estimates[:-1]).all() and np.isnan(estimates[-1])
+
+
+def test_a_full_plan_run_replays_from_its_start(run):
+    cfg = OmegaConf.load(run / ".hydra" / "config.yaml")
+    env = gym.make("pushobj", with_velocity=True, with_target=True).unwrapped
+    _replay(load(run), env, [stage_world(cfg.environment, 0)], per_task=False)

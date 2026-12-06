@@ -100,8 +100,9 @@ class _EmpowermentCEM(_PredictionScoreCEM):
 
 class EmpowermentPolicy(_ChunkPolicy):
     """Contact play until sigma^2 is fixed; then CEM maximizing the empowerment summed over
-    the rollout, replanned from the current frame at each chunk start and warm-started from the
-    unexecuted tail, as GoalPolicy runs it, on the actions the env executes (arena_clip). The CEM
+    the rollout, replanned from the current frame at each chunk start (with execute_full_plan,
+    once the plan's H model steps ran) and warm-started from the unexecuted tail, as GoalPolicy
+    runs it, on the actions the env executes (arena_clip). The CEM
     is the plan config's sub_planner, with policy.cem's keys, its horizon in model steps
     (_score_cem). online_train.py calls observe after every chunk."""
 
@@ -118,9 +119,10 @@ class EmpowermentPolicy(_ChunkPolicy):
         arena_clip=False,
         max_action=None,
         cem=None,
+        execute_full_plan=False,
         **kwargs,
     ):
-        super().__init__(preprocessor, frameskip, arena_clip, max_action)
+        super().__init__(preprocessor, frameskip, arena_clip, max_action, execute_full_plan)
         self.cem, self.reuse_actions = _score_cem(
             _EmpowermentCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem
         )
@@ -147,7 +149,9 @@ class EmpowermentPolicy(_ChunkPolicy):
         with their actions (the newest is the chunk just executed) and the newest end frame. In
         the warm-up, add its one-step residual to sigma^2's sums. Once `warmup` steps have passed
         and a residual is in, fix sigma^2. The window's newest min(num_hist - 1, len) frames start
-        the next plan's rollout."""
+        the next plan's rollout. An empty buffer also drops the plan's steps left, as the parent
+        does."""
+        super().observe(obs_buffer, act_buffer)
         if obs_buffer:
             obs, act, self._hist = _newest_window(
                 obs_buffer, act_buffer, self.wm.num_hist, self.device
@@ -177,5 +181,4 @@ class EmpowermentPolicy(_ChunkPolicy):
         actions, _ = self.cem.plan(
             obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project
         )
-        self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
-        return actions.detach()[:, :1].cpu()
+        return self._executed(actions)

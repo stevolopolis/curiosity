@@ -179,8 +179,9 @@ def main(cfg: OmegaConf):
         arena_clip=not per_task,  # the loop clips each action into the arena (clip_to_arena)
         max_action=cfg.max_action,  # px: the planning policies' cap (cap_projection)
     )
-    if "cem" in cfg.policy and not isinstance(getattr(policy, "cem", None), _ScoreCEM):
-        raise ValueError(f"policy.cem: {cfg.policy.name} has no exploration CEM to override")
+    for key in ("cem", "execute_full_plan"):  # an explorer's keys, which others would drop
+        if key in cfg.policy and not isinstance(getattr(policy, "cem", None), _ScoreCEM):
+            raise ValueError(f"policy.{key}: {cfg.policy.name} has no exploration CEM")
 
     def where():
         """The loop step in progress and the agent's proprio as the env runs from it, at a CEM
