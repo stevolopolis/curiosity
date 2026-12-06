@@ -48,6 +48,7 @@ own seeded RNG.
 """
 
 import copy
+import time
 
 import hydra
 import numpy as np
@@ -57,6 +58,7 @@ import torch.nn.functional as F
 from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 
 from online.policies import _ChunkPolicy, clip_to_arena, score_sub_planner
+from online.candidates import HeuristicCandidates
 from online.stream import model_segment
 from online.trajectory import CALIBRATION, CONTACT_PLAY, HEAD_STEPS, LOG_Z_LOSS, TRANSITION_STATS
 from plan import DummyWandbRun
@@ -323,11 +325,15 @@ class _CuriosityPolicy(_ChunkPolicy):
         else:
             obs_0 = {k: v[None, None] for k, v in obs.items()}
             actions, _ = self.cem.plan(
-                obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project
+                obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project,
+                **self._initial_population(),
             )
             self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
             action = actions.detach()[:, :1].cpu()
         return action
+
+    def _initial_population(self):
+        return {}  # the original CEM initialization unless a policy opts in
 
     @torch.no_grad()
     def _record(self):
@@ -390,7 +396,7 @@ class PredErrorPolicy(_CuriosityPolicy):
     chunk, as PR66 (72e5713, 25e10dc) took it. _head_trains gates the steps; the estimates and
     the calibration are taken either way."""
 
-    def __init__(self, **kwargs):
+    def __init__(self, initial_candidates=None, **kwargs):
         super().__init__(n_heads=1, out_dim=1, **kwargs)
         if self.wm.concat_dim != 1 or self.wm.proprio_dim < 1:  # one visual token per frame,
             raise ValueError("prederror needs concat_dim 1 and proprio dims")  # proprio dims last
@@ -400,6 +406,27 @@ class PredErrorPolicy(_CuriosityPolicy):
         self._len = torch.zeros_like(self._end)  # the windows' frames before their last
         self._tokens = None  # the store encoded under the current model, while training
         self._stats = None  # the last training's loss, error and estimate, until observe
+        self._initial = None
+        if initial_candidates is not None:
+            self._initial = HeuristicCandidates(self.contact, self.preprocessor, self.frameskip,
+                                                kwargs["seed"], **initial_candidates)
+            if self._initial.count >= self.cem.num_samples:
+                raise ValueError("heuristic candidates must leave a CEM slot for the mean")
+        self._candidate_env = None
+
+    def act(self, env, obs):
+        if self._initial is not None:
+            self._candidate_env = env  # geometry at the call, never a forward simulator
+        return super().act(env, obs)
+
+    def _initial_population(self):
+        if self._initial is None:
+            return {}
+        start = time.perf_counter()
+        actions, source = self._initial.sample(self._candidate_env, self.cem.horizon,
+                                               self.arena_clip, self.max_action)
+        self.cem.cost["seconds"] += time.perf_counter() - start  # include CPU proposal time
+        return {"initial_candidates": actions, "initial_sources": source}
 
     def observe(self, obs_buffer, act_buffer):
         """This chunk's calibration, before the parent drops a transition across a put-back;

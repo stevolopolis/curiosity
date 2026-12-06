@@ -143,6 +143,46 @@ def test_off_plans_as_before_bit_for_bit(active, project):
         assert torch.equal(g, g_r) and torch.equal(a, a_r)
 
 
+@pytest.mark.parametrize("mode", [{}, {"dns_k": 3}, {"horizon_schedule": [5, 3, 1]}])
+def test_initial_candidates_are_scored_projected_once_with_the_same_budget(mode):
+    cem = _ToyCEM(_peak, **_kwargs(opt_steps=3, rollout_batch=200, **mode))
+    calls = []
+    cem.recorder = SimpleNamespace(record=lambda g, a, loss, **kw: calls.append(
+        (g.clone(), a.clone(), loss.clone(), kw)), planned=lambda *args: None)
+    initial = torch.full((3, 4, 5, A), 2.0)
+    source = torch.tensor([[1, 1, 2, 2]] * 3)
+    torch.manual_seed(4)
+    plan, _ = cem.plan(_obs(3), _obs(3), active=[True, False, True], project=_clamp,
+                       initial_candidates=initial, initial_sources=source)
+    assert len(calls) == 6  # two active goals per iteration, one goal per batch
+    for i, (g, action, loss, kw) in enumerate(calls):
+        assert torch.equal(-loss, _peak(action.flatten(0, 1)).view_as(loss))
+        assert action.abs().max() <= .8
+        assert kw["source"].shape == (1, 200)
+        if i < 2:
+            assert torch.equal(action[:, 1:5], torch.full_like(action[:, 1:5], .8))
+            assert kw["source"][0, :6].tolist() == [0, 1, 1, 2, 2, 0]
+            assert not action[:, 0].any()  # original mean remains slot zero
+        else:
+            assert not kw["source"].any()  # neither reinjection nor false lineage labels
+    assert cem.cost["candidates"] == 2 * 200 * 3
+    assert torch.equal(plan[1], torch.zeros_like(plan[1]))  # inactive goal unchanged
+    assert torch.equal(initial, torch.full_like(initial, 2.0))  # caller tensor unchanged
+
+
+def test_initial_candidates_can_win_and_change_the_returned_plan():
+    plans = []
+    for enabled in (False, True):
+        cem = _ToyCEM(_peak, **_kwargs(topk=2, num_samples=10, opt_steps=1))
+        kw = {} if not enabled else dict(initial_candidates=torch.ones(1, 2, 5, A),
+                                        initial_sources=torch.tensor([[1, 2]]))
+        torch.manual_seed(0)
+        plan, _ = cem.plan(_obs(), _obs(), **kw)
+        plans.append(plan)
+    assert torch.equal(plans[1], torch.ones_like(plans[1]))
+    assert not torch.equal(plans[0], plans[1])  # negative control: candidates affect selection
+
+
 def test_a_fixed_longer_horizon_scores_and_returns_it_every_iteration():
     cem = _ToyCEM(_peak, **_kwargs(horizon=20))
     torch.manual_seed(0)

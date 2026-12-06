@@ -123,8 +123,10 @@ HELDOUT_TERMS = ("z_loss", "z_visual_loss", "z_proprio_loss",
                  "curvature_loss_used_for_training", "loss")
 CEM = {"cem_objective": str, "cem_pos": np.float16, "cem_horizon": np.int32,
        "cem_score": np.float32, "cem_elite": np.bool_, "cem_dns": np.float32,
-       "cem_carried": np.bool_, "cem_plan": np.float32, "cem_plan_path": np.float32}
-MASKS = {"elite": "cem_elite", "dns": "cem_dns", "carried": "cem_carried"}  # record()'s extras
+       "cem_carried": np.bool_, "cem_source": np.uint8,
+       "cem_plan": np.float32, "cem_plan_path": np.float32}
+MASKS = {"elite": "cem_elite", "dns": "cem_dns", "carried": "cem_carried",
+         "source": "cem_source"}  # record()'s extras
 ROW = {"episode": np.int32, "step": np.int32, "stage": np.int32, "states": np.float32,
        "actions": np.float32}  # the columns of every file
 EPISODE = {"goal": np.float32, "start": np.float32, "seed": np.int64, "reached": np.bool_,
@@ -163,7 +165,8 @@ class CEMRecorder:
     def record(self, goals, action, loss, **extras):
         """Keep a scored batch: goals (g,), their candidates (g, samples, T, action dim), T the
         model steps this iteration scored, and losses (g, samples); extras, each (g, samples),
-        of MASKS' (elite, dns, carried), as the planner has them."""
+        of MASKS' (elite, dns, carried, source), as the planner has them. Source labels the
+        initial proposals only: 0 ordinary search, 1 radial, 2 contact rule; not ancestry."""
         unknown = set(extras) - set(MASKS)
         if unknown:
             raise KeyError(f"not CEM record extras: {sorted(unknown)}")
@@ -244,6 +247,9 @@ def stack(rows):
     """The rows as one table: each field stacked over the rows that hold it (cem_*: the planned
     rows). Where some recorded rows hold cem_horizon and others not (a call without a shorter
     iteration), those others get their full width, so cem_horizon[j] stays planned row j's."""
+    if any("cem_source" in row for row in rows):
+        rows = [{**row, "cem_source": np.zeros(row["cem_score"].shape, np.uint8)}
+                if "cem_pos" in row and "cem_source" not in row else row for row in rows]
     if any("cem_horizon" in row for row in rows):
         full = lambda pos: np.full(pos.shape[0], pos.shape[2], np.int32)  # noqa: E731
         rows = [{**row, "cem_horizon": full(row["cem_pos"])}

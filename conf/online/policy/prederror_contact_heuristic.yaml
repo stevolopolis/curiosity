@@ -1,0 +1,9 @@
+# The same candidates in discovery phases; scripted contact phases are unchanged.
+defaults:
+  - prederror_contact
+  - _self_
+
+name: prederror_contact_heuristic
+initial_candidates:
+  radial_directions: 16
+  contact_samples: 32

@@ -1,0 +1,9 @@
+# Keep the CEM budget; replace 64 initial candidates with geometric proposals.
+defaults:
+  - prederror
+  - _self_
+
+name: prederror_heuristic
+initial_candidates:
+  radial_directions: 16       # each at the contact policy's push and approach speeds: 32 rays
+  contact_samples: 32         # independent contact-rule approach/push proposals

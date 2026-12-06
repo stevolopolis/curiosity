@@ -73,7 +73,8 @@ class CEMPlanner(BasePlanner):
             mu = torch.cat([mu, new_mu.to(device)], dim=1)
         return mu, sigma
 
-    def plan(self, obs_0, obs_g, actions=None, step=None, active=None, project=None):
+    def plan(self, obs_0, obs_g, actions=None, step=None, active=None, project=None,
+             initial_candidates=None, initial_sources=None):
         """
         Args:
             actions: normalized
@@ -82,6 +83,10 @@ class CEMPlanner(BasePlanner):
                 executes; applied to each sampled batch before scoring, so the top k refit mu
                 and sigma on executable actions, and to the active goals' mu that is evaluated
                 and returned
+            initial_candidates: optional normalized (B, K, horizon, action_dim) proposals.
+                Replace slots 1..K in iteration zero, before project; slot 0 keeps mu. No extra
+                scoring budget, no later reinjection. None keeps the original draws exactly.
+            initial_sources: (B, K) integer labels for those proposals: 1 radial, 2 contact rule.
         Returns:
             actions: (B, T, action_dim) torch.Tensor, T <= self.horizon
         """
@@ -99,6 +104,20 @@ class CEMPlanner(BasePlanner):
         mu, sigma = self.init_mu_sigma(obs_0, actions)
         mu, sigma = mu.to(self.device), sigma.to(self.device)
         n_evals = mu.shape[0]
+        if initial_candidates is not None:
+            expected = (n_evals, self.horizon, self.action_dim)
+            a = initial_candidates
+            if a.ndim != 4 or (a.shape[0], *a.shape[2:]) != expected:
+                raise ValueError(f"initial candidates need (B, K, T, A), B/T/A={expected}")
+            if not 0 < a.shape[1] < self.num_samples or not torch.isfinite(a).all():
+                raise ValueError("initial candidates must be finite and leave slot 0 for mu")
+            if (initial_sources is None or initial_sources.shape != a.shape[:2]
+                    or not ((initial_sources == 1) | (initial_sources == 2)).all()):
+                raise ValueError("initial sources need (B, K) labels 1 radial or 2 contact rule")
+            initial_candidates = a.to(device=self.device, dtype=mu.dtype)
+            initial_sources = initial_sources.to(device=self.device, dtype=torch.uint8)
+        elif initial_sources is not None:
+            raise ValueError("initial sources require initial candidates")
         goals = torch.arange(n_evals, device=self.device)
         if active is not None:  # the rest still draw noise, so active goals keep their draws
             goals = goals[torch.as_tensor(active, device=self.device)]
@@ -117,6 +136,13 @@ class CEMPlanner(BasePlanner):
             else:  # DNS: each child from its Gaussian (_dns_step); child 0 is CEM's mean
                 action = noise.to(self.device) * dns["sd"] + dns["center"]
                 action[:, 0] = dns["center"][:, 0]
+            source = None
+            if initial_candidates is not None:
+                source = torch.zeros(action.shape[:2], dtype=torch.uint8, device=self.device)
+                if i == 0:
+                    end = 1 + initial_candidates.shape[1]
+                    action[:, 1:end] = initial_candidates[:, :, :h]
+                    source[:, 1:end] = initial_sources
             if project is not None:
                 action = project(action)
             if self.dns_k is not None and dns is None:
@@ -141,7 +167,9 @@ class CEMPlanner(BasePlanner):
                     mu[g], sigma[g] = dns["best"][g], dns["sd"][g, 0]
                     losses.append(loss.nan_to_num(nan=torch.inf).min(dim=1, keepdim=True).values)
                 if self.recorder is not None:  # copy the batch scored off the path
-                    self.recorder.record(g, action[g], loss, elite=elite, dns=competition)
+                    extras = {} if source is None else {"source": source[g]}
+                    self.recorder.record(g, action[g], loss, elite=elite, dns=competition,
+                                         **extras)
 
             self.wandb_run.log(
                 {f"{self.logging_prefix}/loss": torch.cat(losses).mean().item(), "step": i + 1}
