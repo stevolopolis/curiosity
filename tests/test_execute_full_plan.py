@@ -5,6 +5,9 @@ With H = 4 (policy.cem.horizon=20 env steps) after a warm-up of N chunks:
   prederror records each chunk's transition, its action the model step executed, and trains;
 - a jump (set_task) or a put-back (observe with an empty buffer) mid-plan replans at the next
   chunk; a target start in a world that did not change keeps the plan;
+  each chunk goes to a buffer of the last 5 that observe reads after it, as online_train.py's,
+  so disagree_ensemble's and empowerment's rollouts start from real frames and empowerment
+  plays its warm-up until observe fixes sigma^2;
 - through online_train.py (never reset, max_action=50): only the planning rows are planned and
   hold cem_*, the rows' env actions, after the loop's arena clip, are each plan's and its path
   the agent's, and prederror's head estimates every row's transition but the last.
@@ -26,11 +29,13 @@ import torch
 from omegaconf import OmegaConf
 
 from online.environment import stage_world
+from online.stream import model_segment
 from online.trajectory import LOG_Z_LOSS, load
 from tests.test_contact_warmup import _Contact, _preprocessor
 from tests.test_explorer_cem import EXPLORERS, _explorer
 from tests.test_prederror_stats import FRAMESKIP, _obs
 from tests.test_trajectory import MODEL_CFG, ROOT, TOL, _replay
+from utils import aggregate_dct
 
 N, H = 2, 4  # warm-up chunks; the plan's model steps
 FULL = ["+policy.cem.horizon=20", "policy.execute_full_plan=true"]
@@ -48,8 +53,6 @@ def _policy(name):
     torch.manual_seed(0)  # the world model's init and CEM's draws
     policy = _explorer(name, *FULL, f"policy.warmup={N}")
     policy.contact, policy.calls, policy.chunk = _Stub(), [], 0
-    if name == "empowerment":  # sigma^2 as the warm-up would fix it: plans from chunk 0
-        policy.cem.noise = 1.0
     plan = policy.cem.plan
 
     def recorded(*args, **kwargs):
@@ -61,31 +64,57 @@ def _policy(name):
     return policy
 
 
+def _target(policy, buffer):
+    """A target start in a world that did not change, after the chunk's observe."""
+    policy.observe(*buffer)
+    policy.set_task({"obs_g": None, "jumped": False})
+
+
+def _jump(policy, buffer):
+    """A jump after the chunk's observe: the loop empties its buffer, then sets the task."""
+    policy.observe(*buffer)
+    buffer[0].clear(), buffer[1].clear()
+    policy.set_task({"obs_g": None, "jumped": True})
+
+
+def _put_back(policy, buffer):
+    """A put-back in the chunk: the loop empties its buffer, then observes."""
+    buffer[0].clear(), buffer[1].clear()
+    policy.observe(*buffer)
+
+
 def _chunks(policy, n, event=None, at=None):
-    """n chunks of the policy, each env action moving the agent 100 px per unit, the event
-    (set_task's or observe's) after chunk at: the chunks' env actions, (n, FRAMESKIP, 2), and
-    per chunk the policy's state at its first env step."""
-    pos, actions, seen = np.array([256.0, 256.0]), [], []
+    """n chunks of the policy, each env action moving the agent 100 px per unit, each chunk into
+    the buffer observe reads after it, the event instead after chunk at: the chunks' env
+    actions, (n, FRAMESKIP, 2), and per chunk the policy's state at its first env step."""
+    pos, actions, seen, buffer = np.array([256.0, 256.0]), [], [], ([], [])
     for chunk in range(n):
-        policy.chunk = chunk
+        policy.chunk, frames = chunk, []
         for e in range(FRAMESKIP):
-            actions.append(policy.act(None, _obs(pos)))  # no arena clip nor cap: no env read
+            frames.append(_obs(pos))
+            actions.append(policy.act(None, frames[-1]))  # no arena clip nor cap: no env read
             pos = np.clip(pos + 100 * actions[-1], 0, 511)
             if e == 0:
-                frames = getattr(policy, "_frames", None)
-                seen.append({"frames": 0 if frames is None else len(frames),
+                memory = getattr(policy, "_frames", None)
+                seen.append({"frames": 0 if memory is None else len(memory),
                              "replay": policy._replay_len() if hasattr(policy, "_end") else 0})
+        segment = model_segment(policy.preprocessor, aggregate_dct(frames + [_obs(pos)]),
+                                np.stack(actions[-FRAMESKIP:]), FRAMESKIP)
+        for seqs, x in zip(buffer, segment):  # the last 5 chunks, as adajepa.yaml's buffer
+            seqs.append(x)
+            del seqs[:-5]
         if chunk == at:
-            event(policy)
+            event(policy, buffer)
+        else:
+            policy.observe(*buffer)
     return np.stack(actions).reshape(n, FRAMESKIP, 2), seen
 
 
 @pytest.mark.parametrize("name", EXPLORERS)
 def test_cem_plans_once_per_horizon_and_the_env_executes_the_plan(name):
     policy = _policy(name)
-    first = 0 if name == "empowerment" else N  # empowerment's warm-up is skipped
-    actions, _ = _chunks(policy, first + 3 * H)
-    assert [c for c, _ in policy.calls] == [first, first + H, first + 2 * H]
+    actions, _ = _chunks(policy, N + 3 * H)
+    assert [c for c, _ in policy.calls] == [N, N + H, N + 2 * H]
     for c, plan in policy.calls:
         assert plan.shape == (1, H, 2 * FRAMESKIP)
         env = policy.preprocessor.denormalize_actions(plan.reshape(-1, 2)).numpy()
@@ -111,12 +140,9 @@ def test_each_chunk_start_still_learns(name):
     assert torch.equal(executed, planned[: len(executed)])
 
 
-@pytest.mark.parametrize("event, replans", [
-    (lambda p: p.set_task({"obs_g": None, "jumped": False}), False),  # a target start
-    (lambda p: p.set_task({"obs_g": None, "jumped": True}), True),  # a jump
-    (lambda p: p.observe([], []), True),  # a put-back empties the loop's buffer
-], ids=["target", "jump", "put_back"])
-@pytest.mark.parametrize("name", ["prederror", "novelty"])
+@pytest.mark.parametrize("event, replans", [(_target, False), (_jump, True), (_put_back, True)],
+                         ids=["target", "jump", "put_back"])
+@pytest.mark.parametrize("name", EXPLORERS)
 def test_a_jump_or_a_put_back_replans_at_the_next_chunk(name, event, replans):
     policy = _policy(name)
     _chunks(policy, N + 2 * H, event, at=N + 1)  # mid-plan

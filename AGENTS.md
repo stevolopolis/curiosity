@@ -81,7 +81,8 @@ and merged like any other change.
       (`_score_cem`), e.g. `+policy.cem.horizon=100` (env steps, a multiple of frameskip)
       `+policy.cem.var_scale=4`; the eval's CEM keeps the plan config's.
       `policy.execute_full_plan=true` executes each plan's whole horizon, then replans (after a
-      jump or a put-back, at once); the policies still learn at every chunk start.
+      jump or a put-back, at once); novelty's memory and prederror's head still update at every
+      chunk start.
     - `empowerment.py`: `EmpowermentPolicy`, CEM maximizing the model's empowerment summed over
       the rollout: per step, the Gaussian-channel capacity from the action to the predicted next
       token, by water-filling on its exact Jacobian, under the warm-up's one-step error as
