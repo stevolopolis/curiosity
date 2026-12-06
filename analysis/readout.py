@@ -1042,6 +1042,42 @@ def _cross(img, x, y, r=4):
         cv2.line(img, (x - r, y + r), (x + r, y - r), colour, width, cv2.LINE_AA)
 
 
+SOURCES = {1: "radial", 2: "contact rule"}  # cem_source's codes; 0: the ordinary search
+
+
+def _source_mark(img, code, x, y, r=4):
+    """A proposal's mark at (x, y), in ink over a white halo: an open square (radial push) or
+    an open triangle (contact-rule push)."""
+    if code == 1:
+        pts = np.array([[x - r, y - r], [x + r, y - r], [x + r, y + r], [x - r, y + r]])
+    else:
+        pts = np.array([[x, y - r - 1], [x + r + 1, y + r], [x - r - 1, y + r]])
+    for colour, width in ((HALO, 3), (INK, 1)):
+        cv2.polylines(img, [pts.astype(np.int32)], True, colour, width, cv2.LINE_AA)
+
+
+def _mark_sources(panel, pos, source, score):
+    """On a panel: each first-iteration proposal's mark at its path's end (pos (samples, T, 2)
+    px, source (samples,) cem_source codes, score (samples,)); the ordinary search's (0) and
+    invalid candidates unmarked. The path itself keeps its score colour."""
+    pos = pos.astype(np.float64)
+    steps = (~np.isnan(pos)).all(2).cumprod(1).sum(1)
+    steps[~np.isfinite(np.where(np.isnan(pos), 0, pos)).all((1, 2))] = 0
+    scale = SIZE / ARENA_PX
+    for s_ in np.flatnonzero((source > 0) & (steps > 0) & np.isfinite(score)):
+        x, y = np.round(pos[s_, steps[s_] - 1] * scale).astype(int)
+        _source_mark(panel, int(source[s_]), int(x), int(y))
+
+
+def _source_counts(source):
+    """The first iteration's candidates by source, in words."""
+    n = np.bincount(np.asarray(source, np.int64), minlength=3)
+    words = [f"{n[0]} search"] + [f"{n[c]} {name}" for c, name in SOURCES.items()]
+    if len(n) > 3 and n[3:].sum():
+        words.append(f"{n[3:].sum()} unknown source")
+    return "iteration 1: " + ", ".join(words)
+
+
 def _mark(img, mark, x, y):
     """A legend label's mark drawn at x on the line of baseline y; the x after it."""
     if mark == "scale":  # the candidates' colour scale, 0 to 100
@@ -1060,6 +1096,9 @@ def _mark(img, mark, x, y):
         return x + 17
     if mark == "mean":  # sample 0's cross
         _cross(img, x + 6, y - 4)
+        return x + 17
+    if mark in ("radial", "contact rule"):  # a proposal's mark
+        _source_mark(img, 1 if mark == "radial" else 2, x + 6, y - 4)
         return x + 17
     if mark == "ring":  # a plan's end
         cv2.circle(img, (x + 6, y - 4), 6, INK, 2, cv2.LINE_AA)
@@ -1144,6 +1183,11 @@ class _Video:
                 rows.append([(None, f"path: the next {self.fs ** 2} env steps' executed path")])
             elif not self._shown_planned().all():
                 rows.append([(None, f"no CEM call: the next {self.fs ** 2} env steps' path")])
+        if (a.iterations or a.cem) and "cem_source" in col.t:
+            rows.append([("radial", "radial push"), ("contact rule", "contact-rule push")])
+            rows += [[(None, line)] for line in _wrap(
+                "proposals in iteration 1 only, from the current geometry; colour: their "
+                "score; contact not guaranteed")]
         if (a.iterations or a.cem) and col.recorded and len(calls := self._shown_calls()) \
                 and any(np.isnan(col.score(k)).any() for k in calls):
             rows.append([(None, "invalid candidate (NaN score or prediction): not drawn")])
@@ -1315,6 +1359,8 @@ class _Video:
                 cache[i] = None, col.executed(i), agent
         layer, path, agent = cache[i]
         panel = _draw(img, layer, path, agent, goal, fs=self.fs)
+        if layer is not None:
+            panel = self._sources(panel, col.cem[i])
         if layer is None:
             if col.recorded and col.planned.any():
                 _text(panel, col.no_call(i), 18, 0.4, MUTED, 8)
@@ -1345,6 +1391,18 @@ class _Video:
         if self.a.iterations:
             return self._iteration_frames(lo, hi)
         return self._eval_frames(lo, hi) if self.col.eval else self._run_frames(lo, hi)
+
+    def _sources(self, panel, k):
+        """Call k's first-iteration proposals (cem_source) marked on panel, their counts on top;
+        a record without cem_source: panel unchanged."""
+        t = self.col.t
+        if "cem_source" not in t:
+            return panel
+        panel = panel.copy()
+        src = t["cem_source"][k][0]
+        _mark_sources(panel, t["cem_pos"][k][0], src, self.col.score(k)[0])
+        _text(panel, _source_counts(src), 18, 0.4, MUTED, 8)
+        return panel
 
     def _iterations_setup(self):
         """The iteration view's calls (rows), elites and timing."""
@@ -1445,7 +1503,7 @@ class _Video:
                     r = rank[it : it + 1]
                     panel = _draw(img, _layer(pos, sc, agent, r), None, agent, None, fs=fs)
                     _mark_iteration(panel, t["cem_pos"][k][it], elite[it], agent)
-                    cache[it] = panel
+                    cache[it] = self._sources(panel, k) if it == 0 else panel
                 panel = cache[it]
                 h = int(horizon[it])
                 header = (f"{col.env_cfg.name}, loop step {int(t['step'][i])}: CEM call",
@@ -1456,8 +1514,8 @@ class _Video:
                 if "pooled" not in cache:
                     pos, sc = t["cem_pos"][k], col.score(k)
                     path = t["cem_plan_path"][k]
-                    cache["pooled"] = _draw(img, _layer(pos, sc, agent, rank), path, agent, None,
-                                            fs=fs)
+                    cache["pooled"] = self._sources(_draw(
+                        img, _layer(pos, sc, agent, rank), path, agent, None, fs=fs), k)
                 panel = cache["pooled"]
                 header = (f"{col.env_cfg.name}, loop step {int(t['step'][i])}: CEM call",
                           f"all {self.iters} iterations pooled, the returned plan")

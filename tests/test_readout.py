@@ -909,3 +909,53 @@ def test_an_alternating_run_names_its_phases(tmp_path):
     half = {**PREDERROR, "name": "prederror_contact", "explore_chunks": 25, "contact_chunks": 25}
     col = R._Column(str(_video_run(tmp_path / "half", _recorded(_table(4, 4)), policy=half)))
     assert col.warmup().endswith("explore 25, contact 25; head trains in both phases")
+
+
+def _with_sources(table):
+    """table's calls with cem_source: in iteration 1, sample 1 radial, sample 2 contact rule,
+    the rest the ordinary search; later iterations all 0 (the recorder labels iteration 1)."""
+    src = np.zeros(table["cem_score"].shape, np.uint8)
+    src[:, 0, 1], src[:, 0, 2] = 1, 2
+    return {**table, "cem_source": src}
+
+
+def test_first_iteration_proposals_are_marked_and_counted(tmp_path, monkeypatch):
+    monkeypatch.setitem(trajectory.COLUMNS["trajectory"], "cem_source", np.uint8)
+    plain = _recorded(_table(6, 6))
+    a = _video_run(tmp_path / "a" / "run", plain, policy=PREDERROR)
+    b = _video_run(tmp_path / "b" / "run", _with_sources(plain), policy=PREDERROR)
+    args = ["x.gif", "--iterations", "--fps", "4", "--hold", "0.5"]
+    va, _ = R.video([args[0], str(a), *args[1:]])
+    vb, _ = R.video([args[0], str(b), *args[1:]])
+    fa, fb = list(va.frames(0, va.per_call)), list(vb.frames(0, vb.per_call))
+    hold = vb.hold
+    # the legend grows, so the frames differ in height: compare the env panels
+    y0, y1 = vb.y_panels, vb.y_chart
+    assert (va.y_panels, va.y_chart) == (y0, y1)
+    assert not (fa[0][y0:y1] == fb[0][y0:y1]).all()  # iteration 1: the marks and the counts
+    # iteration 2 shows no proposal: the same panel
+    assert (fa[hold][y0:y1] == fb[hold][y0:y1]).all()
+    pooled = ITERS * hold
+    assert not (fa[pooled][y0:y1] == fb[pooled][y0:y1]).all()  # pooled: marked too
+    labels = " ".join(label for row in vb.rows for _, label in row)
+    assert "radial push" in labels and "contact-rule push" in labels
+    assert "contact not guaranteed" in labels
+    assert "radial push" not in " ".join(label for row in va.rows for _, label in row)
+
+
+def test_a_proposal_mark_sits_at_its_path_end():
+    pos = np.full((3, 2, 2), np.nan)
+    pos[:, 0] = [[100, 100], [300, 100], [100, 300]]
+    pos[1, 1] = [400, 400]  # the radial one ends here
+    panel = np.full((R.SIZE, R.SIZE, 3), 255, np.uint8)
+    R._mark_sources(panel, pos, np.array([0, 1, 2], np.uint8), np.zeros(3))
+    s = R.SIZE / R.ARENA_PX
+    x, y = round(400 * s), round(400 * s)
+    assert (panel[y - 6 : y + 7, x - 6 : x + 7] < 128).any()  # the square's outline
+    assert (panel[round(100 * s) - 6 : round(100 * s) + 7, round(100 * s) - 6 : round(100 * s) + 7]
+            == 255).all()  # the search's sample 0: unmarked
+    bad = np.full((R.SIZE, R.SIZE, 3), 255, np.uint8)  # an invalid score: unmarked
+    R._mark_sources(bad, pos, np.array([0, 1, 0], np.uint8), np.array([0, np.nan, 0]))
+    assert (bad == 255).all()
+    assert R._source_counts(np.array([0, 0, 1, 2, 2])) == (
+        "iteration 1: 2 search, 1 radial, 2 contact rule")
