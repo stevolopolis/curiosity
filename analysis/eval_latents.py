@@ -23,9 +23,10 @@ alpha-weighted, per state), visual_mse + alpha * proprio_mse must reproduce it (
 eval's plan_cfg's objective.alpha): within REL of it plus ABS at every env step, else the
 script stops; per goal its largest relative and absolute gaps are kept (NaN without the column).
 ABS is there because the eval encodes on the GPU and this script on the CPU: their float32
-encoders differ by ~1e-4 absolute (at most 2.1e-4 over 4 tuning runs' 40 goals, 2026-12-06),
+encoders differ by ~1e-4 absolute (at most 2.9e-4 over 5 tuning runs' 50 goals, 2026-12-06),
 which near the goal (a distance ~0.01) is over 1e-3 relative. A wrong frame, step or alpha
-misses by far more.
+misses by far more: on those 50 goals, ours shifted by 1 env step or 1 model step (5) against
+theirs passes on ~1% of steps and on no whole goal.
 
 Out (npz): per goal given, in order, its env steps' rows: episode (the goal id), env_step,
 visual_mse, proprio_mse (float64), state (D,) float32; and fields: goals, parity_max_abs (per
