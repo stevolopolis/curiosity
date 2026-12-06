@@ -1,0 +1,12 @@
+prederror_contact_headboth-square_seed0       early explore-row contact [0.27] | contact-play [0.44] | cem log err visual -3.86 proprio -5.51 | contact log err visual -4.56 proprio -6.85
+prederror_contact_headboth-square_seed0       late  explore-row contact [0.38] | contact-play [0.44] | cem log err visual -4.57 proprio -5.98 | contact log err visual -5.40 proprio -7.72
+prederror_contact_headcontact-square_seed0    early explore-row contact [0.42] | contact-play [0.54] | cem log err visual -4.24 proprio -6.03 | contact log err visual -4.75 proprio -7.17
+prederror_contact_headcontact-square_seed0    late  explore-row contact [0.28] | contact-play [0.51] | cem log err visual -5.10 proprio -6.50 | contact log err visual -5.48 proprio -7.92
+prederror_tuningbranch-square_seed0           early explore-row contact [0.24] | contact-play [nan] | cem log err visual -3.92 proprio -4.88
+prederror_tuningbranch-square_seed0           late  explore-row contact [0.06] | contact-play [nan] | cem log err visual -3.69 proprio -5.14
+prederror_contact_headboth-square_circle_seed0 early explore-row contact [0.19, 0.13] | contact-play [0.13, 0.22] | cem log err visual -1.72 proprio -3.54 | contact log err visual -1.92 proprio -3.99
+prederror_contact_headboth-square_circle_seed0 late  explore-row contact [0.1, 0.27] | contact-play [0.12, 0.2] | cem log err visual -2.72 proprio -4.63 | contact log err visual -3.34 proprio -4.85
+prederror_contact_headcontact-square_circle_seed0 early explore-row contact [0.08, 0.11] | contact-play [0.18, 0.14] | cem log err visual -1.88 proprio -3.55 | contact log err visual -1.94 proprio -4.14
+prederror_contact_headcontact-square_circle_seed0 late  explore-row contact [0.16, 0.17] | contact-play [0.17, 0.17] | cem log err visual -2.87 proprio -4.56 | contact log err visual -3.44 proprio -4.99
+prederror_tuningbranch-square_circle_seed0    early explore-row contact [0.09, 0.06] | contact-play [nan, nan] | cem log err visual -2.12 proprio -3.88
+prederror_tuningbranch-square_circle_seed0    late  explore-row contact [0.04, 0.01] | contact-play [nan, nan] | cem log err visual -2.97 proprio -4.88
