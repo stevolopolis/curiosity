@@ -20,7 +20,8 @@ disagree_ensemble's update returns each member's loss (policy/ensemble/member_lo
 For the first `warmup` steps the policy plays contact (contact.yaml's ContactPolicy, the same
 seed); each contact chunk's model action is made from the env actions the loop executes, as the
 loop makes it (model_segment), so the heads learn from the warm-up too. Then it plans with CEM,
-on untrained heads if no transition is in yet.
+on untrained heads if no transition is in yet. With execute_full_plan it executes each plan's H
+model steps before the next; prederror still records and trains at every chunk start.
 In a never-reset world (arena_clip) the plans are projected to the actions the env executes
 (arena_projection), so the heads learn from those. With max_action, they are capped first
 (cap_projection).
@@ -177,9 +178,10 @@ class _CuriosityPolicy(_ChunkPolicy):
         arena_clip=False,
         max_action=None,
         cem=None,
+        execute_full_plan=False,
         **kwargs,
     ):
-        super().__init__(preprocessor, frameskip, arena_clip, max_action)
+        super().__init__(preprocessor, frameskip, arena_clip, max_action, execute_full_plan)
         self.cem, self.reuse_actions = _score_cem(
             _ScoreCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem,
             score_fn=self._score,
@@ -219,9 +221,9 @@ class _CuriosityPolicy(_ChunkPolicy):
             self._drop_transition()
 
     def observe(self, obs_buffer, act_buffer):
-        """After each chunk: an empty buffer means that the loop put an object back in the
-        chunk just executed, so its frames jump; drop the transition in progress, which
-        would span the jump."""
+        """As the parent does; an empty buffer (a put-back) also drops the transition in
+        progress, which would span the jump."""
+        super().observe(obs_buffer, act_buffer)
         if not obs_buffer:
             self._drop_transition()
         return {}
@@ -259,17 +261,20 @@ class _CuriosityPolicy(_ChunkPolicy):
             self._record()
             self._train()
 
+    def _next_step(self, env, obs):
+        """_ChunkPolicy's; the model step is the action of the transition from this chunk
+        start."""
+        step = super()._next_step(env, obs)
+        self._acts.append(step.to(self.device))
+        return step
+
     def _plan(self, obs):
-        """Start the chunk, then CEM's plan from the current frame."""
-        self._start_chunk(obs)
-        obs_0 = {k: v[None, None] for k, v in obs.items()}
+        """CEM's plan from the current frame."""
+        obs_0 = self._score_map(obs)
         actions, _ = self.cem.plan(
             obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project
         )
-        self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
-        action = actions.detach()[:, :1].cpu()
-        self._acts.append(action.to(self.device))
-        return action
+        return self._executed(actions)
 
     def _train(self):
         """train_steps Adam steps, each on a batch of the replay (all of it while smaller).
@@ -443,9 +448,10 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
         arena_clip=False,
         max_action=None,
         cem=None,
+        execute_full_plan=False,
         **kwargs,
     ):
-        super().__init__(preprocessor, frameskip, arena_clip, max_action)
+        super().__init__(preprocessor, frameskip, arena_clip, max_action, execute_full_plan)
         self.cem, self.reuse_actions = _score_cem(
             _WindowScoreCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem,
             score_fn=self._score,
@@ -475,24 +481,29 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
         self._env_step += 1
         return self.contact.act(env, obs)
 
-    def _plan(self, obs):
-        """CEM's plan, rolled out from the last num_hist real frames."""
+    def _score_map(self, obs):
+        """Set the rollout's real frames, the last num_hist, under the current encoder; then
+        _ChunkPolicy's."""
         self.cem.hist = None
         if self._hist is not None:
             obs_h, act_h = self._hist
             with torch.no_grad():
                 self.cem.hist = (self.wm.encode_obs(obs_h), act_h)  # under the current encoder
-        obs_0 = {k: v[None, None] for k, v in obs.items()}
+        return super()._score_map(obs)
+
+    def _plan(self, obs):
+        """CEM's plan, rolled out from the last num_hist real frames."""
+        obs_0 = self._score_map(obs)
         actions, _ = self.cem.plan(
             obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project
         )
-        self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
-        return actions.detach()[:, :1].cpu()
+        return self._executed(actions)
 
     def observe(self, obs_buffer, act_buffer):
-        """Keep the newest real transition's window's newest min(num_hist - 1, len) chunk starts,
-        with their actions, to start the next plan's rollout (_newest_window); none with an empty
-        buffer."""
+        """As the parent does; keep the newest real transition's window's newest
+        min(num_hist - 1, len) chunk starts, with their actions, to start the next plan's
+        rollout (_newest_window); none with an empty buffer."""
+        super().observe(obs_buffer, act_buffer)
         self._hist = None
         if obs_buffer:
             self._hist = _newest_window(obs_buffer, act_buffer, self.wm.num_hist, self.device)[2]

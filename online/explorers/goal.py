@@ -43,13 +43,14 @@ class GoalPolicy(_ChunkPolicy):
         self._chunk = 0
 
     def _plan(self, obs):
+        obs_0 = {k: v[None, None] for k, v in obs.items()}
+        self.cem.record_score_map(obs_0, self._obs_g, self._project, step=self._chunk)
         actions, _ = self.cem.plan(
-            obs_0={k: v[None, None] for k, v in obs.items()},
+            obs_0=obs_0,
             obs_g=self._obs_g,
             actions=self._memo,
             step=self._chunk,
             project=self._project,
         )
-        self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
         self._chunk += 1
-        return actions.detach()[:, :1].cpu()
+        return self._executed(actions)

@@ -16,7 +16,7 @@ disagree_ensemble).
 The run's logs (online/trajectory.py's format):
 - trajectory/steps<first>-<last>.npz: a row per loop step, TRAJECTORY_STEPS_PER_FILE a file: the
   states, actions, contacts, kicks and put-backs, the goal check and, with record_trajectory (on
-  by default), where CEM planned, its candidates, their scores and the plan;
+  by default), where CEM planned, its candidates, their scores, the plan and the score map;
 - at step 0, every eval.every steps and at the last: heldout/step<k>.npz, the loss terms on each
   stage's held-out segments, a row per segment model step, and the held-out latents' std and
   effective rank, to catch collapse; and a checkpoint in the released format, so plan.py loads
@@ -179,8 +179,9 @@ def main(cfg: OmegaConf):
         arena_clip=not per_task,  # the loop clips each action into the arena (clip_to_arena)
         max_action=cfg.max_action,  # px: the planning policies' cap (cap_projection)
     )
-    if "cem" in cfg.policy and not isinstance(getattr(policy, "cem", None), _ScoreCEM):
-        raise ValueError(f"policy.cem: {cfg.policy.name} has no exploration CEM to override")
+    for key in ("cem", "execute_full_plan"):  # an explorer's keys, which others would drop
+        if key in cfg.policy and not isinstance(getattr(policy, "cem", None), _ScoreCEM):
+            raise ValueError(f"policy.{key}: {cfg.policy.name} has no exploration CEM")
 
     def where():
         """The loop step in progress and the agent's proprio as the env runs from it, at a CEM
@@ -346,7 +347,7 @@ def main(cfg: OmegaConf):
                 "states": np.stack(states),
                 "actions": np.stack(env_actions),
                 "reached": bool(env.eval_state(goal, state)["success"]),
-                "planned": bool(calls),
+                "planned": any(c["planned"] for c in calls),
                 **{k: v for c in calls for k, v in c.items() if k.startswith("cem_")},
             }
             if "cem_pos" in row:  # the recorded call's objective

@@ -6,7 +6,8 @@ bit.
     50 px cap, recorded or not: the rows but cem_*, the held-out files and the checkpoints are
     equal; each planned row's plan path starts from its states[0], and its first model step is
     the path the agent took; the head's estimate of a transition sits on its own row, the
-    warm-up's too; wandb holds the SPEC's keys alone;
+    warm-up's too; wandb holds the SPEC's keys alone; each row after the warm-up holds its
+    score map (cem_score_map), the recorded run alone;
   - contact play in square_circle_kick (kicks; never reset, where it puts the circle back once,
     and per task) and in square_growing (three grows): every column in its dtype and shape;
     put_backs are put_back's shifts.
@@ -280,6 +281,18 @@ def test_recording_leaves_training_alone(runs):
         path = log["cem_plan_path"][j]
         assert np.array_equal(path, _plan_path(env, log["cem_plan"][j], log["states"][k, 0], True))
         assert np.abs(path[:FRAMESKIP] - log["states"][k, 1:, :2]).max() < TOL  # as executed
+
+
+def test_each_row_after_the_warm_up_holds_its_score_map(runs):
+    """The recorded run's rows after the warm-up each hold a score map, so the run it leaves alone
+    is the one with the map on: (40, 40) float16, NaN on the frame's outer cells, which the agent
+    cannot reach, finite on most, and a map of its own per row."""
+    log = load(runs["prederror"][0])
+    maps = log["cem_score_map"]
+    assert maps.shape == (5, 40, 40) and maps.dtype == np.float16
+    assert np.isnan(maps[:, [0, -1]]).all() and np.isnan(maps[:, :, [0, -1]]).all()
+    assert (np.isfinite(maps).sum(axis=(1, 2)) > 1000).all()
+    assert all(not np.array_equal(a, b, equal_nan=True) for a, b in zip(maps[:-1], maps[1:]))
 
 
 def test_the_head_estimate_sits_on_its_own_row(runs):

@@ -31,8 +31,9 @@ _ENCODE_FRAMES = 128  # frames per encoder call, as PredErrorPolicy's store enco
 
 class NoveltyPolicy(_ChunkPolicy):
     """Contact play for the first `warmup` steps, then CEM maximizing the novelty summed over the
-    rollout, replanned from the current frame at each chunk start and warm-started from the
-    unexecuted tail, as GoalPolicy runs it.
+    rollout, replanned from the current frame at each chunk start (with execute_full_plan, once
+    the plan's H model steps ran) and warm-started from the unexecuted tail, as GoalPolicy runs
+    it. Every chunk start adds its frame to the memory (_start_chunk).
     The CEM is the plan config's sub_planner, with policy.cem's keys, its horizon in model steps
     (_score_cem). online_train.py calls observe after every chunk."""
 
@@ -50,9 +51,10 @@ class NoveltyPolicy(_ChunkPolicy):
         arena_clip=False,
         max_action=None,
         cem=None,
+        execute_full_plan=False,
         **kwargs,
     ):
-        super().__init__(preprocessor, frameskip, arena_clip, max_action)
+        super().__init__(preprocessor, frameskip, arena_clip, max_action, execute_full_plan)
         self.cem, self.reuse_actions = _score_cem(
             _PredictionScoreCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem,
             score_fn=self._score,
@@ -117,11 +119,9 @@ class NoveltyPolicy(_ChunkPolicy):
         return self._novelty(z_hat[..., : self.wm.encoder.emb_dim])  # drop proprio: agent xy
 
     def _plan(self, obs):
-        """Start the chunk, then CEM's plan."""
-        self._start_chunk(obs)
-        obs_0 = {k: v[None, None] for k, v in obs.items()}
+        """CEM's plan from the current frame."""
+        obs_0 = self._score_map(obs)
         actions, _ = self.cem.plan(
             obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project
         )
-        self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
-        return actions.detach()[:, :1].cpu()
+        return self._executed(actions)

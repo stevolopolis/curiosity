@@ -80,6 +80,9 @@ and merged like any other change.
       (`_rollout`). Each is the plan config's sub_planner with the keys `policy.cem` overrides
       (`_score_cem`), e.g. `+policy.cem.horizon=100` (env steps, a multiple of frameskip)
       `+policy.cem.var_scale=4`; the eval's CEM keeps the plan config's.
+      `policy.execute_full_plan=true` executes each plan's whole horizon, then replans (after a
+      jump or a put-back, at once); novelty's memory and prederror's head still update at every
+      chunk start.
     - `empowerment.py`: `EmpowermentPolicy`, CEM maximizing the model's empowerment summed over
       the rollout: per step, the Gaussian-channel capacity from the action to the predicted next
       token, by water-filling on its exact Jacobian, under the warm-up's one-step error as
@@ -104,10 +107,11 @@ and merged like any other change.
     decoder's forward, as the update skips it) and on held-out segments, and the held-out
     latents' std and effective rank.
   - `trajectory.py`: the run logs, npz files of rows, a row per model step (states, actions, the
-    goal check, contacts, kicks, put-backs, CEM's candidates and plan; the held-out loss terms):
-    the training's trajectory, the held-out and the success files; their writers, their loader
-    (`load`, `load_steps`) and the held-out means per stage (`heldout_means`). Its docstring is
-    the format. With the run's config, a row's `start` and `seed` replay the env bit for bit.
+    goal check, contacts, kicks, put-backs, CEM's candidates, plan and score map; the held-out
+    loss terms): the training's trajectory, the held-out and the success files; their writers,
+    their loader (`load`, `load_steps`) and the held-out means per stage (`heldout_means`). Its
+    docstring is the format. With the run's config, a row's `start` and `seed` replay the env bit
+    for bit.
   - `success_eval.py`: the success eval's workspace on (start, goal) state pairs; per goal,
     success, the final state and the log margin; each state's `goal_latent_dist`, live or from a
     replay of an older eval's rows; and the paired sign test against step 0.
