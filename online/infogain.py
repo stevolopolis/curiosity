@@ -21,13 +21,11 @@ seed) and consumes no other RNG, so they are a contact run's steps.
 """
 
 from contextlib import contextmanager
-from pathlib import Path
 
 import hydra
 import torch
-from omegaconf import OmegaConf
 
-from online.policies import _ChunkPolicy
+from online.policies import _ChunkPolicy, score_sub_planner
 from plan import DummyWandbRun
 from planning.cem import CEMPlanner
 from utils import move_to_device
@@ -67,7 +65,8 @@ class _InfoGainCEM(CEMPlanner):
         n = self.num_samples
         z_0 = {k: v[g].repeat_interleave(n, dim=0) for k, v in z_obs_0.items()}
         with torch.no_grad(), _newest_features(self.wm) as feats:
-            self.wm.rollout(obs_0=None, act=action.flatten(0, 1), z_obs_0=z_0)
+            i_z_obses, _ = self.wm.rollout(obs_0=None, act=action.flatten(0, 1), z_obs_0=z_0)
+        self._describe(i_z_obses["visual"][:, 1:])  # the predicted frames
         H = torch.stack(feats, dim=1)  # (samples, horizon, 2048): one per predict call
         energy = 0.5 * action.pow(2).sum(dim=(2, 3))  # 1/2 sum_t |a_t|^2 per sample
         return -_info_gain(H, self.sigma).view(len(g), n) + self.action_prior * energy
@@ -93,14 +92,11 @@ class InfoGainPolicy(_ChunkPolicy):
         contact,
         arena_clip=False,
         max_action=None,
+        cem=None,
         **kwargs,
     ):
         super().__init__(preprocessor, frameskip, arena_clip, max_action)
-        path = Path(__file__).resolve().parents[1] / "conf" / plan_cfg
-        plan = OmegaConf.load(path).planner
-        sub = OmegaConf.to_container(plan.sub_planner)
-        del sub["target"]
-        sub["horizon"] //= frameskip  # env steps -> model steps, as GoalPolicy gets it
+        sub, reuse_actions = score_sub_planner(plan_cfg, frameskip, cem)
         self.cem = _InfoGainCEM(
             action_prior=action_prior,
             wm=wm,
@@ -111,7 +107,7 @@ class InfoGainPolicy(_ChunkPolicy):
             log_filename=None,
             **sub,
         )
-        self.reuse_actions = plan.reuse_actions
+        self.reuse_actions = reuse_actions
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
         self.wm = wm
         self.warmup = warmup

@@ -28,14 +28,12 @@ and consumes no other RNG, so those are a contact run's steps: the first `warmup
 online_train.py's step), or more if interventions dropped every one of their transitions.
 """
 
-from pathlib import Path
 
 import hydra
 import torch
-from omegaconf import OmegaConf
 
 from online.curiosity import _newest_window, _PredictionScoreCEM
-from online.policies import _ChunkPolicy
+from online.policies import _ChunkPolicy, score_sub_planner
 from plan import DummyWandbRun
 
 
@@ -84,12 +82,13 @@ class _EmpowermentCEM(_PredictionScoreCEM):
     def _rollout_loss(self, z_obs_0, z_obs_g, action, g, step):
         """Minus the summed empowerment of every sample of goals g: (len(g), num_samples)."""
         z_0, act = self._start(z_obs_0, action, g)
-        m = z_0["visual"].shape[1] - 1  # the real frames before the current one
+        m, horizon = z_0["visual"].shape[1] - 1, action.shape[2]  # real frames before current
         with torch.no_grad():
             z = self._rollout(act, z_0)
+            self._describe(self.wm.visual_only(z[:, -horizon:]))  # the predicted frames
             e = sum(  # frame m + h carries a_h; its window predicts z_hat_{h+1}
                 self._empowerment(z[:, max(t + 1 - self.wm.num_hist, 0) : t + 1], act[:, t])
-                for t in range(m, m + self.horizon)
+                for t in range(m, m + horizon)
             )
         return -e.view(len(g), self.num_samples)
 
@@ -121,14 +120,11 @@ class EmpowermentPolicy(_ChunkPolicy):
         contact,
         arena_clip=False,
         max_action=None,
+        cem=None,
         **kwargs,
     ):
         super().__init__(preprocessor, frameskip, arena_clip, max_action)
-        path = Path(__file__).resolve().parents[1] / "conf" / plan_cfg
-        plan = OmegaConf.load(path).planner
-        sub = OmegaConf.to_container(plan.sub_planner)
-        del sub["target"]
-        sub["horizon"] //= frameskip  # env steps -> model steps, as GoalPolicy gets it
+        sub, reuse_actions = score_sub_planner(plan_cfg, frameskip, cem)
         self.cem = _EmpowermentCEM(
             wm=wm,
             action_dim=action_dim,
@@ -138,7 +134,7 @@ class EmpowermentPolicy(_ChunkPolicy):
             log_filename=None,
             **sub,
         )
-        self.reuse_actions = plan.reuse_actions
+        self.reuse_actions = reuse_actions
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
         self.wm = wm
         self.warmup = warmup
