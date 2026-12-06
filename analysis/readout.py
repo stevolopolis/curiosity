@@ -101,9 +101,12 @@ load and load_steps. Four groups, a subcommand each.
    steps whose calls to show (default: the first, middle and last planned in --steps). Per call,
    each iteration alone for --hold s (its candidates' dots and paths, coloured by their
    percentile in the whole call; a ring at each elite's end, cem_elite or else the top k by
-   score, k the CEM's topk; a cross at sample 0's end, the mean or, under DNS, the best so far,
-   its path in ink), its horizon in the header and, below, the call's best, elites' mean and
-   median score per iteration with a cursor; then all iterations pooled with the returned plan,
+   score, k the CEM's topk; under DNS (cem_dns) cem_elite marks the candidates that became new
+   parents, not the elites that refit the draw, and a ring also marks a carried parent where
+   cem_carried is recorded, else the legend says carried ones are not drawn; a cross at sample
+   0's end, the mean (under DNS the elites' mean), its path in ink), its horizon in the header
+   and, below, the call's best, ringed ones' mean and median score per iteration with a
+   cursor; then all iterations pooled with the returned plan,
    for --hold s; then the plan's executed model step, a frame per env step.
    The output follows the extension: .mp4 (H.264, CRF 28, yuv420p) or .gif, --fps frames a
    second (FPS, 5: half the simulator's 10 env steps a second at --stride 1). --part <k>/<n>
@@ -1035,10 +1038,15 @@ class _Video:
         a, col, rows = self.a, self.col, []
         if a.iterations:
             top = f" (top {self.k})" if self.k else ""
-            kept = "new DNS parent" if self.dns else "elite" + top
+            if not self.dns:
+                kept = f"elite{top}: makes the next draw"
+            elif "cem_carried" in col.t:
+                kept = "DNS parent, new or carried"
+            else:
+                kept = "new DNS parent (carried ones not drawn)"
             rows += [[("scale", "path: score percentile in call")],
-                     [("elite", f"{kept}: makes the next draw")],
-                     [("mean", "sample 0: " + ("best so far" if self.dns else "the mean"))],
+                     [("elite", kept)],
+                     [("mean", "sample 0: " + ("the elites' mean" if self.dns else "the mean"))],
                      [("thick", "executed step"), ("thin", "rest of plan")],
                      [(None, f"each iteration {a.hold:g} s; then pooled,")],
                      [(None, "the plan, and its executed step")]]
@@ -1259,9 +1267,12 @@ class _Video:
         self.per_call = (self.iters + 1) * self.hold + self.fs
 
     def _elite(self, k):
-        """Call k's elites (iters, samples): the record's, else the top k by score."""
-        if "cem_elite" in self.col.t:
-            return self.col.t["cem_elite"][k].astype(bool)
+        """Call k's ringed candidates (iters, samples): the record's cem_elite (with cem_carried
+        if recorded), else the top k by score."""
+        t = self.col.t
+        if "cem_elite" in t:
+            out = t["cem_elite"][k].astype(bool)
+            return out | t["cem_carried"][k].astype(bool) if "cem_carried" in t else out
         score = self.col.t["cem_score"][k]
         top = np.argsort(-score, axis=1, kind="stable")[:, : self.k]
         out = np.zeros(score.shape, bool)
@@ -1281,7 +1292,8 @@ class _Video:
         elite = self._elite(k)
         img = np.full((self.y_legend - self.y_chart, SIZE, 3), 255, np.uint8)
         lo, hi = plot.ys
-        _text(img, "score by iteration: best, elites' mean, median", plot.y0 - 7, 0.38, MUTED)
+        ringed = "parents'" if self.dns else "elites'"
+        _text(img, f"score by iteration: best, {ringed} mean, median", plot.y0 - 7, 0.38, MUTED)
         for v in (lo, (lo + hi) / 2, hi):  # gridlines, their values inside the plot
             y = int(np.floor(plot.py(v) + 0.5))
             img[y, LEFT : LEFT + PW] = _rgb(AXIS if v == lo else GRID)

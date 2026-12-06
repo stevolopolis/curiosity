@@ -718,3 +718,27 @@ def test_the_no_call_legend_counts_the_shown_rows_alone(tmp_path):
     assert not any(x.startswith("no CEM call") for x in labels(shown))
     whole, _ = R.video(["x.gif", str(run), "--cem"])
     assert any(x.startswith("no CEM call") for x in labels(whole))
+
+
+def test_dns_labels_say_what_cem_elite_holds_and_ring_carried_parents_when_recorded(tmp_path):
+    """Under DNS cem_elite marks new parents (not the elites that refit the draw) and sample 0
+    is the elites' mean; carried parents are ringed only when cem_carried is recorded, and the
+    legend says so either way."""
+    def run(name, carried):
+        table = _recorded(_table(4, 4))
+        m = len(table["cem_score"])
+        table["cem_dns"] = np.full((m, ITERS, SAMPLES), np.inf, np.float32)
+        table["cem_elite"] = np.zeros((m, ITERS, SAMPLES), bool)
+        table["cem_elite"][:, :, 0] = True
+        if carried:
+            table["cem_carried"] = np.zeros((m, ITERS, SAMPLES), bool)
+            table["cem_carried"][:, :, 1] = True
+        return R.video(["x.gif", str(_video_run(tmp_path / name, table, policy={
+            **PREDERROR, "cem": {"dns_k": 3}})), "--iterations"])[0]
+
+    labels = lambda v: [label for row in v.rows for _, label in row]  # noqa: E731
+    for v, ring, ringed in ((run("new", False), "new DNS parent (carried ones not drawn)", [0]),
+                            (run("all", True), "DNS parent, new or carried", [0, 1])):
+        assert ring in labels(v) and "sample 0: the elites' mean" in labels(v)
+        assert not any("best so far" in x or "makes the next draw" in x for x in labels(v))
+        assert np.flatnonzero(v._elite(0)[0]).tolist() == ringed
