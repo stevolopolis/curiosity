@@ -10,7 +10,9 @@ cem_score_first_true; _ScorePolicy._real in online/explorers/curiosity.py).
   tokens alone: novelty_urlb, disagree_ensemble (from real frames before the current one too)
   and novelty_disagree (NGU's factor away from 1).
 - prederror's true map is the actual log one-step error of each real transition on the visual
-  dims, from the real frames before it, summed over the plan's steps.
+  dims, from the real frames before it, summed over the plan's steps. Its predictor gives its
+  window's mean, so each error is the change to the next frame: one scored against its own
+  frame would be off (the first step's error would be 0).
 - A CEM of more than LONG_HORIZON model steps stores its candidates' first LONG_HORIZON.
 The world model is test_score_map's tiny VWorldModel on the CPU, its frames pooled to 8 x 8 by
 the transform; the map is 5 x 5 cells, so the copies run few plans.
@@ -188,6 +190,7 @@ def test_a_perfect_models_true_map_is_its_map(cls, copies, monkeypatch):
 
 def test_prederrors_true_map_is_the_actual_log_error(copies, monkeypatch):
     policy = _policy(PredErrorPolicy)
+    policy.wm.predictor.net = torch.nn.Identity()  # predict the window's mean
     plans, score = [], policy.cem._score
 
     def keep(*args, **kwargs):
