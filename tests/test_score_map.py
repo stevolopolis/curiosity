@@ -213,6 +213,7 @@ def test_a_cells_value_is_its_plans_cem_objective(name, samples, horizon):
 
     cem._score = score
     policy._project = policy._projection(env)  # as act sets it at the chunk start
+    policy._start_chunk(obs)  # as _next_step does before the plan: novelty's frame joins
     policy._plan(obs)
     assert scored[0].shape[2] == cem.horizon == (T if horizon is None else horizon // FRAMESKIP)
     record, = recorder.pop()
