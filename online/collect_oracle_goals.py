@@ -1,0 +1,263 @@
+"""Collect an environment's oracle goals: per stage, N_PAIRS eval (start, goal) pairs drawn at
+random and kept when the oracle reaches them within REPLANS replans (80 env steps, 20 under the
+eval's 100).
+
+Why: the environment's eval goals (online/collect.py) are its collector's play, the contact
+policy's, so they favour the contact arm. No policy draws these. The oracle is
+planning/oracle_hanqi.py's OracleMPC: the success eval's MPC over CEM with the simulator as the
+model.
+
+Per stage, in the stage's world (stage_world), from default_rng([seed, stage]):
+1. Start: collect.py's rest (_rest): each object at a uniform pose START_MARGIN px inside the
+   walls, clear of the others; the agent at rest, uniform in ARENA and clear of them all.
+2. Goal, from the start: each object the pair moves shifted by a vector uniform in the disk of
+   radius R px and, unless a circle (its angle is free), turned uniformly within THETA; every
+   other object at its start pose; the agent at rest, uniform within R_AGENT px of its start. A
+   goal is drawn again until its poses fit as a rest's do (_fits) and each object it moves lies
+   outside eval_state's tolerance of its start pose (_hard), so the pair needs that move.
+3. Kinds (_kinds): the pairs split evenly over the nonempty sets of objects they move: square, all
+   150 move the block; square_circle, 50 the square alone, 50 the circle alone, 50 both.
+4. Keep: the pairs are tried in batches, each one OracleMPC loop (its _loop, run's loop, which
+   also returns the executed actions) over the batch, with the success eval's settings
+   (conf/online/eval.yaml over its plan_cfg: CEM 200 samples, 10 iterations, top 30, horizon 25
+   env steps, 5 env steps a replan, the staged objective) but REPLANS replans, each env prepared
+   with EPISODE_SEED (as collect.py's; the env seed draws kicks alone, and these worlds have
+   none) and CEM's draws seeded from the stage's generator. A pair is kept when a replan ends
+   within eval_state's tolerance of its goal, in draw order until its kind has its share; a batch
+   draws, per kind short of its share, its shortfall over the kind's reach rate so far (Laplace:
+   (reached + 1) / (tried + 2)).
+
+Writes conf/online/environment/<name>.oracle.goals.json, {"stages": [{"eval": [{"start", "goal"},
+...], "eval_tags": [{"moved": [the objects whose goal pose is not their start pose], "teleport":
+false}, ...]}]} (environment.write's format; the yaml names it under oracle_goals), the pairs in
+kind order; and, as oracle_eval_hanqi.py writes its own (run outputs, not committed), in
+eval_outputs/oracle_goals/<name>/: config.yaml, the settings; per stage success/stage<k>.npz, the
+oracle's plays of the kept pairs in the eval's format (online/trajectory.py: per goal success and
+log margin; a row per goal and replan, up to its success, the executed actions replayed from the
+start); summary.json, per stage and kind the pairs tried, reached and kept, each kept pair's env
+steps to its goal, and the batches' CEM seeds and times.
+
+usage (repo root, ts env, CPU):
+  python -m online.collect_oracle_goals <environment name> --ckpt-base-path <release model dir>
+      [--seed 0] [--workers 32]
+"""
+
+import argparse
+import itertools
+import json
+import math
+import subprocess
+import time
+from pathlib import Path
+
+import numpy as np
+from omegaconf import OmegaConf
+from shapely.geometry import Point, Polygon
+from shapely.ops import unary_union
+
+from online.collect import START_MARGIN, _pose_xy, _rest
+from online.collect_oracle_hanqi import _hard, _planner
+from online.environment import (
+    AGENT_RADIUS, ARENA, ENV_DIR, EPISODE_SEED, MIN_EVAL, WALLS, block_polygons, stage_world,
+    write,
+)
+from online.trajectory import save_config, save_success
+
+ROOT = Path(__file__).resolve().parents[1]
+N_PAIRS = MIN_EVAL  # pairs per stage
+REPLANS = 16  # the oracle's replans to reach a goal: 80 env steps, 20 under the eval's 100
+R, R_AGENT, THETA = 150.0, 150.0, np.pi / 4  # a goal's bounds: px an object or the agent moves,
+# rad an object turns
+MAX_BATCHES = 20  # batches before a stage gives up
+
+
+def _kinds(n_objects):
+    """The kinds of pair, each the objects it moves, N_PAIRS split evenly over the nonempty sets of
+    objects (the first kinds take the remainder): [{"moved", "n"}]."""
+    sets = [list(c) for k in range(1, n_objects + 1)
+            for c in itertools.combinations(range(n_objects), k)]
+    return [{"moved": m, "n": N_PAIRS // len(sets) + (j < N_PAIRS % len(sets))}
+            for j, m in enumerate(sets)]
+
+
+def _fits(state, bodies):
+    """The state's poses fit as a rest's do (collect.py's _rest): each body (its polygon in its body
+    frame) START_MARGIN px inside the walls' inner faces and clear of the others, the agent in
+    ARENA and clear of them all."""
+    lo, hi = WALLS[0] + START_MARGIN, WALLS[1] - START_MARGIN
+    placed = []
+    for i, body in enumerate(bodies):
+        xy = _pose_xy(body, *state[2 + 3 * i : 5 + 3 * i])
+        polygon = Polygon(xy)
+        if xy.min() < lo or xy.max() > hi or any(polygon.intersects(p) for p in placed):
+            return False
+        placed.append(polygon)
+    agent = state[:2]
+    inside = ARENA[0] <= agent.min() and agent.max() <= ARENA[1]
+    return inside and min(p.distance(Point(agent)) for p in placed) >= AGENT_RADIUS
+
+
+def _moves(start, goal, i, obj):
+    """Object i's goal pose lies outside eval_state's tolerance of its start pose (_hard on the
+    object alone)."""
+    pose = slice(2 + 3 * i, 5 + 3 * i)
+    return _hard([0, 0, *start[pose]], [0, 0, *goal[pose]], [obj])
+
+
+def _pair(rng, bodies, objects, moved):
+    """A (start, goal) pair that moves the objects `moved` (the module's steps 1 and 2)."""
+    start = _rest(bodies, rng)
+    while True:  # draw the goal until it fits and needs each move
+        goal = start.copy()
+        for i in moved:
+            r, phi = R * np.sqrt(rng.uniform()), rng.uniform(0, 2 * np.pi)  # uniform in the disk
+            goal[2 + 3 * i : 4 + 3 * i] += r * np.cos(phi), r * np.sin(phi)
+            if objects[i]["shape"] != "circle":
+                goal[4 + 3 * i] = (goal[4 + 3 * i] + rng.uniform(-THETA, THETA)) % (2 * np.pi)
+        r, phi = R_AGENT * np.sqrt(rng.uniform()), rng.uniform(0, 2 * np.pi)
+        goal[:2] += r * np.cos(phi), r * np.sin(phi)
+        if _fits(goal, bodies) and all(_moves(start, goal, i, objects[i]) for i in moved):
+            return start, goal
+
+
+def _attempt(mpc, make, world, pairs, cem_seed):
+    """The oracle's plays toward each pair's goal, the pairs as one batch of OracleMPC's loop for
+    REPLANS replans, a goal's play stopping at its success: per pair, the replan it was reached
+    at (None if never), its executed env actions (T, 2) and its final env state."""
+    goals = [{"world": world, "seed": EPISODE_SEED, "init_state": start, "goal_state": goal}
+             for start, goal in pairs]
+    envs = []
+    for g in goals:  # each pair's env at its start in the world, as the eval's
+        env = make()
+        env.update_env(world)
+        env.prepare(EPISODE_SEED, g["init_state"])
+        envs.append(env)
+    out = mpc._loop(goals, envs, cem_seed, REPLANS, stop_at_goal=True)
+    return out["reached"], out["actions"], out["final_state"], float(out["pred_gap"].max())
+
+
+def _rows(env, start, goal, actions, final, frameskip, episode, stage):
+    """The eval's rows of a play (online/success_eval.py's): its actions replayed from
+    prepare(EPISODE_SEED, start) by env.rollout, as eval_actions replays them, a row per replan of
+    frameskip env steps; and the log margin of its end. Raises unless the replay ends on the
+    play's final state."""
+    _, states = env.rollout(EPISODE_SEED, start, actions)
+    if not np.array_equal(states[-1], final):
+        raise ValueError(f"pair {episode}: the replay ends off the oracle's play")
+    rows = []
+    for r in range(len(actions) // frameskip):
+        rows.append({"episode": episode, "step": r, "stage": stage, "goal": goal, "start": start,
+                     "seed": EPISODE_SEED,
+                     "states": states[r * frameskip : (r + 1) * frameskip + 1],
+                     "actions": actions[r * frameskip : (r + 1) * frameskip],
+                     "reached": bool(env.eval_state(goal, states[(r + 1) * frameskip])["success"]),
+                     "planned": True})
+    return rows, float(env.eval_state(goal, states[-1])["margin"])
+
+
+def _stage(mpc, make, world, seed, s, log):
+    """Stage s's kept pairs in kind order, as (start, goal, reached replan, actions, final state),
+    and its summary: per kind the pairs tried and reached, and per batch its attempts, reached
+    pairs, CEM seed, largest simulated-vs-real chunk-end gap (px) and time."""
+    objects = world["objects"]
+    bodies = [unary_union([Polygon(p) for p in block_polygons(o)]) for o in objects]
+    kinds = _kinds(len(objects))
+    rng = np.random.default_rng([seed, s])
+    kept = [[] for _ in kinds]
+    tried, reached = [0] * len(kinds), [0] * len(kinds)
+    batches = []
+    for _ in range(MAX_BATCHES):
+        short = [k["n"] - len(mine) for k, mine in zip(kinds, kept)]
+        if not any(short):
+            break
+        draws = [j for j, n in enumerate(short)
+                 for _ in range(math.ceil(n * (tried[j] + 2) / (reached[j] + 1)) if n else 0)]
+        pairs = [_pair(rng, bodies, objects, kinds[j]["moved"]) for j in draws]
+        cem_seed = int(rng.integers(2**31))
+        t0 = time.perf_counter()
+        hits, actions, finals, gap = _attempt(mpc, make, world, pairs, cem_seed)
+        for j, pair, hit, a, final in zip(draws, pairs, hits, actions, finals):
+            tried[j] += 1
+            reached[j] += hit is not None
+            if hit is not None and len(kept[j]) < kinds[j]["n"]:
+                kept[j].append((*pair, hit, a, final))
+        batches.append({"attempts": len(pairs), "reached": sum(h is not None for h in hits),
+                        "cem_seed": cem_seed, "max_pred_gap_px": gap,
+                        "t_s": round(time.perf_counter() - t0, 1)})
+        log(f"stage {s} batch {len(batches)}: {batches[-1]}; kept {[len(m) for m in kept]}")
+    else:
+        raise ValueError(f"stage {s}: kept {[len(m) for m in kept]} of {kinds} after "
+                         f"{MAX_BATCHES} batches")
+    summary = {"stage": s, "kinds": [{**k, "tried": t, "reached": r}
+                                     for k, t, r in zip(kinds, tried, reached)],
+               "batches": batches}
+    return [p for mine in kept for p in mine], summary
+
+
+def _tag(start, goal, n_objects):
+    """The pair's tag: the objects whose goal pose is not their start pose; no teleport."""
+    moved = [i for i in range(n_objects)
+             if (start[2 + 3 * i : 5 + 3 * i] != goal[2 + 3 * i : 5 + 3 * i]).any()]
+    return {"moved": moved, "teleport": False}
+
+
+def collect(env_cfg, mpc, make, seed, log):
+    """Per stage: its part of the oracle goals file, {"eval": [{"start", "goal"}], "eval_tags":
+    [{"moved", "teleport"}]}, the kept pairs in kind order; the oracle's plays of them, (the
+    eval's rows, each pair's log margin); and its summary. log(line) reports each batch."""
+    stages, plays, summaries, replay = [], [], [], make()
+    for s in range(len(env_cfg.curriculum) + 1):
+        t0 = time.perf_counter()
+        world = stage_world(env_cfg, s)
+        kept, summary = _stage(mpc, make, world, seed, s, log)
+        replay.update_env(world)
+        rows, margins = [], []
+        for g, (start, goal, _, actions, final) in enumerate(kept):
+            mine, margin = _rows(replay, start, goal, actions, final, mpc.frameskip, g, s)
+            rows += mine
+            margins.append(margin)
+        stages.append({"eval": [{"start": start, "goal": goal} for start, goal, *_ in kept],
+                       "eval_tags": [_tag(start, goal, len(world["objects"]))
+                                     for start, goal, *_ in kept]})
+        plays.append((rows, margins))
+        steps = [(hit + 1) * mpc.n_taken * mpc.frameskip for _, _, hit, *_ in kept]
+        summaries.append({**summary, "env_steps_to_goal": steps,
+                          "t_s": round(time.perf_counter() - t0, 1)})
+    return stages, plays, summaries
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("environment", help="a conf/online/environment/ name")
+    parser.add_argument("--ckpt-base-path", required=True, help="the released model dir")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--workers", type=int, default=32, help="simulator processes")
+    args = parser.parse_args()
+    env_cfg = OmegaConf.load(ENV_DIR / f"{args.environment}.yaml")
+    mpc, make, _ = _planner(args.ckpt_base_path, args.workers)  # the success eval's MPC settings
+    eval_cfg = OmegaConf.load(ROOT / "conf" / "online" / "eval.yaml")
+    plan = OmegaConf.to_container(OmegaConf.merge(
+        OmegaConf.load(ROOT / "conf" / eval_cfg.plan_cfg), {"planner": eval_cfg.planner}
+    ))
+    out_dir = ROOT / "eval_outputs" / "oracle_goals" / args.environment
+    save_config(out_dir / "config.yaml", {  # the settings, or a check against those there
+        "planner": {**plan["planner"], "max_iter": REPLANS}, "objective": plan["objective"],
+        "seed": args.seed, "env_seed": EPISODE_SEED,
+        "bounds": {"R": R, "R_AGENT": R_AGENT, "THETA_deg": math.degrees(THETA)},
+        "world": {s: stage_world(env_cfg, s) for s in range(len(env_cfg.curriculum) + 1)},
+    })
+    stages, plays, summaries = collect(env_cfg, mpc, make, args.seed,
+                                       lambda line: print(line, flush=True))
+    for s, (rows, margins) in enumerate(plays):
+        save_success(out_dir / "success" / f"stage{s}.npz", [True] * len(margins), rows,
+                     margin=margins, ckpt_stage=s)
+    commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"],
+                            capture_output=True, text=True).stdout.strip()
+    (out_dir / "summary.json").write_text(json.dumps(
+        {"environment": args.environment, "commit": commit, "seed": args.seed,
+         "workers": args.workers, "stages": summaries}, indent=1) + "\n")
+    write(ENV_DIR / f"{args.environment}.oracle.goals.json", {"stages": stages})
+
+
+if __name__ == "__main__":
+    main()
