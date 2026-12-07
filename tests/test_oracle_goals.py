@@ -265,7 +265,7 @@ def test_the_tags_match_the_kept_pairs(tmp_path, monkeypatch):
         assert tag == {"moved": [i for i in (0, 1) if not same[i]], "teleport": False}
     kinds = [(k["parts"], k["tried"], k["reached"]) for k in summaries[0]["kinds"]]
     assert kinds == [(2, 100, 68), (2, 100, 68), (1, 50, 34)]
-    for j, (n, at) in enumerate(((63, 0), (62, 63), (25, 125))):  # a kind's share, its first goal
+    for j, (n, at) in enumerate(((63, 0), (62, 63), (25, 125))):  # check a kind's share from `at`
         parts = [np.load(tmp_path / "out" / "parts" / f"stage0-kind{j}-part{p}.npz")
                  for p in range(kinds[j][0])]
         assert all(np.array_equal(t["episode"], np.arange(50)) for t in parts)  # a replan each
