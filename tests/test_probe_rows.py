@@ -11,6 +11,7 @@ cem_score_first_true; _ScorePolicy._real in online/explorers/curiosity.py).
   and novelty_disagree (NGU's factor away from 1).
 - prederror's true map is the actual log one-step error of each real transition on the visual
   dims, from the real frames before it, summed over the plan's steps.
+- A CEM of more than LONG_HORIZON model steps stores its candidates' first LONG_HORIZON.
 The world model is test_score_map's tiny VWorldModel on the CPU, its frames pooled to 8 x 8 by
 the transform; the map is 5 x 5 cells, so the copies run few plans.
 
@@ -30,7 +31,7 @@ from online.explorers.base import clip_to_arena
 from online.explorers.curiosity import EnsembleDisagreePolicy, PredErrorPolicy
 from online.explorers.ngu import NoveltyDisagreePolicy
 from online.explorers.novelty import NoveltyURLBPolicy
-from online.trajectory import CEMRecorder
+from online.trajectory import LONG_HORIZON, CEMRecorder
 from preprocessor import Preprocessor
 from tests.test_score_map import FRAMESKIP, SIDE, _hist, _wm
 
@@ -218,3 +219,14 @@ def test_prederrors_true_map_is_the_actual_log_error(copies, monkeypatch):
             diff = wm.visual_only(pred) - wm.visual_only(z[:, t])
             err += float(diff.pow(2).mean().log())
         assert np.isclose(true.ravel()[cell], err, rtol=2e-3), cell
+
+
+def test_a_longer_plans_long_candidates_are_its_first_steps(copies, monkeypatch):
+    policy = _policy(NoveltyURLBPolicy)
+    policy.cem.horizon = LONG_HORIZON + 2  # model steps, as policy.cem.horizon=110 sets it
+    record, _ = _record(policy, copies, monkeypatch, perfect=False)
+    pos, steps = record["cem_pos_long"], record["cem_step_score_long"]
+    assert record["cem_pos"].shape[-2] == LONG_HORIZON + 2
+    assert pos.shape[-2] == steps.shape[-1] == LONG_HORIZON
+    assert np.array_equal(pos, record["cem_pos"][..., :LONG_HORIZON, :])
+    assert np.isfinite(steps).all()
