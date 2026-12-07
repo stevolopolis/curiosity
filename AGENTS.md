@@ -60,7 +60,7 @@ and merged like any other change.
   goal (`z_*`, float16, 10-16 MB a file); CEM's candidates only with
   `record_trajectory=true`. `step=backfill` adds `goal_latent_dist` to the run's eval files
   written without it, from a replay of their rows with their checkpoints. `variant=<name>` scores settings other than the defaults (`seed`,
-  `plan_cfg`, `planner`, `record_trajectory`) into `success/<name>/step<k>.npz`, beside those
+  `plan_cfg`, `planner`, `objective`, `record_trajectory`) into `success/<name>/`, beside those
   settings (`config.yaml`); other settings under the same name are refused. With `step=null` it
   prints the run's table: successes and the mean margin per step, with a paired sign test
   against step 0.

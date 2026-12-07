@@ -107,9 +107,9 @@ conf/online/train.yaml               root: steps, update_every, chunks_per_targe
                                      read at runtime, copied into the run dir
 ```
 
-`online_eval.py` reads `conf/online/eval.yaml` (its MPC: `plan_cfg` plus planner overrides, and
-CEM's seed), the run's saved `.hydra/config.yaml` (environment, steps, wandb), the environment's
-goals file and the run's `hydra.yaml` (the model).
+`online_eval.py` reads `conf/online/eval.yaml` (its MPC: `plan_cfg` plus planner and objective
+overrides, and CEM's seed), the run's saved `.hydra/config.yaml` (environment, steps, wandb), the
+environment's goals file and the run's `hydra.yaml` (the model).
 
 ## Adding an environment
 

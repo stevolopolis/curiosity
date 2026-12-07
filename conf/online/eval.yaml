@@ -20,3 +20,4 @@ planner:                      # merged into plan_cfg's planner
   _target_: planning.mpc.MPCPlanner  # frozen: no update between replans
   replay_env: false           # step the envs on from where they stand, no replay per replan
   skip_done: true             # replan only the goals not yet reached
+objective: {}                 # merged into plan_cfg's objective, e.g. {alpha: 0}
