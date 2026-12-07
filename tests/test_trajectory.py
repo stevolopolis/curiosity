@@ -774,15 +774,24 @@ def test_a_dir_keeps_one_config(tmp_path):
 
 def test_a_variant_dir_older_than_a_setting_takes_its_default(tmp_path):
     """A variant dir written before `objective` was a setting: the eval adds to it under the
-    default objective, refuses another objective or seed, and leaves its config.yaml as it was."""
+    default objective, refuses another objective or seed, and leaves its config.yaml's bytes as
+    they were. The objective alone is filled in: a config.yaml that lacks a planner key or the
+    seed is refused."""
     defaults = OmegaConf.load(Path(online_eval.__file__).parent / "conf/online/eval.yaml")
     old = {k: defaults[k] for k in online_eval.VARIANT_KEYS if k != "objective"}
-    save_config(tmp_path / "config.yaml", old)
+    path = tmp_path / "config.yaml"
+    save_config(path, old)
+    stored = path.read_bytes()
     online_eval._save_variant(defaults, tmp_path)
     for k, v in (("objective", {"alpha": 0}), ("seed", 101)):
         with pytest.raises(ValueError, match="other settings"):
             online_eval._save_variant(OmegaConf.merge(defaults, {k: v}), tmp_path)
-    assert OmegaConf.load(tmp_path / "config.yaml") == OmegaConf.create(old)
+    assert path.read_bytes() == stored
+    planner = {k: v for k, v in old["planner"].items() if k != "skip_done"}
+    for lacking in ({**old, "planner": planner}, {k: v for k, v in old.items() if k != "seed"}):
+        OmegaConf.save(OmegaConf.create(lacking), path)
+        with pytest.raises(ValueError, match="other settings"):
+            online_eval._save_variant(defaults, tmp_path)
 
 
 @pytest.mark.parametrize("name", ["kick", "kick_per_task", "growing", "prederror", "eval"])
