@@ -11,6 +11,8 @@ cem: {}                       # override plan_cfg's sub_planner keys for this CE
                               # {horizon: 100, var_scale: 4}; horizon in env steps, a multiple
                               # of frameskip
 hidden: 256                   # the head's two hidden layers
+action_input: true            # the head reads (z_t, a_t); false: z_{t+1} alone, the frame the
+                              # transition arrived at
 replay_size: 2000             # the last transitions, FIFO
 train_steps: 4                # Adam steps per chunk
 batch_size: 256               # or all of the replay while smaller

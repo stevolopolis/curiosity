@@ -105,10 +105,11 @@ class FullFinetuner(AdaJEPATrainer):
             ),
         }
 
-    def predictor_optimizer(self, params):
-        """A new optimizer over params, of the class and lr the update gives the predictor."""
-        cls, _, lr = self._specs()["predictor_optimizer"]
-        return cls(params, lr=lr)
+    def predictor_optimizer(self, params, lr=None):
+        """A new optimizer over params, of the class the update gives the predictor, at lr (None:
+        the predictor's lr)."""
+        cls, _, predictor_lr = self._specs()["predictor_optimizer"]
+        return cls(params, lr=predictor_lr if lr is None else lr)
 
     def _make_optimizer(self):
         """train.py's optimizers, each over its modules' parameters() in train.py's order; each

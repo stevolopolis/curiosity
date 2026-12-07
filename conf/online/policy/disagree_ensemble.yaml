@@ -14,4 +14,5 @@ cem: {}                       # override plan_cfg's sub_planner keys for this CE
                               # {horizon: 100, var_scale: 4}; horizon in env steps, a multiple
                               # of frameskip
 n_members: 5                  # predictors, each randomly initialized from the policy's seed
+member_lr: null               # the members' lr, in the update's predictor optimizer; null: its lr
 warmup: 100                   # steps of contact play first

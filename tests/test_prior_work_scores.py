@@ -13,6 +13,11 @@ ngu.py).
   before two errors or at std 0, its factor clipped to [1, 5]. Each NGU arm's score is the bonus
   of the next token times that factor of its error, and its stats are the real transitions'.
 - Where alpha <= 1 everywhere, each NGU arm plans novelty_urlb's plan, bit for bit.
+- disagree_ensemble_p2e_lr: the members' optimizers, of the update's class, take member_lr; null
+  keeps the update's predictor lr.
+- prederror_no_action: the head reads one frame's visual dims, the frame the transition arrived
+  at, and regresses that transition's error, prederror's target; CEM sums e over the predicted
+  frames 1..T, not the real start frame.
 The world model is test_score_map's tiny VWorldModel on the CPU, in eval mode as the loop runs it.
 
 usage (repo root, ts env, CPU): python -m pytest tests
@@ -28,6 +33,7 @@ import torch.nn as nn
 from online.explorers.curiosity import EnsembleDisagreePolicy, PredErrorPolicy
 from online.explorers.ngu import NoveltyDisagreePolicy, NoveltyPredErrorPolicy, _Modulator
 from online.explorers.novelty import NoveltyURLBPolicy, _APTMemory, _Memory
+from online.updaters import FullFinetuner
 from online.trajectory import CEMRecorder
 from tests.test_contact_warmup import N, _Contact
 from tests.test_score_map import EMB, FRAMESKIP, SIDE, _env, _obs, _preprocessor, _wm
@@ -354,3 +360,44 @@ def test_ngu_plans_novelty_urlbs_plan_where_alpha_is_at_most_one(cls):
         torch.manual_seed(1)  # CEM's draws
         plans.append(policy._plan(_obs((100.0, 300.0), (0.0, 0.0))))
     assert torch.equal(plans[0], plans[1])
+
+
+@pytest.mark.parametrize("member_lr, lr", [(6e-4, 6e-4), (None, 5e-6)])
+def test_the_members_train_at_member_lr(member_lr, lr):
+    policy = _policy(EnsembleDisagreePolicy, member_lr=member_lr)
+    trainer = FullFinetuner(policy.wm, 5e-6, 1e-7, 5e-6, persistent_optimizer=True)
+    g = torch.Generator().manual_seed(0)
+    obs = {"visual": torch.rand(1, 5, 3, SIDE, SIDE, generator=g),
+           "proprio": torch.randn(1, 5, 4, generator=g)}
+    before = [p.clone() for p in policy.members[0].parameters()]
+    policy.update(trainer, [obs], [torch.randn(1, 4, 2 * FRAMESKIP, generator=g)])
+    assert [type(o) for o in policy._optimizers] == [torch.optim.AdamW] * 3  # the update's class
+    assert all(o.param_groups[0]["lr"] == lr for o in policy._optimizers)
+    assert any(not torch.equal(p, q) for p, q in zip(policy.members[0].parameters(), before))
+
+
+def test_the_no_action_head_reads_the_frame_the_transition_arrived_at():
+    policy = _policy(PredErrorPolicy, action_input=False)
+    assert policy.heads[0][0].in_features == EMB  # one frame's visual dims, no action
+    _chunks(policy, 6)
+    with_action = _policy(PredErrorPolicy)  # the same world model, prederror's head
+    for k in ("_store", "_end", "_len"):
+        setattr(with_action, k, getattr(policy, k))
+    idx = torch.arange(policy._replay_len())
+    policy._tokens = with_action._tokens = policy._encode_store()
+    (x, y), (x_a, y_a) = policy._batch(idx), with_action._batch(idx)
+    assert torch.equal(y, y_a)  # prederror's target: the transition's log error
+    assert torch.equal(x, policy._tokens[policy._end, 0, :EMB])  # the frame it arrived at
+    assert not torch.equal(x, x_a[:, :EMB])  # not the frame it left
+
+
+def test_the_no_action_cem_sums_e_over_the_predicted_frames():
+    policy = _policy(PredErrorPolicy, action_input=False)
+    g = torch.Generator().manual_seed(0)
+    z, a = torch.randn(7, 6, EMB, generator=g), torch.randn(7, 5, 2 * FRAMESKIP, generator=g)
+    with torch.no_grad():
+        score = policy._score(z, a)
+        assert torch.equal(score, policy.heads[0](z[:, 1:])[..., 0])  # frames 1..T
+        moved = z.clone()
+        moved[:, 0] += 1  # the real start frame
+        assert torch.equal(policy._score(moved, a), score)

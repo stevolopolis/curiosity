@@ -153,8 +153,9 @@ class _WindowScoreCEM(_PredictionScoreCEM):
 class _CuriosityPolicy(_ChunkPolicy):
     """Records transitions, trains the heads after each chunk and plans with CEM on their
     score. Subclasses implement the replay, _add_frame(obs) (keep a chunk-start frame),
-    _record() (add the last transition), _replay_len() and _batch(idx) (the inputs (z, a) and
-    targets of the transitions idx), and the heads' _loss(x, y) and _score(z, a). A new target
+    _record() (add the last transition), _replay_len() and _batch(idx) (the inputs (z, a), or z
+    alone without action_input, and targets of the transitions idx), and the heads' _loss(x, y)
+    and _score(z, a). A new target
     in a world that did not change leaves the policy as it was; only a jump (task["jumped"]) drops
     the plan's memo and the transition in progress. A put-back, which leaves the loop's buffer
     empty at observe, drops the transition in progress."""
@@ -176,6 +177,7 @@ class _CuriosityPolicy(_ChunkPolicy):
         lr,
         warmup,
         contact,
+        action_input=True,
         arena_clip=False,
         max_action=None,
         cem=None,
@@ -195,7 +197,8 @@ class _CuriosityPolicy(_ChunkPolicy):
         self.batch_size = batch_size
         self.device = next(wm.parameters()).device
         z_dim = wm.encoder.emb_dim  # one visual token per frame
-        in_dim = z_dim + action_dim  # (z, a)
+        self.action_input = action_input
+        in_dim = z_dim + action_dim if action_input else z_dim  # (z, a), or z alone
         with torch.random.fork_rng(devices=[]):  # the heads' init; the global RNG resumes after
             torch.default_generator.manual_seed(seed)
             self.heads = nn.ModuleList(
@@ -309,7 +312,15 @@ class PredErrorPolicy(_CuriosityPolicy):
     (policy/prederror/head_loss; none without steps), and the head's estimate before the steps,
     held out from the head, of the log error of the transition it recorded, the last chunk's
     (policy/prederror/log_z_loss: online_train.py puts it on that chunk's row); NaN where no
-    training ran (the first chunk, and the next after a jump or a put-back)."""
+    training ran (the first chunk, and the next after a jump or a put-back).
+    Without action_input (prederror_no_action) the head reads one frame's visual latent alone,
+    e(z_{t+1}), and regresses the log error of the transition that arrived at it; CEM scores each
+    predicted frame 1..T, not the real start frame. This is the timing of Plan2Explore's own
+    prediction-error baseline (Sekar et al. 2020: its reward_int head on the model state, the
+    world model's loss at that step as target) and of DreamerV2's ModelLoss (Hafner et al. 2021:
+    a head on feat, the step's KL as target). What still differs: the target is the log error;
+    the head reads one frame, with no recurrent state; the error is a JEPA predictor's MSE, not
+    an ELBO term or a KL."""
 
     def __init__(self, **kwargs):
         super().__init__(n_heads=1, out_dim=1, **kwargs)
@@ -406,16 +417,21 @@ class PredErrorPolicy(_CuriosityPolicy):
         rows = torch.arange(len(idx), device=self.device)
         z_next = self.wm.visual_only(z)[rows, c].flatten(1)
         err = F.mse_loss(self._predict(z[:, :n], c), z_next, reduction="none").mean(dim=1)
-        z_t = self.wm.visual_only(z)[rows, c - 1].flatten(1)
-        x = torch.cat([z_t, self._store["action"][end - 1]], dim=1)
+        x = z_next  # without action_input: the frame the transition arrived at
+        if self.action_input:  # (z_t, a_t): the frame it left, the action taken there
+            z_t = self.wm.visual_only(z)[rows, c - 1].flatten(1)
+            x = torch.cat([z_t, self._store["action"][end - 1]], dim=1)
         return x, err.clamp_min(1e-12).log()[:, None]  # a zero error would poison the head
 
     def _loss(self, x, y):
         return F.mse_loss(self.heads[0](x), y)
 
     def _score(self, z, a):
-        """e(z_t, a_t) at each step t: z (samples, T + 1, dim), a (samples, T, action_dim)."""
-        return self.heads[0](torch.cat([z[:, :-1], a], dim=-1))[..., 0]  # frame t, action t
+        """e at each step t, z (samples, T + 1, dim), a (samples, T, action_dim): e(z_t, a_t), or
+        e(z_{t+1}) without action_input."""
+        if self.action_input:
+            return self.heads[0](torch.cat([z[:, :-1], a], dim=-1))[..., 0]  # frame t, action t
+        return self.heads[0](z[:, 1:])[..., 0]  # the predicted frames 1..T
 
 
 class EnsembleDisagreePolicy(_ChunkPolicy):
@@ -425,8 +441,11 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
     - Training (update): after each stream update that trains the world model, on its batch: as
       many steps (trainer.steps) of its prediction loss (AdaJEPA's sliding window, which under
       updater=full is z_loss on the same windows), on the latents of the world model's current
-      encoder, detached. Each member has its own optimizer, of the class and lr the update gives
-      the predictor, kept for the run. A frozen model (updater.steps=0) trains no member.
+      encoder, detached. Each member has its own optimizer, of the class the update gives the
+      predictor, at member_lr (null: the predictor's lr), kept for the run. A frozen model
+      (updater.steps=0) trains no member. disagree_ensemble_p2e_lr sets member_lr to
+      Plan2Explore's 6e-4 (Sekar et al. 2020: the ensemble's loss joins the world model's,
+      Adam at model_lr 6e-4).
     - Score: CEM rolls out with the world model's predictor from the last num_hist real frames;
       at each imagined token, the members' variance (mean over its visual dims) of their
       predictions of it from the window before it, summed over the rollout.
@@ -447,6 +466,7 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
         n_members,
         warmup,
         contact,
+        member_lr=None,
         arena_clip=False,
         max_action=None,
         cem=None,
@@ -460,6 +480,7 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
         self.warmup = warmup
         self.wm = wm
+        self.member_lr = member_lr
         self.device = next(wm.parameters()).device
         with torch.random.fork_rng(devices=[]):  # the members' init; the global RNG resumes after
             torch.default_generator.manual_seed(seed)
@@ -511,8 +532,9 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
         latents encoded once, detached. Their dropout draws from their own seeded stream, so the
         world model's RNG is as if they did not train. Returns each member's loss at the last
         step."""
-        if self._optimizers is None:  # the class and lr the update gives the predictor
-            self._optimizers = [trainer.predictor_optimizer(m.parameters()) for m in self.members]
+        if self._optimizers is None:  # the class the update gives the predictor, at member_lr
+            self._optimizers = [trainer.predictor_optimizer(m.parameters(), lr=self.member_lr)
+                                for m in self.members]
         (obs,), (act,) = trainer._merge_segments(obs_seqs, act_seqs)
         with torch.no_grad():
             z = self.wm.encode(*trainer._prepare_segment(obs, act))

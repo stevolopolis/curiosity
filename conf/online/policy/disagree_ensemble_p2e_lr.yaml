@@ -1,0 +1,7 @@
+# disagree_ensemble with the members trained at Plan2Explore's lr, 6e-4 (its model_lr: the
+# ensemble's loss joins the world model's objective, Adam at 6e-4), in the update's optimizer
+defaults:
+  - disagree_ensemble         # disagree_ensemble.yaml's members, CEM and warm-up, under policy
+  - _self_
+name: disagree_ensemble_p2e_lr
+member_lr: 6e-4
