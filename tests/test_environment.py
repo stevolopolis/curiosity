@@ -1,6 +1,7 @@
 """validate() on every environment yaml with conf/online/train.yaml's steps and
 chunks_per_target; and per check, a copy of square broken in that one part, which must fail it
-(of square_circle, for the check between objects; of square_circle_kick, for the kick's).
+(of square_circle, for the check between objects; of square_circle_kick, for the kick's; of
+square with a teleport, for the teleport's).
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -258,6 +259,47 @@ def test_broken_oracle_goals_fail(tmp_path, break_it, error):
     path.write_text(json.dumps(oracle))
     with pytest.raises(ValueError, match=error):
         validate(cfg, RUN.steps, RUN.chunks_per_target)
+
+
+def _teleport_without_to(cfg, goals, heldout):
+    cfg.setup.teleport = {"marker": [429, 423]}
+
+
+def _marker_not_a_point(cfg, goals, heldout):
+    cfg.setup.teleport = {"marker": [429], "to": [150, 160]}
+
+
+def _marker_past_a_wall(cfg, goals, heldout):
+    cfg.setup.teleport = {"marker": [495, 256], "to": [150, 160]}  # its square 6 px past
+
+
+def _to_on_the_marker(cfg, goals, heldout):
+    cfg.setup.teleport = {"marker": [429, 423], "to": [429, 423]}
+
+
+def _to_against_a_wall(cfg, goals, heldout):
+    cfg.setup.teleport = {"marker": [429, 423], "to": [256, 60]}  # the square reaches 57 px
+
+
+@pytest.mark.parametrize(
+    "break_it, error",
+    [
+        (_teleport_without_to, r"setup teleport: \{marker: \[x, y\], to: \[x, y\]\}, finite"),
+        (_marker_not_a_point, r"setup teleport: \{marker: \[x, y\], to: \[x, y\]\}, finite"),
+        (_marker_past_a_wall, "setup teleport: the marker's square .* lies past a wall"),
+        (_to_on_the_marker, "setup teleport: an object landing at to .* clear of the marker"),
+        (_to_against_a_wall, "setup teleport: an object landing at to .* inside the walls"),
+    ],
+    ids=lambda x: x.__name__.lstrip("_") if callable(x) else None,
+)
+def test_broken_teleport_fails(tmp_path, break_it, error):
+    _fails(tmp_path, SQUARE, break_it, error)
+
+
+def test_square_with_a_teleport_meets_the_standard():
+    cfg = OmegaConf.load(SQUARE)
+    cfg.setup.teleport = {"marker": [429, 423], "to": [150, 160]}
+    validate(cfg, RUN.steps, RUN.chunks_per_target)
 
 
 def _fails(tmp_path, yaml, break_it, error):

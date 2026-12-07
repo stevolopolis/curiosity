@@ -3,7 +3,9 @@ goal and held-out files beside it, in JSON. Its five parts, and a sixth, oracle_
 - setup: the world at step 0; objects: one {shape} per block, a shape of PushTEnv.add_shape
   (square, circle, T, ...), with an optional kick, {p, distance}: at the start of each env step
   after one in which the agent touched the block, with probability p, the env moves the block
-  distance px in a uniformly random direction over that env step;
+  distance px in a uniformly random direction over that env step; an optional teleport,
+  {marker: [x, y], to: [x, y]} px: at the start of each env step, a block whose footprint
+  overlaps the marker's 30 x 30 px square moves to `to`, and the agent by the same vector;
 - curriculum: changes to the world, each {at: <fraction of the run's steps>, change: <type>,
   object: <its index in setup.objects>, ...} (stage_world): grow attaches an equilateral triangle
   outward on a boundary edge of the object, the edge drawn by its `seed`; reshape rebuilds the
@@ -30,7 +32,7 @@ import itertools
 import json
 import math
 import random
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -41,7 +43,7 @@ from shapely.geometry import MultiPoint, Point, Polygon, box
 from shapely.geometry.polygon import orient
 from shapely.ops import nearest_points, unary_union
 
-from env.pusht.pusht_env import PushTEnv, pymunk_to_shapely
+from env.pusht.pusht_env import PushTEnv, marker_box, pymunk_to_shapely
 from env.pusht.pusht_wrapper import PushTWrapper
 
 ENV_DIR = Path(__file__).resolve().parents[1] / "conf" / "online" / "environment"
@@ -53,6 +55,7 @@ CONTACT_PX = 5.0  # px the agent, or an object, may sink into an object: contact
 AGENT_RADIUS = 15  # px, as PushTEnv._setup builds the agent
 EPISODE_SEED = 0  # the env seed collect.py plays each episode with, and its replays: kicks replay
 OBJECT_FIELDS = {"shape", "kick"}
+TELEPORT_FIELDS = {"marker", "to"}
 WALLS = (7.0, 504.0)  # inner faces of the arena walls, px
 WALL_WIDTH = 4.0  # the walls' thickness: segments at 5 and 506 px, of radius 2
 ARENA = (25.0, 487.0)  # agent-centre bounds: the walls less the agent's radius (15) and 3 px
@@ -113,9 +116,13 @@ def target_starts(curriculum, steps, chunks_per_target):
 
 def stage_world(env_cfg, s):
     """The world of stage s as the env's update_env takes it, {"objects": [{shape[, kick],
-    grown}, ...]}, plain: the setup's objects, changed by the curriculum's first s changes. A grow
-    adds a triangle [a, apex, b], in its object's body frame, px, to the object's grown; a reshape
-    makes the object its shape alone, as PushTEnv.reshape does."""
+    grown}, ...][, "teleport": {marker, to}]}, plain: the setup's objects, changed by the
+    curriculum's first s changes, and the setup's teleport, if it has one. A grow adds a triangle
+    [a, apex, b], in its object's body frame, px, to the object's grown; a reshape makes the
+    object its shape alone, as PushTEnv.reshape does."""
+    world = {}
+    if env_cfg.setup.get("teleport") is not None:
+        world["teleport"] = OmegaConf.to_container(env_cfg.setup.teleport)
     objects = [{**OmegaConf.to_container(o), "grown": []} for o in env_cfg.setup.objects]
     outlines = [_outline(o["shape"]) for o in objects]
     for change in env_cfg.curriculum[:s]:
@@ -125,7 +132,7 @@ def stage_world(env_cfg, s):
             objects[i]["grown"].append(triangle)
         else:
             objects[i], outlines[i] = {"shape": change.shape, "grown": []}, _outline(change.shape)
-    return {"objects": objects}
+    return {"objects": objects, **world}
 
 
 def block_polygons(obj):
@@ -267,6 +274,8 @@ def validate(env_cfg, steps, chunks_per_target):
         if not (ok and 0 < kick["p"] <= 1 and kick["distance"] > 0):
             raise ValueError(f"{name} setup object {i}: a kick is {{p in (0, 1], distance > 0 "
                              f"px, finite numbers}}; got {kick}")
+    if env_cfg.setup.get("teleport") is not None:
+        _check_teleport(name, env_cfg)
     goals, heldout = load(env_cfg, "goals"), load(env_cfg, "heldout")
     parts = [("goals", goals, ("train", "eval")), ("heldout", heldout, ("segments",))]
     if env_cfg.get("oracle_goals") is not None:  # the optional sixth part
@@ -342,6 +351,36 @@ def _check_tags(name, env_cfg, s, oracle):
                 and (not teleport or env_cfg.setup.get("teleport") is not None)):
             raise ValueError(f"{name} oracle_goals stage {s} eval_tags {i}: {tag}; the pair "
                              f"moves objects {moved}, and a teleport tag needs a teleport")
+
+
+def _check_teleport(name, env_cfg):
+    """The setup's teleport is {marker: [x, y], to: [x, y]} in finite px, its marker's square
+    lies inside the walls' inner faces, and every object of every stage landing at `to`, at any
+    angle, lies inside them and clear of the marker, so no landing teleports again."""
+    teleport = env_cfg.setup.teleport
+    ok = isinstance(teleport, Mapping) and set(teleport) == TELEPORT_FIELDS
+    for point in [teleport[k] for k in TELEPORT_FIELDS] if ok else []:
+        ok = ok and isinstance(point, Sequence) and len(point) == 2 and all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+            for v in point)
+    if not ok:
+        raise ValueError(f"{name} setup teleport: {{marker: [x, y], to: [x, y]}}, finite px; "
+                         f"got {teleport}")
+    marker = marker_box(teleport.marker)
+    x0, y0, x1, y1 = marker.bounds
+    if min(x0, y0) < WALLS[0] or max(x1, y1) > WALLS[1]:
+        raise ValueError(f"{name} setup teleport: the marker's square {marker.bounds} lies past "
+                         f"a wall's inner face")
+    objects = [o for s in range(len(env_cfg.curriculum) + 1)
+               for o in stage_world(env_cfg, s)["objects"]]
+    reach = max(np.linalg.norm(p, axis=1).max()  # an object's farthest point from its position
+                for o in objects for p in block_polygons(o))
+    to = np.array(teleport.to, np.float64)
+    inside = (to - reach >= WALLS[0]).all() and (to + reach <= WALLS[1]).all()
+    if not inside or marker.distance(Point(to)) <= reach:
+        raise ValueError(f"{name} setup teleport: an object landing at to {list(teleport.to)} "
+                         f"must lie inside the walls and clear of the marker at any angle: "
+                         f"{reach:.1f} px from both")
 
 
 def check_state(world, env_cfg, where, state):

@@ -80,7 +80,7 @@ def test_a_goal_keeps_its_bounds(name):
     shifts, turns, agents, picks = [], [], [], set()
     for kind in C._kinds(len(world["objects"])):
         for _ in range(DRAWS):
-            start, goal = C._pair(rng, bodies, world["objects"], kind["moved"])
+            start, goal = C._pair(rng, bodies, world["objects"], kind["moved"], [])
             for i in kind["moved"]:
                 xy, a = slice(2 + 3 * i, 4 + 3 * i), 4 + 3 * i
                 shifts.append(np.linalg.norm(goal[xy] - start[xy]))
@@ -115,7 +115,7 @@ def test_a_fixed_object_keeps_its_start_pose():
     rng = np.random.default_rng(1)
     for moved, fixed in (([0], 1), ([1], 0)):
         for _ in range(DRAWS):
-            start, goal = C._pair(rng, bodies, world["objects"], moved)
+            start, goal = C._pair(rng, bodies, world["objects"], moved, [])
             pose = slice(2 + 3 * fixed, 5 + 3 * fixed)
             assert np.array_equal(goal[pose], start[pose])
 

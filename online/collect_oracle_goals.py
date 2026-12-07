@@ -9,8 +9,9 @@ model.
 
 Per stage, in the stage's world (stage_world), from default_rng([seed, stage]):
 1. Start: the objects as collect.py's rest (_rest): each at a uniform pose START_MARGIN px
-   inside the walls, clear of the others. The agent at rest, uniform within R_AGENT px of the
-   centre of an object the pair moves, in ARENA and clear of the objects (_fits).
+   inside the walls, clear of the others and of a teleport's marker. The agent at rest,
+   uniform within R_AGENT px of the centre of an object the pair moves, in ARENA and clear of
+   the objects (_fits).
 2. Goal, from the start: each object the pair moves shifted by a vector uniform in the disk of
    radius R px and, unless a circle (its angle is free), turned uniformly within THETA; every
    other object at its start pose; the agent at rest, uniform within R_AGENT px of the goal
@@ -65,6 +66,7 @@ from omegaconf import OmegaConf
 from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
+from env.pusht.pusht_env import marker_box
 from online.collect import START_MARGIN, _pose_xy, _rest
 from online.collect_oracle_hanqi import _hard, _planner
 from online.environment import (
@@ -91,16 +93,17 @@ def _kinds(n_objects):
             for j, m in enumerate(sets)]
 
 
-def _fits(state, bodies):
+def _fits(state, bodies, keep_off):
     """The state's poses fit as a rest's do (collect.py's _rest): each body (its polygon in its body
-    frame) START_MARGIN px inside the walls' inner faces and clear of the others, the agent in
-    ARENA and clear of them all."""
+    frame) START_MARGIN px inside the walls' inner faces and clear of the others and of
+    keep_off's polygons (a teleport's marker), the agent in ARENA and clear of the bodies."""
     lo, hi = WALLS[0] + START_MARGIN, WALLS[1] - START_MARGIN
     placed = []
     for i, body in enumerate(bodies):
         xy = _pose_xy(body, *state[2 + 3 * i : 5 + 3 * i])
         polygon = Polygon(xy)
-        if xy.min() < lo or xy.max() > hi or any(polygon.intersects(p) for p in placed):
+        if xy.min() < lo or xy.max() > hi or any(polygon.intersects(p)
+                                                 for p in [*keep_off, *placed]):
             return False
         placed.append(polygon)
     agent = state[:2]
@@ -121,13 +124,14 @@ def _near(rng, centre):
     return centre + np.array([r * np.cos(phi), r * np.sin(phi)], np.float32)
 
 
-def _pair(rng, bodies, objects, moved):
-    """A (start, goal) pair that moves the objects `moved` (the module's steps 1 and 2)."""
-    start = _rest(bodies, rng)
+def _pair(rng, bodies, objects, moved, keep_off):
+    """A (start, goal) pair that moves the objects `moved` (the module's steps 1 and 2), every
+    object clear of keep_off's polygons (a teleport's marker)."""
+    start = _rest(bodies, rng, keep_off)
     first, last = rng.choice(moved, 2)  # the moved objects the agent starts near and ends near
     while True:  # draw the agent's start until it fits
         start[:2] = _near(rng, start[2 + 3 * first : 4 + 3 * first])
-        if _fits(start, bodies):
+        if _fits(start, bodies, keep_off):
             break
     while True:  # draw the goal until it fits and needs each move
         goal = start.copy()
@@ -137,7 +141,7 @@ def _pair(rng, bodies, objects, moved):
             if objects[i]["shape"] != "circle":
                 goal[4 + 3 * i] = (goal[4 + 3 * i] + rng.uniform(-THETA, THETA)) % (2 * np.pi)
         goal[:2] = _near(rng, goal[2 + 3 * last : 4 + 3 * last])
-        if _fits(goal, bodies) and all(_moves(start, goal, i, objects[i]) for i in moved):
+        if _fits(goal, bodies, keep_off) and all(_moves(start, goal, i, objects[i]) for i in moved):
             return start, goal
 
 
@@ -182,7 +186,8 @@ def _part(mpc, make, world, moved, rng, stage, path):
     row per replan of its play."""
     objects = world["objects"]
     bodies = [unary_union([Polygon(p) for p in block_polygons(o)]) for o in objects]
-    pairs = [_pair(rng, bodies, objects, moved) for _ in range(PART)]
+    keep_off = [marker_box(world["teleport"]["marker"])] if "teleport" in world else []
+    pairs = [_pair(rng, bodies, objects, moved, keep_off) for _ in range(PART)]
     hits, actions, finals = _attempt(mpc, make, world, pairs, int(rng.integers(2**31)))
     env = make()
     env.update_env(world)
