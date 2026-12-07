@@ -9,8 +9,9 @@
    colour, dashed; every curve and the legend draw 1-pt lines alone, save a stage's lone point,
    marked; the released and oracle levels draw at 0.75 and 0.6 pt; a policy's seeds draw their
    mean in a band from their min to their max (none for one seed), row 1's end label giving their
-   count; with --split, rows 3-6 draw a half-height panel per split of its policies alone, the
-   y-label at the first, and a policy in no split fails;
+   count; with --split, rows 3-6 draw a panel per split, 1/k of the row's height, of its policies
+   alone on one y-range, the row's y-label and note at the middle of its panels, and a policy in
+   no split fails;
 2. the video, one run's or one eval's: each frame from its row: a run's loop steps a frame per
    env step; an eval's goals back to back, each in a fixed slot of its max_iter's
    states, holding its last row's end past it, so two evals rendered apart align frame by
@@ -229,21 +230,30 @@ def test_seeds_draw_their_mean_in_a_min_max_band(tmp_path, monkeypatch):
 
 
 def test_splits_draw_rows_3_to_6_a_panel_per_group(tmp_path, monkeypatch):
-    run = _run(tmp_path / "contact-square_growing_seed0")
-    args = [f"{p}:square_growing={run}" for p in POLICIES]
-    splits = ["--split", "contact,prederror_cap50,empowerment", "--split", "novelty_recent"]
+    runs = {p: _run(tmp_path / p, scale=k + 1) for k, p in enumerate(POLICIES)}  # moves x1, x2, x3
+    one = _run(tmp_path / "one", shapes=("square",))
+    args = [f"{p}:one={one}" for p in POLICIES] + [f"{p}:two={runs[p]}" for p in POLICIES]
+    splits = ["--split", "contact,empowerment", "--split", "prederror_cap50", "--split",
+              "novelty_recent"]  # a split may name a policy no environment has
     figs = []
     monkeypatch.setattr(R.plt, "close", figs.append)
-    R.figure(tmp_path / "split", args + splits)  # a split may name a policy the env lacks
-    axes = figs[-1].axes
-    assert len(axes) == 2 + 4 * 2  # rows 1-2, then rows 3-6 a panel per split
-    assert axes[0].get_subplotspec().get_gridspec().get_height_ratios() == [2, 2] + [1] * 8
-    assert [_drawn(ax) for ax in axes] == [set(POLICIES)] * 2 + [
-        {"contact", "prederror_cap50"}, {"novelty_recent"}] * 4
-    assert [bool(ax.get_ylabel()) for ax in axes] == [True] * 2 + [True, False] * 4
-    assert axes[2].yaxis.label.get_position()[1] < 0  # between the two panels
+    R.figure(tmp_path / "split", args + splits)
+    axes = np.array(figs[-1].axes).reshape(-1, 2)  # (rows, columns)
+    assert axes[0, 0].get_subplotspec().get_gridspec().get_height_ratios() == [3, 3] + [1] * 12
+    groups = [{"contact"}, {"prederror_cap50"}, {"novelty_recent"}]
+    assert [_drawn(ax) for ax in axes[:, 1]] == [set(POLICIES)] * 2 + groups * 4
+    assert len({ax.get_ylim() for ax in axes[2:5, 1]}) == 1  # one y-range for a row's panels
+    assert [bool(ax.get_ylabel()) for ax in axes.T.flat] == (
+        [True] * 2 + [True, False, False] * 3 + [False] * 3  # one object: no contact2 label
+        + [False] * 11 + [True, False, False])
+    texts = [(axes[r, 0].yaxis.label, axes[r : r + 3, 0]) for r in (2, 5, 8)] + [
+        (axes[11, 1].yaxis.label, axes[11:, 1]), (axes[11, 0].texts[0], axes[11:, 0])]
+    for text, panels in texts:  # the y-labels and the note at the middle of their panels
+        top, low = panels[0].get_window_extent(), panels[-1].get_window_extent()
+        y = text.get_transform().transform(text.get_position())[1]
+        assert abs(y - (top.y1 + low.y0) / 2) < 1
     with pytest.raises(AssertionError, match="novelty_recent: in 0 --split groups"):
-        R.figure(tmp_path / "split", args + splits[:2])
+        R.figure(tmp_path / "split", args + splits[:4])
 
 
 def _drawn(ax):

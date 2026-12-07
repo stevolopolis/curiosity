@@ -256,7 +256,7 @@ def _panel(ax, metric, runs, levels, cfg, group=None):
     bounds = [0] + [at for at, _ in changes] + [steps]
     ends = []
     for policy, points, n in runs:
-        if group is not None and policy not in group:  # another split's policy
+        if group is not None and policy not in group:  # skip another split's policy
             continue
         color, child = CATEGORICAL[ORDER.index(_parent(policy))], policy not in ORDER
         segments = sorted(points[metric].items())
@@ -415,9 +415,9 @@ def figure(out, args):
         assert cfg is not None, f"{name}: no run or released dir to draw on"
         n_objects = len(cfg.environment.setup.objects)
         runs = [(p, _seeds(seeds), len(seeds)) for p, seeds in entry["runs"].items()]
-        panels = {m: [ax for ax, r in zip(col, rows) if r[0] == m] for m in METRICS}  # by row
+        panels = {m: [a for a, r in zip(col, rows) if r[0] == m] for m in METRICS}  # group by row
         for ax, (metric, group) in zip(col, rows):
-            first = ax is panels[metric][0]  # a row's first panel: its title, its note
+            first = ax is panels[metric][0]  # mark a row's first panel: its title, its note
             if metric == "contact2" and n_objects < 2:
                 ax.set_axis_off()
                 if first:
@@ -451,10 +451,12 @@ def figure(out, args):
     for line in shared.get_lines():  # lines alone, a lone point's marker left out
         line.set_marker("None")
     fig.draw_without_rendering()  # lay the panels out, then place the end labels in points
+    if splits:  # keep this layout: the texts moved below would push the panels apart
+        fig.set_constrained_layout(False)
     for ax, metric, curve_ends in ends:
         _label_ends(ax, curve_ends)
     for text, axs in spans:
-        if len(axs) > 1:  # a split row's y-label and note at the middle of its panels
+        if len(axs) > 1:  # centre a split row's y-label and note on its panels
             top, low = axs[0].get_position(), axs[-1].get_position()
             text.set_y(((top.y1 + low.y0) / 2 - top.y0) / top.height)
     fig.savefig(f"{out}.png", dpi=130, bbox_inches="tight")
