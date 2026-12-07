@@ -26,9 +26,10 @@
    0-45, a grown square's the raw shortest arc, a circle's too, dashed, its dashes as long at
    any density of states;
 6. results: each episode's errors at its end state, its last row's last state, and the success
-   check's tests each failed episode fails, by the symmetric rule (a square's angle folded); the
-   latent figure's points, each env step once, its x from its own state and goal, beside its
-   state's goal_latent_dist.
+   check's tests each failed episode fails, by the symmetric rule (a square's angle folded); in
+   two objects, a position test per object and no circle angle; the end-state figure's mean
+   line per column, over all its episodes; each episode's latent distance to its goal at its end
+   state, green where the eval succeeded.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -37,7 +38,8 @@ import numpy as np
 import pytest
 import yaml
 from omegaconf import OmegaConf
-from matplotlib.collections import PathCollection, PolyCollection
+from matplotlib.collections import LineCollection, PathCollection, PolyCollection
+from matplotlib.colors import to_rgb
 
 from analysis import readout as R
 from online.environment import ENV_DIR, stage_world
@@ -614,14 +616,15 @@ def test_results_attribute_each_failed_episode_at_its_end_state(tmp_path):
             (256, 256, 200, 200, off[1]), (281, 256, 200, 200, 1), (271, 256, 215, 200, 1)]
     table["states"][1::2, -1, :5] = ends  # each goal's last row's last state: agent, object
     col = R._Column(str(_video_run(tmp_path / "a", table, eval_=True, max_iter=4)))
-    e = R._end_errors(col, {"shape": "square", "grown": []})
-    want = {"object": [5, 30, 0, 0, 15], "agent": [5, 0, 0, 25, 15], "folded": [10, 10, 30, 0, 0]}
+    world = [{"shape": "square", "grown": []}]
+    e = R._end_errors(col, world)
+    want = {0: [5, 30, 0, 0, 15], "agent": [5, 0, 0, 25, 15], ("angle", 0): [10, 10, 30, 0, 0]}
     assert all(np.allclose(e[k], v) for k, v in want.items())
     assert e["success"].tolist() == [True, False, False, False, False]
-    causes = {k: v.tolist() for k, v in R._causes(e).items()}
-    assert causes == {"object": [True, False, False, False], "angle": [False, True, False, False],
+    causes = {k: v.tolist() for k, v in R._causes(e, world).items()}
+    assert causes == {0: [True, False, False, False], ("angle", 0): [False, True, False, False],
                       "agent": [False, False, True, False], "jointly": [False, False, False, True]}
-    fig = R._end_distance({"a": e}, ["a"], {"shape": "square", "grown": []}, "t", [])
+    fig = R._end_distance({"a": e}, ["a"], world, "t", [])
     ax = fig.axes[0]  # the position errors' axis: the four 0 px errors on its floor
     ys = np.concatenate([c.get_offsets()[:, 1] for c in ax.collections
                          if isinstance(c, PathCollection)])  # the dots, not the dashed lines
@@ -629,23 +632,97 @@ def test_results_attribute_each_failed_episode_at_its_end_state(tmp_path):
     assert "4 position errors of 0 px" in fig.texts[-1].get_text()
 
 
-def test_results_latent_points_take_each_env_step_once(tmp_path):
-    """A row's state 0 repeats the previous row's last, so the points are each row's states 1..
-    alone: 5 rows of FS env steps, 25 points, each x from its own state and its goal's, beside
-    its state's latent distance. Goal 2's x is its folded angle's (114.6 deg, folded 24.6)."""
-    table = _table(5, 3, eval_=True)  # two goals; a state's agent x 100 + 2 per env step
-    table["goal"][3:] = (140, 100, 300, 300, 2, 0, 0)  # goal 2: 10 px or less, but 2 rad off
-    e = FS * np.arange(5)[:, None] + np.arange(FS + 1)  # each state's env step from the first
-    table["goal_latent_dist"] = 1.0 + e  # state 0 repeats the last row's last, as the states do
-    col = R._Column(str(_video_run(tmp_path / "a", table, eval_=True, max_iter=4)))
-    x, y = R._step_points(col, {"shape": "square", "grown": []})
-    steps = e[:, 1:].ravel()
-    goal = np.repeat(table["goal"], FS, axis=0).astype(float)  # each point's goal
-    joint = np.hypot(np.hypot(100 + 2.0 * steps - goal[:, 0], 100 - goal[:, 1]),
-                     np.hypot(300 - goal[:, 2], 300 - goal[:, 3]))  # the object at (300, 300)
-    angle = np.where(goal[:, 4] == 1, 90 - np.degrees(1), np.degrees(2) - 90)  # folded, deg
-    assert y.tolist() == (1.0 + steps).tolist() and len(set(y.tolist())) == 25
-    assert np.allclose(x, np.maximum(joint, angle) / 20) and (angle > joint)[15:].all()
+def _solid(ax):
+    """The solid horizontal lines of an axis: (y, x0, x1) each."""
+    return [tuple(round(float(v), 6) for v in (s[0, 1], s[0, 0], s[1, 0]))
+            for c in ax.collections if isinstance(c, LineCollection)
+            and c.get_linestyle()[0][1] is None for s in c.get_segments()]
+
+
+def test_results_end_state_means_sit_at_each_columns_mean():
+    """A solid line per column at the arithmetic mean of all its episodes, succeeded and failed,
+    across the column's width: the positions' on the left axis, the angle's on the right; an
+    outlier pulls the object's mean up to 251.5 (median 2.5)."""
+    e = {0: np.array([1.0, 2, 3, 1000]), "agent": np.array([4.0, 8, 12, 16]),
+         ("angle", 0): np.array([0.0, 10, 20, 30]), "success": np.array([True, False, False,
+                                                                           False])}
+    fig = R._end_distance({"a": e, "b": e}, ["a", "b"], [{"shape": "square", "grown": []}],
+                          "t", [])
+    left, right = fig.axes
+    assert _solid(left) == [(251.5, -0.45, 0.45), (10.0, 0.55, 1.45),
+                            (251.5, 3.55, 4.45), (10.0, 4.55, 5.45)]
+    assert _solid(right) == [(15.0, 1.55, 2.45), (15.0, 5.55, 6.45)]
+    assert "mean (all episodes)" in [t.get_text() for t in left.get_legend().get_texts()]
+
+
+def _square_circle(table, circle, goal):
+    """A square world's table with a circle after the square, at circle (x, y, angle) in each
+    state and the start, at goal in each goal."""
+    for k, c in (("states", circle), ("start", circle), ("goal", goal)):
+        v = table[k]
+        table[k] = np.concatenate([v[..., :5], np.broadcast_to(c, (*v.shape[:-1], 3)),
+                                   v[..., 5:]], -1).astype(v.dtype)
+    return table
+
+
+def test_results_two_objects_test_each_objects_position_and_no_circle_angle(tmp_path):
+    """A square and a circle, six goals: one succeeds with the circle 2 rad off its goal's angle
+    (free) and the square 80 deg (folded, 10), then one fails on each test alone: the square's
+    position, the circle's, the square's angle, the agent's, and the circle's 4-D norm with the
+    agent (15 and 15 px). end_distance draws a column per object, the agent and the square's
+    angle; failure_causes a bar per test; results draws all three figures."""
+    table = _square_circle(_table(12, 2, reached=[1], eval_=True), (100, 100, 0), (400, 400, 2))
+    table["states"][:] = (100, 100, 300, 300, 3, 100, 100, 0, 0, 0)  # far, in every test
+    off = 1 + np.radians([80, 30])  # the square's angle 80 and 30 deg from its goal's
+    ends = [(256, 256, 200, 200, off[0], 400, 400, 4), (256, 256, 200, 200, 1, 430, 400, 2),
+            (256, 256, 230, 200, 1, 400, 400, 2), (256, 256, 200, 200, off[1], 400, 400, 2),
+            (281, 256, 200, 200, 1, 400, 400, 2), (271, 256, 200, 200, 1, 415, 400, 2)]
+    table["states"][1::2, -1, :8] = ends  # each goal's last row's last state
+    table["goal_latent_dist"] = np.ones((12, FS + 1))
+    run = _video_run(tmp_path / "a", table, eval_=True, max_iter=4, environment=SQUARE_CIRCLE)
+    world = stage_world(OmegaConf.create(SQUARE_CIRCLE), 0)["objects"]
+    e = R._end_errors(R._Column(str(run)), world)
+    assert sorted(map(str, e)) == sorted(map(str, [0, 1, "agent", ("angle", 0), "success"]))
+    assert np.allclose(e[1], [0, 30, 0, 0, 0, 15]) and np.allclose(e[0], [0, 0, 30, 0, 0, 0])
+    assert e["success"].tolist() == [True] + [False] * 5
+    causes = {k: v.tolist() for k, v in R._causes(e, world).items()}
+    one = lambda i: [j == i for j in range(5)]  # noqa: E731  the failure i alone
+    assert causes == {0: one(1), 1: one(0), ("angle", 0): one(2), "agent": one(3),
+                      "jointly": one(4)}
+    ax = R._end_distance({"a": e}, ["a"], world, "t", []).axes[0]
+    assert [t.get_text() for t in ax.get_xticklabels(minor=True)] == ["square", "circle",
+                                                                      "agent", "angle"]
+    ax = R._failure_causes({"a": e}, ["a"], world, "t", []).axes[0]
+    assert [t.get_text() for t in ax.get_legend().get_texts()] == [
+        "square position ≥ 20 px", "circle position ≥ 20 px", "square angle ≥ 20°",
+        "agent position ≥ 20 px"]
+    assert [p.get_height() for p in ax.patches] == [0.2] * 4
+    R.results(str(tmp_path / "out"), [f"contact:square_circle={run}"])
+    assert sorted(p.name for p in (tmp_path / "out" / "square_circle").iterdir()) == [
+        "end_distance.png", "end_latent.png", "failure_causes.png"]
+
+
+def test_results_end_latent_draws_each_episodes_end_state_latent_distance(tmp_path, monkeypatch):
+    """Three goals of two rows, the first and the last reached at their last row's last state:
+    end_latent draws each goal's goal_latent_dist at that state (1 + 10 row + state: 16, 36,
+    56), green where the eval succeeded, gray where not, its n under its label."""
+    table = _table(6, 2, reached=[1, 5], eval_=True)  # goal: agent (256, 256), object (200, 200, 1)
+    table["states"][[1, 5], -1, :5] = (256, 256, 200, 200, 1)  # the reached goals' end states
+    table["goal_latent_dist"] = 1.0 + 10 * np.arange(6)[:, None] + np.arange(FS + 1)
+    run = _video_run(tmp_path / "a", table, eval_=True, max_iter=4)
+    figs, draw = [], R._end_latent
+    monkeypatch.setattr(R, "_end_latent", lambda *a: figs.append(draw(*a)) or figs[-1])
+    monkeypatch.setattr(R.plt, "close", lambda fig: None)  # keep the figure, to read it
+    R.results(str(tmp_path / "out"), [f"contact:square={run}"])
+    ax = figs[0].axes[0]
+    dots = {}
+    for c in ax.collections:
+        if len(c.get_offsets()):
+            colour = R.SUCCEEDED if np.allclose(c.get_facecolor()[0, :3],
+                                                to_rgb(R.SUCCEEDED)) else R.FAILED
+            dots[colour] = sorted(c.get_offsets()[:, 1].tolist())
+    assert dots == {R.SUCCEEDED: [16.0, 56.0], R.FAILED: [36.0]}
+    assert ax.get_xticklabels()[0].get_text() == "contact\nn=3, seed 0"
 
 
 def test_scaled_frames_keep_even_sides():
