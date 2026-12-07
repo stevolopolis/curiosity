@@ -1,0 +1,6 @@
+# @package _global_
+# prederror_no_action: prederror's head on z_{t+1} alone, no action.
+defaults:
+  - /experiment/explorers_long_plan_execution/base
+  - override /policy: prederror_no_action
+  - _self_

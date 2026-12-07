@@ -1,0 +1,6 @@
+# @package _global_
+# prederror_no_action_recent_mix: prederror_no_action with the newest 32 in each batch (#101).
+defaults:
+  - /experiment/explorers_long_plan_execution/base
+  - override /policy: prederror_no_action_recent_mix
+  - _self_

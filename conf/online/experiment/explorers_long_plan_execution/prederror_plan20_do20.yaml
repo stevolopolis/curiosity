@@ -1,0 +1,13 @@
+# @package _global_
+# prederror planning 100 env steps (20 model steps) ahead and
+# executing the first 20 model steps of each plan before it plans again
+# (policy.execute_steps, #103).
+defaults:
+  - /experiment/explorers_long_plan_execution/base
+  - override /policy: prederror
+  - _self_
+
+policy:
+  name: prederror_plan20_do20  # its own run dir and wandb run
+  cem: {horizon: 100}         # env steps: 20 model steps
+  execute_steps: 20
