@@ -1,0 +1,226 @@
+"""The oracle goals: online/collect_oracle_goals.py's kinds, goal bounds, acceptance and tags, and
+online_eval.py's goal_set (the standard's checks of the part are in test_environment.py).
+
+usage (repo root, ts env, CPU): python -m pytest tests
+"""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from omegaconf import OmegaConf
+from shapely.geometry import Polygon
+from shapely.ops import unary_union
+
+import online_eval
+from env.pusht.pusht_wrapper import PushTWrapper
+from online import collect_oracle_goals as C
+from online.environment import (
+    ENV_DIR, block_polygons, check_state, load, stage_world, validate, write,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+RUN = OmegaConf.load(ENV_DIR.parent / "train.yaml")
+MODEL_CFG = {  # the released model's hydra.yaml, the part _planner and online_eval.py read
+    "frameskip": 5,
+    "num_action_repeat": 1,
+    "env": {
+        "name": "pushobj",
+        "args": [],
+        "kwargs": {"with_velocity": True, "with_target": True},
+        "dataset": {"transform": {"_target_": "datasets.img_transforms.default_transform",
+                                  "img_size": 224}},
+    },
+}
+DRAWS = 200  # goals drawn per kind
+TOL = 1e-3  # px, rad: float32 round-off of a state's numbers
+
+
+def _world(name):
+    cfg = OmegaConf.load(ENV_DIR / f"{name}.yaml")
+    world = stage_world(cfg, 0)
+    bodies = [unary_union([Polygon(p) for p in block_polygons(o)]) for o in world["objects"]]
+    return cfg, world, bodies
+
+
+def _turn(a, b):
+    return abs((b - a + np.pi) % (2 * np.pi) - np.pi)
+
+
+def _model(tmp_path):
+    (tmp_path / "model").mkdir(exist_ok=True)
+    OmegaConf.save(OmegaConf.create(MODEL_CFG), tmp_path / "model" / "hydra.yaml")
+    return tmp_path / "model"
+
+
+def test_the_kinds_split_150_pairs_evenly_over_the_moved_objects():
+    """square: 150 pairs move the block; square_circle: 50 the square alone, 50 the circle alone
+    (100 with one object fixed), 50 both."""
+    assert C._kinds(1) == [{"moved": [0], "n": 150}]
+    assert C._kinds(2) == [{"moved": [0], "n": 50}, {"moved": [1], "n": 50},
+                           {"moved": [0, 1], "n": 50}]
+
+
+@pytest.mark.parametrize("name", ["square", "square_circle"])
+def test_a_goal_keeps_its_bounds(name):
+    """Each kind's goals: a moved object shifted at most R px, a square turned at most THETA, a
+    circle not turned, and each outside eval_state's tolerance of its start pose; the agent at
+    rest within R_AGENT px; both states pass check_state, and no start meets its goal. The draws
+    fill the bounds (over 0.9 of each), so the bounds are not met by moving less."""
+    cfg, world, bodies = _world(name)
+    env = PushTWrapper(with_velocity=True)
+    env.update_env(world)
+    rng = np.random.default_rng(0)
+    shifts, turns, agents = [], [], []
+    for kind in C._kinds(len(world["objects"])):
+        for _ in range(DRAWS):
+            start, goal = C._pair(rng, bodies, world["objects"], kind["moved"])
+            for i in kind["moved"]:
+                xy, a = slice(2 + 3 * i, 4 + 3 * i), 4 + 3 * i
+                shifts.append(np.linalg.norm(goal[xy] - start[xy]))
+                turn = _turn(start[a], goal[a])
+                if world["objects"][i]["shape"] == "circle":
+                    assert turn == 0
+                else:
+                    turns.append(turn)
+                assert C._moves(start, goal, i, world["objects"][i])
+            agents.append(np.linalg.norm(goal[:2] - start[:2]))
+            assert np.array_equal(goal[-2:], [0, 0]) and np.array_equal(start[-2:], [0, 0])
+            check_state(env, cfg, "start", start)
+            check_state(env, cfg, "goal", goal)
+            assert not env.eval_state(goal, start)["success"]
+    assert C.R * 0.9 < max(shifts) <= C.R + TOL
+    assert C.THETA * 0.9 < max(turns) <= C.THETA + TOL
+    assert C.R_AGENT * 0.9 < max(agents) <= C.R_AGENT + TOL
+
+
+def test_a_fixed_object_keeps_its_start_pose():
+    """In square_circle, an object outside the kind's moved set has its goal pose bit for bit its
+    start's."""
+    _, world, bodies = _world("square_circle")
+    rng = np.random.default_rng(1)
+    for moved, fixed in (([0], 1), ([1], 0)):
+        for _ in range(DRAWS):
+            start, goal = C._pair(rng, bodies, world["objects"], moved)
+            pose = slice(2 + 3 * fixed, 5 + 3 * fixed)
+            assert np.array_equal(goal[pose], start[pose])
+
+
+def test_a_pair_is_kept_when_eval_state_meets_it_within_16_replans(tmp_path):
+    """The oracle's batch (a small CEM): a goal the agent reaches by moving alone is reached at a
+    replan r > 0, its rows' reached flags eval_state's at each replan's end ([False] * r +
+    [True]) and its play (r + 1) replans long; a goal far off is never reached, its play REPLANS
+    replans (80 env steps) long."""
+    mpc, make, _ = C._planner(_model(tmp_path), 2)
+    mpc.num_samples, mpc.opt_steps, mpc.topk = 20, 2, 5  # a small CEM: the test is the loop's
+    world = {"objects": [{"shape": "square"}]}
+    start = np.array([100, 100, 350, 350, 0, 0, 0], np.float32)
+    near = np.array([250, 100, 350, 350, 0, 0, 0], np.float32)  # the agent 150 px on
+    far = np.array([150, 300, 200, 300, np.pi / 4, 0, 0], np.float32)  # the block moved, turned
+    hits, actions, finals, gap = C._attempt(mpc, make, world, [(start, near), (start, far)], 0)
+    assert gap == 0  # the simulator's copies are exact
+    env = make()
+    env.update_env(world)
+    rows, margin = C._rows(env, start, near, actions[0], finals[0], 5, 0, 0)
+    assert hits[0] is not None and hits[0] > 0
+    assert [r["reached"] for r in rows] == [False] * hits[0] + [True]
+    assert margin < 0 and actions[0].shape == ((hits[0] + 1) * 5, 2)
+    assert hits[1] is None and actions[1].shape == (C.REPLANS * 5, 2) == (80, 2)
+
+
+def _fake_attempt(mpc, make, world, pairs, cem_seed):
+    """The oracle's batch, faked: every other pair reached at its first replan, each play the
+    agent at rest for one replan."""
+    env = make()
+    env.update_env(world)
+    actions = [np.zeros((5, 2), np.float32) for _ in pairs]  # relative: the agent stays
+    finals = [env.rollout(0, start, a)[1][-1] for (start, _), a in zip(pairs, actions)]
+    return [0 if k % 2 == 0 else None for k in range(len(pairs))], actions, finals, 0.0
+
+
+def test_the_tags_match_the_kept_pairs(tmp_path, monkeypatch):
+    """collect, its oracle faked (half the pairs reached): per stage 150 pairs in kind order (50
+    the square alone, 50 the circle alone, 50 both), each tag the objects whose goal pose is not
+    their start's, no teleport; the plays' rows a replan per kept pair; written as
+    environment.write writes, the file reads back and passes validate."""
+    monkeypatch.setattr(C, "_attempt", _fake_attempt)
+    cfg, _, _ = _world("square_circle")
+    mpc, make, _ = C._planner(_model(tmp_path), 2)
+    stages, plays, summaries = C.collect(cfg, mpc, make, 0, lambda line: None)
+    tags = stages[0]["eval_tags"]
+    assert [t["moved"] for t in tags] == [[0]] * 50 + [[1]] * 50 + [[0, 1]] * 50
+    for pair, tag in zip(stages[0]["eval"], tags):
+        start, goal = pair["start"], pair["goal"]
+        same = [np.array_equal(start[2 + 3 * i : 5 + 3 * i], goal[2 + 3 * i : 5 + 3 * i])
+                for i in (0, 1)]
+        assert tag == {"moved": [i for i in (0, 1) if not same[i]], "teleport": False}
+    rows, margins = plays[0]
+    assert [r["episode"] for r in rows] == list(range(150)) and len(margins) == 150
+    assert [k["tried"] for k in summaries[0]["kinds"]] == [100, 100, 100]
+    write(tmp_path / "oracle.json", {"stages": stages})
+    back = json.loads((tmp_path / "oracle.json").read_text())["stages"][0]
+    assert back["eval_tags"] == tags
+    cfg.oracle_goals = str(tmp_path / "oracle.json")  # absolute: read in place of one beside it
+    validate(cfg, RUN.steps, RUN.chunks_per_target)
+
+
+def _oracle_file(tmp_path, cfg, pairs):
+    """An oracle goals file of the pairs (one stage), tagged: its path."""
+    tags = [C._tag(np.array(p["start"]), np.array(p["goal"]), len(cfg.setup.objects))
+            for p in pairs]
+    write(tmp_path / "oracle.json", {"stages": [{"eval": pairs, "eval_tags": tags}]})
+    return str(tmp_path / "oracle.json")
+
+
+def test_goal_set_picks_the_oracle_pairs(tmp_path, monkeypatch):
+    """online_eval.py's workspace (its model and envs stubbed) plans the goals file's eval pairs
+    under goal_set=contact and in a variant's dir from before goal_set, the oracle goals file's
+    under goal_set=oracle."""
+    cfg = OmegaConf.load(ENV_DIR / "square.yaml")
+    contact = load(cfg, "goals")["stages"][0]["eval"]
+    cfg.oracle_goals = _oracle_file(tmp_path, cfg, contact[::-1])  # the pairs reversed
+    oracle = load(cfg, "oracle_goals")["stages"][0]["eval"]
+    assert oracle != contact
+    run = tmp_path / "run"
+    (run / "checkpoints").mkdir(parents=True)
+    (run / "checkpoints" / "model_step0.pth").write_bytes(b"")
+    OmegaConf.save(OmegaConf.create(MODEL_CFG), run / "hydra.yaml")
+    run_cfg = OmegaConf.create({"environment": cfg, "steps": RUN.steps})
+    monkeypatch.setattr(online_eval, "load_model", lambda *a, **k: SimpleNamespace(eval=int))
+    monkeypatch.setattr(online_eval, "SubprocVectorEnv", lambda fns: SimpleNamespace(close=int))
+    monkeypatch.setattr(online_eval, "make_workspace", lambda plan, wm, dset, envs, model_cfg,
+                        pairs, world, seed: pairs)
+    defaults = OmegaConf.load(ROOT / "conf" / "online" / "eval.yaml")
+    old = OmegaConf.create({k: defaults[k] for k in ("seed", "plan_cfg", "planner")})
+    for goal_set, want in (("contact", contact), ("oracle", oracle), (None, contact)):
+        settings = old if goal_set is None else OmegaConf.merge(defaults, {"goal_set": goal_set})
+        with online_eval._workspace(settings, run, run_cfg, 0) as (pairs, s):
+            assert s == 0 and pairs == want
+
+
+def test_goal_set_needs_a_variant_and_is_saved_with_it(tmp_path):
+    """online_eval.py (step=null, the table alone) refuses goal_set=oracle without a variant, and
+    saves it in the variant's config.yaml with one."""
+    cfg = OmegaConf.load(ENV_DIR / "square.yaml")
+    cfg.oracle_goals = _oracle_file(tmp_path, cfg, load(cfg, "goals")["stages"][0]["eval"])
+    run = tmp_path / "run"
+    (run / ".hydra").mkdir(parents=True)
+    OmegaConf.save(OmegaConf.create({"environment": cfg, "steps": RUN.steps,
+                                     "chunks_per_target": RUN.chunks_per_target}),
+                   run / ".hydra" / "config.yaml")
+
+    def _eval(*overrides):
+        return subprocess.run([sys.executable, "online_eval.py", f"run_dir={run}",
+                               "goal_set=oracle", *overrides],
+                              cwd=ROOT, capture_output=True, text=True)
+
+    out = _eval()
+    assert out.returncode != 0 and "goal_set differ from conf/online/eval.yaml's" in out.stderr
+    out = _eval("variant=oracle-goals")
+    assert out.returncode == 0, out.stderr[-2000:]
+    saved = OmegaConf.load(run / "success" / "oracle-goals" / "config.yaml")
+    assert saved.goal_set == "oracle"
