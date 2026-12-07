@@ -1,0 +1,7 @@
+# prederror whose head batches always hold the newest 32 transitions, beside 224 drawn uniformly
+# from the whole replay as prederror draws them, which may draw some of the newest 32 again
+defaults:
+  - prederror                 # prederror.yaml's head, replay, CEM and warm-up, under policy
+  - _self_
+name: prederror_recent_mix
+recent_batch: 32
