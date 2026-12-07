@@ -1160,9 +1160,9 @@ def _angle_text(obj):
 
 
 def _angles_text(objs):
-    """How the results figures take each object's angle error: _angle_text's, or left out."""
+    """How the results figures take each object's angle error: _angle_text's, or not counted."""
     return "; ".join(f"the {o['shape']}'s " + (_angle_text(o) if _scored(o) else
-                                               "left out, as the check leaves a circle's out")
+                                               "not counted (a circle's angle is free)")
                      for o in objs)
 
 
