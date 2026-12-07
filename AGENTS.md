@@ -61,10 +61,10 @@ and merged like any other change.
   `plan_cfg`, `planner`, `goal_set`, `record_trajectory`) into `success/<name>/step<k>.npz`,
   beside those settings (`config.yaml`); other settings under the same name are refused.
   `goal_set` picks the eval pairs: `contact` (the default), the environment's `goals` file's;
-  `oracle`, its `oracle_goals` file's, under `variant=oracle-goals`. A launch scores a
-  checkpoint on both sets with two calls: `step=<k>`, then `step=<k> goal_set=oracle
-  variant=oracle-goals`. With `step=null` it prints the run's table: successes and the mean
-  margin per step, with a paired sign test against step 0.
+  `oracle_long`, its `oracle_long_goals` file's, under `variant=oracle-long-goals`. A launch
+  scores a checkpoint on both sets with two calls: `step=<k>`, then `step=<k>
+  goal_set=oracle_long variant=oracle-long-goals`. With `step=null` it prints the run's table:
+  successes and the mean margin per step, with a paired sign test against step 0.
 - `online/`: their plug-ins and helpers.
   - `explorers/`: the data-collection policies, a module each. Every explorer plays `warmup`
     (100) steps of contact first and learns from them as from its own rollouts.
@@ -220,7 +220,7 @@ and merged like any other change.
 ## Adding an environment
 
 An environment is one yaml, `conf/online/environment/<name>.yaml`, with its goal and held-out
-files beside it, in JSON. It has five parts, and a sixth, `oracle_goals`, which every
+files beside it, in JSON. It has five parts, and a sixth, `oracle_long_goals`, which every
 environment made from 2026-12-07 on has (the older ones may lack it):
 
 ```yaml
@@ -233,8 +233,8 @@ collector: contact            # the heuristic policy (conf/online/policy/) that 
                               # goal pairs and held-out segments
 goals: square.goals.json      # per stage: (start, goal) state pairs, split train / eval
 heldout: square.heldout.json  # per stage: segments, a start state and env actions
-oracle_goals: square.oracle.goals.json  # per stage: eval pairs drawn at random, kept when the
-                                        # oracle reaches them, and their tags
+oracle_long_goals: square.oracle_long.goals.json  # per stage: eval pairs drawn at random,
+                                                  # kept when the oracle reaches them, their tags
 ```
 
 - A stage is the world between two curriculum changes; `[]` gives one stage. A change is
@@ -291,12 +291,12 @@ oracle_goals: square.oracle.goals.json  # per stage: eval pairs drawn at random,
   goals. No episode gives pairs to both.
 - `heldout`: `{"stages": [{"segments": [...]}]}`, each segment `{"start": <state>, "actions":
   [[x, y], ...]}` in env units; the held-out losses replay them.
-- `oracle_goals`: `{"stages": [{"eval": [...], "eval_tags": [...]}]}`, each pair as the goals
+- `oracle_long_goals`: `{"stages": [{"eval": [...], "eval_tags": [...]}]}`, each pair as the goals
   file's, each tag `{"moved": [<the objects whose goal pose is not their start pose>],
   "teleport": <bool: the oracle reaches the goal with the world's teleport and, on 3 CEM
   seeds, never without it>}`. The contact collector's
   goals favour the contact arm; no policy draws these. `online_eval.py`'s goals under
-  `goal_set=oracle`.
+  `goal_set=oracle_long`.
 - `validate` asks each object for known fields (`shape`, `kick`) and a kick for p in (0, 1]
   and distance > 0; a teleport for finite `marker` and `to`, the marker's square inside the
   walls, and every object landing at `to`, at any angle, inside the walls and clear of the
@@ -312,7 +312,7 @@ oracle_goals: square.oracle.goals.json  # per stage: eval pairs drawn at random,
   - no eval pair sharing a state with a train pair, and finite (T, 2) held-out actions;
   - no pair whose start already meets its goal by the env's success check (`eval_state`): such
     a goal is trivial and inflates success;
-  - with `oracle_goals`, the same of its eval pairs (>= 150, states, no train state, none
+  - with `oracle_long_goals`, the same of its eval pairs (>= 150, states, no train state, none
     trivial), a tag per pair: `moved` the objects whose goal pose differs from their start
     pose, `teleport` a bool, true only in a world with a teleport; and the split over the sets
     of objects the pairs move (`oracle_split`: of two or more objects' pairs, 25 move every
@@ -332,7 +332,7 @@ oracle_goals: square.oracle.goals.json  # per stage: eval pairs drawn at random,
   ```
 
 - Collect the oracle goals (CPU, many cores; the oracle needs no model, only the release's
-  `hydra.yaml`), then name the file under `oracle_goals`. Per stage, the objects start at
+  `hydra.yaml`), then name the file under `oracle_long_goals`. Per stage, the objects start at
   seeded random rests, and each goal moves a set of them by a uniform shift of at most 150 px
   and a turn of at most 45° (a circle's angle is free), the others kept at their start poses.
   The agent starts within 150 px of the centre of an object the pair moves, and its goal is
@@ -359,7 +359,8 @@ oracle_goals: square.oracle.goals.json  # per stage: eval pairs drawn at random,
   ```bash
   python -m online.collect_oracle_goals <name> --ckpt-base-path <release model dir> \
       [--seed 0 --workers 32 --kind <k> --parts <first> <end>]
-  # plays into eval_outputs/oracle_goals/<name>/; without --kind, writes <name>.oracle.goals.json
+  # plays into eval_outputs/oracle_goals/<name>/; without --kind, writes
+  # <name>.oracle_long.goals.json
   ```
 
 - Run the test: `python -m pytest tests`. It validates every environment with

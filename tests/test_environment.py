@@ -240,23 +240,23 @@ def _oracle_off_split(oracle, goals):
 @pytest.mark.parametrize(
     "break_it, error",
     [
-        (_untagged_object, r"oracle_goals stage 0 eval_tags 0: .* the pair moves objects \[0"),
-        (_teleport_tag, "oracle_goals stage 0 eval_tags 0: .* a teleport tag needs a teleport"),
-        (_tag_unknown_field, "oracle_goals stage 0 eval_tags 0: "),
-        (_tag_missing, "oracle_goals stage 0: 149 eval_tags for 150 eval pairs"),
-        (_no_eval_tags, "oracle_goals stage 0: needs eval, eval_tags"),
-        (_two_stage_oracle, "oracle_goals: 2 stages; the curriculum gives 1"),
-        (_too_few_oracle, "oracle_goals stage 0: 149 eval, fewer than 150"),
-        (_oracle_shares_train, "oracle_goals stage 0: eval 150 shares a state with train"),
-        (_oracle_outside, "oracle_goals stage 0 eval 0 goal: object 0 lies .* outside the walls"),
-        (_oracle_trivial, "oracle_goals stage 0 eval 0: the start already meets the goal"),
-        (_oracle_off_split, r"oracle_goals stage 0: its eval pairs move .*\(0, 1\): 26.* split"),
+        (_untagged_object, r"oracle_long_goals stage 0 eval_tags 0: .* the pair moves objects \[0"),
+        (_teleport_tag, "oracle_long_goals stage 0 eval_tags 0: .* teleport tag needs a teleport"),
+        (_tag_unknown_field, "oracle_long_goals stage 0 eval_tags 0: "),
+        (_tag_missing, "oracle_long_goals stage 0: 149 eval_tags for 150 eval pairs"),
+        (_no_eval_tags, "oracle_long_goals stage 0: needs eval, eval_tags"),
+        (_two_stage_oracle, "oracle_long_goals: 2 stages; the curriculum gives 1"),
+        (_too_few_oracle, "oracle_long_goals stage 0: 149 eval, fewer than 150"),
+        (_oracle_shares_train, "oracle_long_goals stage 0: eval 150 shares a state with train"),
+        (_oracle_outside, "oracle_long_goals stage 0 eval 0 goal: object 0 lies .* outside the"),
+        (_oracle_trivial, "oracle_long_goals stage 0 eval 0: the start already meets the goal"),
+        (_oracle_off_split, r"oracle_long_goals stage 0: its eval pairs move .*\(0, 1\): 26.*"),
         (None, None),  # the part whole passes
     ],
     ids=lambda x: x.__name__.lstrip("_") if callable(x) else None,
 )
 def test_broken_oracle_goals_fail(tmp_path, break_it, error):
-    """validate checks an oracle_goals part, here pairs the sampler draws in square_circle by
+    """validate checks an oracle_long_goals part, here pairs the sampler draws in square_circle by
     the standard's split (63 the square alone, 62 the circle alone, 25 both; no oracle plays
     them: validate asks none), tagged, broken in one way each."""
     cfg = OmegaConf.load(SQUARE_CIRCLE)
@@ -268,7 +268,7 @@ def test_broken_oracle_goals_fail(tmp_path, break_it, error):
     pairs = [{"start": start.tolist(), "goal": goal.tolist()} for start, goal in pairs]
     oracle = {"stages": [{"eval": pairs, "eval_tags": [_tag(p) for p in pairs]}]}
     path = tmp_path / "oracle.json"
-    cfg.oracle_goals = str(path)  # absolute: read in place of a file beside the yaml
+    cfg.oracle_long_goals = str(path)  # absolute: read in place of a file beside the yaml
     if break_it is None:
         path.write_text(json.dumps(oracle))
         validate(cfg, RUN.steps, RUN.chunks_per_target)

@@ -25,5 +25,4 @@ recipe:                       # online/collect.py's play; the held-out segments 
   pair_steps: 25              # env steps from a pair's start to its goal
 goals: square_teleport.goals.json      # per stage: (start, goal) state pairs, split train / eval
 heldout: square_teleport.heldout.json  # per stage: segments, a start state and env actions
-oracle_goals: square_teleport.oracle.goals.json  # per stage: eval pairs drawn at random, kept when the
-                                      # oracle reaches them, and their tags
+oracle_long_goals: square_teleport.oracle_long.goals.json  # eval pairs the oracle reaches, tagged

@@ -15,10 +15,10 @@ planner, record_trajectory, and goal_set unless contact, so a variant's config.y
 goal_set still matches); a variant whose config.yaml holds other settings fails.
 Without a variant, seed, plan_cfg, planner and goal_set must be conf/online/eval.yaml's
 (record_trajectory alone may change: it adds cem_* and changes no result). goal_set picks the
-eval pairs: contact (the default), the environment's goals file's; oracle, its oracle_goals
-file's (online/collect_oracle_goals.py), under the variant oracle-goals. A launch scores a
-checkpoint on both sets with two calls, step=<k>, then step=<k> goal_set=oracle
-variant=oracle-goals. A new result of
+eval pairs: contact (the default), the environment's goals file's; oracle_long, its
+oracle_long_goals file's (online/collect_oracle_goals.py), under the variant oracle-long-goals.
+A launch scores a checkpoint on both sets with two calls, step=<k>, then step=<k>
+goal_set=oracle_long variant=oracle-long-goals. A new result of
 the default settings is also logged into the training's wandb run, while it trains or after: the
 success rate on the stage's goals (success/stage<k>), at its step, as one more writer in wandb's
 shared mode. Not when WANDB_MODE is disabled or offline, or the run did not log online. Then it
@@ -60,7 +60,7 @@ from plan import load_model, segments_dset
 log = logging.getLogger(__name__)
 POLL_S = 30  # watch: seconds between looks at the run dir
 VARIANT_KEYS = ("seed", "plan_cfg", "planner", "record_trajectory")  # a variant's config.yaml
-GOAL_SETS = {"contact": "goals", "oracle": "oracle_goals"}  # goal_set: the environment's part
+GOAL_SETS = {"contact": "goals", "oracle_long": "oracle_long_goals"}  # goal_set: the env's part
 
 
 @contextmanager

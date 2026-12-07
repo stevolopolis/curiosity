@@ -49,9 +49,10 @@ its own stream, default_rng([seed, stage, kind, part]):
    files. --parts plays a span of a kind's parts, so a kind the oracle seldom reaches is
    played by several jobs at once. A kind short after MAX_PARTS parts raises.
 
-Writes conf/online/environment/<name>.oracle.goals.json, {"stages": [{"eval": [{"start", "goal"},
-...], "eval_tags": [{"moved": [the objects whose goal pose is not their start pose], "teleport":
-bool}, ...]}]} (environment.write's format; the yaml names it under oracle_goals), the pairs in
+Writes conf/online/environment/<name>.oracle_long.goals.json, {"stages": [{"eval": [{"start",
+"goal"}, ...], "eval_tags": [{"moved": [the objects whose goal pose is not their start pose],
+"teleport": bool}, ...]}]} (environment.write's format; the yaml names it under
+oracle_long_goals), the pairs in
 kind order; and, as oracle_eval_hanqi.py writes its own (run outputs, not committed), in
 eval_outputs/oracle_goals/<name>/: config.yaml, the settings; parts/stage<s>-kind<j>-part<p>.npz,
 the oracle's plays of a part's PART pairs, reached or not, in the eval's format
@@ -453,7 +454,7 @@ def main():
     (out_dir / "summary.json").write_text(json.dumps(
         {"environment": args.environment, "commit": commit, "seed": args.seed,
          "stages": summaries}, indent=1) + "\n")
-    write(ENV_DIR / f"{args.environment}.oracle.goals.json", {"stages": stages})
+    write(ENV_DIR / f"{args.environment}.oracle_long.goals.json", {"stages": stages})
 
 
 if __name__ == "__main__":

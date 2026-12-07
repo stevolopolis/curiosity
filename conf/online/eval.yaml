@@ -14,8 +14,9 @@ seed: 100                     # CEM's draws, restarted at every step (plan.py's 
 record_trajectory: false      # the rows also hold CEM's candidates, scores and plan (cem_*)
 variant: null                 # a name for settings other than the defaults: the results go to
                               # <run_dir>/success/<variant>/, beside the settings (config.yaml)
-goal_set: contact             # the eval pairs: contact, the environment's goals file's; oracle,
-                              # its oracle_goals file's, under variant=oracle-goals
+goal_set: contact             # the eval pairs: contact, the environment's goals file's;
+                              # oracle_long, its oracle_long_goals file's, under
+                              # variant=oracle-long-goals
 
 plan_cfg: adajepa_plan_cem_pushobj.yaml  # under conf/: the MPC over CEM, and the objective
 planner:                      # merged into plan_cfg's planner

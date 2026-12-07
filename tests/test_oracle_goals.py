@@ -279,7 +279,7 @@ def test_the_tags_match_the_kept_pairs(tmp_path, monkeypatch):
     assert back["eval_tags"] == tags
     assert all(type(t["teleport"]) is bool and all(type(i) is int for i in t["moved"])
                for t in back["eval_tags"])
-    cfg.oracle_goals = str(tmp_path / "oracle.json")  # absolute: read in place of one beside it
+    cfg.oracle_long_goals = str(tmp_path / "oracle.json")  # absolute: read in place of one beside
     validate(cfg, RUN.steps, RUN.chunks_per_target)
 
 
@@ -319,7 +319,7 @@ def test_a_teleport_tag_says_no_play_without_the_teleport_reached_the_pair(tmp_p
          "reached_without_teleport": [63, 63, 56]}]
     assert summaries[0]["teleport"] == 74 and len(plays[0][1]) == 150
     write(tmp_path / "oracle.json", {"stages": stages})
-    cfg.oracle_goals = str(tmp_path / "oracle.json")  # absolute: read in place of one beside it
+    cfg.oracle_long_goals = str(tmp_path / "oracle.json")  # absolute: read in place of one beside
     validate(cfg, RUN.steps, RUN.chunks_per_target)
 
 
@@ -394,11 +394,11 @@ def _oracle_file(tmp_path, cfg, pairs):
 def test_goal_set_picks_the_oracle_pairs(tmp_path, monkeypatch):
     """online_eval.py's workspace (its model and envs stubbed) plans the goals file's eval pairs
     under goal_set=contact and in a variant's dir from before goal_set, the oracle goals file's
-    under goal_set=oracle."""
+    under goal_set=oracle_long."""
     cfg = OmegaConf.load(ENV_DIR / "square.yaml")
     contact = load(cfg, "goals")["stages"][0]["eval"]
-    cfg.oracle_goals = _oracle_file(tmp_path, cfg, contact[::-1])  # the pairs reversed
-    oracle = load(cfg, "oracle_goals")["stages"][0]["eval"]
+    cfg.oracle_long_goals = _oracle_file(tmp_path, cfg, contact[::-1])  # the pairs reversed
+    oracle = load(cfg, "oracle_long_goals")["stages"][0]["eval"]
     assert oracle != contact
     run = tmp_path / "run"
     (run / "checkpoints").mkdir(parents=True)
@@ -411,18 +411,18 @@ def test_goal_set_picks_the_oracle_pairs(tmp_path, monkeypatch):
                         pairs, world, seed: pairs)
     defaults = OmegaConf.load(ROOT / "conf" / "online" / "eval.yaml")
     old = OmegaConf.create({k: defaults[k] for k in ("seed", "plan_cfg", "planner")})
-    for goal_set, want in (("contact", contact), ("oracle", oracle), (None, contact)):
+    for goal_set, want in (("contact", contact), ("oracle_long", oracle), (None, contact)):
         settings = old if goal_set is None else OmegaConf.merge(defaults, {"goal_set": goal_set})
         with online_eval._workspace(settings, run, run_cfg, 0) as (pairs, s):
             assert s == 0 and pairs == want
 
 
 def test_goal_set_needs_a_variant_and_is_saved_with_it(tmp_path):
-    """online_eval.py (step=null, the table alone) refuses goal_set=oracle without a variant, and
-    saves it in the variant's config.yaml with one; a contact variant's config.yaml from before
+    """online_eval.py (step=null, the table alone) refuses goal_set=oracle_long without a variant,
+    and saves it in the variant's config.yaml with one; a contact variant's config.yaml from before
     goal_set (no such key) still matches, and stays as it is."""
     cfg = OmegaConf.load(ENV_DIR / "square.yaml")
-    cfg.oracle_goals = _oracle_file(tmp_path, cfg, load(cfg, "goals")["stages"][0]["eval"])
+    cfg.oracle_long_goals = _oracle_file(tmp_path, cfg, load(cfg, "goals")["stages"][0]["eval"])
     run = tmp_path / "run"
     (run / ".hydra").mkdir(parents=True)
     OmegaConf.save(OmegaConf.create({"environment": cfg, "steps": RUN.steps,
@@ -433,12 +433,12 @@ def test_goal_set_needs_a_variant_and_is_saved_with_it(tmp_path):
         return subprocess.run([sys.executable, "online_eval.py", f"run_dir={run}", *overrides],
                               cwd=ROOT, capture_output=True, text=True)
 
-    out = _eval("goal_set=oracle")
+    out = _eval("goal_set=oracle_long")
     assert out.returncode != 0 and "goal_set differ from conf/online/eval.yaml's" in out.stderr
-    out = _eval("goal_set=oracle", "variant=oracle-goals")
+    out = _eval("goal_set=oracle_long", "variant=oracle-long-goals")
     assert out.returncode == 0, out.stderr[-2000:]
-    saved = OmegaConf.load(run / "success" / "oracle-goals" / "config.yaml")
-    assert saved.goal_set == "oracle"
+    saved = OmegaConf.load(run / "success" / "oracle-long-goals" / "config.yaml")
+    assert saved.goal_set == "oracle_long"
     defaults = OmegaConf.load(ROOT / "conf" / "online" / "eval.yaml")
     before = OmegaConf.create({k: defaults[k] for k in
                                ("seed", "plan_cfg", "planner", "record_trajectory")})
