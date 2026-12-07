@@ -216,11 +216,11 @@ BARE = []  # the CEM seeds of the faked oracle's calls in square_teleport withou
 BUDGETS = []  # per batch of the faked oracle: (its world has a teleport, the replans given)
 
 
-def _at_rest(make, world, pairs):
-    """Each pair's play with the agent at rest for one replan: the actions and final states."""
+def _at_rest(make, world, pairs, replans=1):
+    """Each pair's play with the agent at rest for the replans: the actions and final states."""
     env = make()
     env.update_env(world)
-    actions = [np.zeros((5, 2), np.float32) for _ in pairs]  # relative: the agent stays
+    actions = [np.zeros((5 * replans, 2), np.float32) for _ in pairs]  # relative: the agent stays
     return actions, [env.rollout(0, start, a)[1][-1] for (start, _), a in zip(pairs, actions)]
 
 
@@ -417,9 +417,17 @@ def test_the_short_kinds_move_one_object_a_pair():
 def test_the_plays_without_the_teleport_keep_16_replans_in_the_short_set(tmp_path, monkeypatch):
     """square_teleport's kind 0, the oracle faked, in both sets: the batches in the world with
     the teleport get the set's replans (5 short, 16 long), the plays without it 16 in both, so
-    the tag means one thing; the summary counts, per play without, the reached pairs it reached
-    (the faked plays are one replan long: the same count within the set's replans)."""
-    monkeypatch.setattr(C, "_attempt", _fake_teleport_attempt)
+    the tag means one thing. The faked plays without the teleport reach at their 6th replan:
+    the summary counts them all as reached without it, and as reached within the set's replans
+    none in the short set (5), all in the long set (16)."""
+    def _six_without(mpc, make, world, pairs, cem_seed, replans):
+        hits, actions, finals = _fake_teleport_attempt(mpc, make, world, pairs, cem_seed, replans)
+        if "teleport" not in world:  # stretch a play without the teleport to 6 replans
+            hits, (actions, finals) = [h if h is None else 5 for h in hits], \
+                _at_rest(make, world, pairs, 6)
+        return hits, actions, finals
+
+    monkeypatch.setattr(C, "_attempt", _six_without)
     cfg, _, _ = _world("square_teleport")
     mpc, make, _ = C._planner(_model(tmp_path), 2)
     for goal_set, replans in (("oracle_short", 5), ("oracle_long", 16)):
@@ -429,8 +437,10 @@ def test_the_plays_without_the_teleport_keep_16_replans_in_the_short_set(tmp_pat
                                     only=0, goal_set=goal_set)
         assert set(BUDGETS) == {(True, replans), (False, 16)}
         kind = summaries[0]["kinds"][0]
-        assert kind["reached_without_teleport_within_replans"] == kind["reached_without_teleport"]
-        assert sum(kind["reached_without_teleport"]) > 0
+        without = kind["reached_without_teleport"]
+        assert min(without) > 0
+        assert kind["reached_without_teleport_within_replans"] == \
+            ([0, 0, 0] if goal_set == "oracle_short" else without)
 
 
 @pytest.mark.parametrize("name", ["square", "square_circle"])
@@ -472,9 +482,11 @@ def test_a_short_goal_has_its_agent_behind_the_push(name):
 
 def test_the_short_set_plays_5_replans_from_its_own_streams(tmp_path, monkeypatch):
     """collect with goal_set=oracle_short in square_circle, its oracle faked: 150 pairs, 75 that
-    move the square then 75 the circle, none both; every batch is given 5 replans (the long
-    set's 16); the pairs are not the long set's of the same seed; the file passes validate as
-    oracle_short_goals and, named as oracle_long_goals, fails the long set's split."""
+    move the square then 75 the circle, none both, each with its agent within 60 deg of behind
+    the push at the start (_pair_behind's draw); every batch is given 5 replans (the long
+    set's 16); the objects' rests are not the long set's of the same seed (streams of its
+    own); the file passes validate as oracle_short_goals and, named as oracle_long_goals,
+    fails the long set's split."""
     monkeypatch.setattr(C, "_attempt", _fake_attempt)
     cfg, _, _ = _world("square_circle")
     mpc, make, _ = C._planner(_model(tmp_path), 2)
@@ -483,10 +495,15 @@ def test_the_short_set_plays_5_replans_from_its_own_streams(tmp_path, monkeypatc
                              goal_set="oracle_short")
     assert set(BUDGETS) == {(False, 5)}
     assert [t["moved"] for t in stages[0]["eval_tags"]] == [[0]] * 75 + [[1]] * 75
+    for pair, tag in zip(stages[0]["eval"], stages[0]["eval_tags"]):
+        xy = slice(2 + 3 * tag["moved"][0], 4 + 3 * tag["moved"][0])
+        push = (pair["goal"][xy] - pair["start"][xy]).astype(np.float64)
+        back = (pair["start"][xy] - pair["start"][:2]).astype(np.float64)
+        assert back @ push >= np.cos(np.radians(60.1)) * np.linalg.norm(back) * np.linalg.norm(push)
     BUDGETS.clear()
     long, _, _ = C.collect(cfg, mpc, make, 0, tmp_path / "long", lambda line: None, only=0)
     assert set(BUDGETS) == {(False, 16)}
-    assert not (stages[0]["eval"][0]["start"] == long[0]["eval"][0]["start"]).all()
+    assert not (stages[0]["eval"][0]["start"][2:] == long[0]["eval"][0]["start"][2:]).all()
     write(tmp_path / "short.json", {"stages": stages})
     cfg.oracle_short_goals = str(tmp_path / "short.json")  # absolute: read in place of one beside
     validate(cfg, RUN.steps, RUN.chunks_per_target)

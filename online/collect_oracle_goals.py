@@ -186,24 +186,38 @@ def _near(rng, centre):
     return centre + np.array([r * np.cos(phi), r * np.sin(phi)], np.float32)
 
 
-def _pair(rng, bodies, objects, moved, keep_off):
-    """A (start, goal) pair that moves the objects `moved` (the module's steps 1 and 2), every
-    object clear of keep_off's polygons (a teleport's marker)."""
+def _rested(rng, bodies, keep_off):
+    """collect.py's rest (_rest), the objects clear of keep_off's polygons, drawn again when
+    float32 moved it off."""
     start = _rest(bodies, rng, keep_off)
     while not _fits(start, bodies, keep_off):  # draw the rest again when float32 moved it off
         start = _rest(bodies, rng, keep_off)
+    return start
+
+
+def _shifted(rng, start, objects, moved):
+    """The start with each object of `moved` shifted by a vector uniform in the disk of R and,
+    unless a circle, turned uniformly within THETA: a goal's objects, before its agent."""
+    goal = start.copy()
+    for i in moved:
+        r, phi = R * np.sqrt(rng.uniform()), rng.uniform(0, 2 * np.pi)  # uniform in the disk
+        goal[2 + 3 * i : 4 + 3 * i] += r * np.cos(phi), r * np.sin(phi)
+        if objects[i]["shape"] != "circle":
+            goal[4 + 3 * i] = (goal[4 + 3 * i] + rng.uniform(-THETA, THETA)) % (2 * np.pi)
+    return goal
+
+
+def _pair(rng, bodies, objects, moved, keep_off):
+    """A (start, goal) pair that moves the objects `moved` (the module's steps 1 and 2), every
+    object clear of keep_off's polygons (a teleport's marker)."""
+    start = _rested(rng, bodies, keep_off)
     first, last = rng.choice(moved, 2)  # pick the moved objects the agent starts and ends near
     while True:  # draw the agent's start until it fits
         start[:2] = _near(rng, start[2 + 3 * first : 4 + 3 * first])
         if _fits(start, bodies, keep_off):
             break
     while True:  # draw the goal until it fits and needs each move
-        goal = start.copy()
-        for i in moved:
-            r, phi = R * np.sqrt(rng.uniform()), rng.uniform(0, 2 * np.pi)  # uniform in the disk
-            goal[2 + 3 * i : 4 + 3 * i] += r * np.cos(phi), r * np.sin(phi)
-            if objects[i]["shape"] != "circle":
-                goal[4 + 3 * i] = (goal[4 + 3 * i] + rng.uniform(-THETA, THETA)) % (2 * np.pi)
+        goal = _shifted(rng, start, objects, moved)
         goal[:2] = _near(rng, goal[2 + 3 * last : 4 + 3 * last])
         if _fits(goal, bodies, keep_off) and all(_moves(start, goal, i, objects[i]) for i in moved):
             return start, goal
@@ -247,18 +261,11 @@ def _pair_behind(rng, bodies, objects, moved, keep_off):
     of a moved object and within TELEPORT's cone of straight behind its push (the ray from its
     start centre away from its goal centre); at the goal, the same of a moved object's goal
     footprint and its push. The goal's blocks are drawn first: the push places both agents."""
-    start = _rest(bodies, rng, keep_off)
-    while not _fits(start, bodies, keep_off):  # draw the rest again when float32 moved it off
-        start = _rest(bodies, rng, keep_off)
-    first, last = rng.choice(moved, 2)  # pick the moved objects the agent starts and ends near
+    start = _rested(rng, bodies, keep_off)
+    first, last = rng.choice(moved, 2)  # pick the moved objects the agents sit behind
     foot = _foot(bodies[first], start[2 + 3 * first : 5 + 3 * first], [])
     while True:  # draw the goal and both agents until they fit and the goal needs each move
-        goal = start.copy()
-        for i in moved:
-            r, phi = R * np.sqrt(rng.uniform()), rng.uniform(0, 2 * np.pi)  # uniform in the disk
-            goal[2 + 3 * i : 4 + 3 * i] += r * np.cos(phi), r * np.sin(phi)
-            if objects[i]["shape"] != "circle":
-                goal[4 + 3 * i] = (goal[4 + 3 * i] + rng.uniform(-THETA, THETA)) % (2 * np.pi)
+        goal = _shifted(rng, start, objects, moved)
         foot_goal = _foot(bodies[last], goal[2 + 3 * last : 5 + 3 * last], keep_off)
         pushes = [(goal[2 + 3 * i : 4 + 3 * i] - start[2 + 3 * i : 4 + 3 * i]).astype(np.float64)
                   for i in (first, last)]
