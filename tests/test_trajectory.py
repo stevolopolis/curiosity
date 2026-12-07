@@ -33,6 +33,8 @@ bit.
 - The held-out file: each row holds its own window's terms; its per-stage means are the old
   heldout.jsonl's (each segment's mean, then the segments'), from its rows or, in a file
   converted without rows, from its stage_<term> fields; it takes no other file field.
+- An eval variant's objective and planner reach the eval: under alpha 0 and a 2-step CEM
+  horizon, CEM plans 2 model steps and goal_latent_dist is the visual term alone.
 The world model is a tiny VWorldModel on the CPU (a linear encoder of the frame pooled to 8 x 8,
 a frame-causal linear predictor, the release's straightening term), in eval mode as the loop
 runs it.
@@ -206,15 +208,13 @@ def runs(tmp_path_factory):
 
 
 @contextmanager
-def _workspace(pairs):
-    """The eval's workspace over the pairs in the square world, as online_eval.py builds it:
-    frozen MPC, MAX_ITER replans, CEM's draws from seed 100; the tiny model from seed 0."""
-    plan_ = OmegaConf.merge(OmegaConf.load(CONF / "adajepa_plan_cem_pushobj.yaml"),
-                            {"planner": OmegaConf.load(CONF / "online" / "eval.yaml").planner},
-                            {"planner": {"max_iter": MAX_ITER}})
-    plan_dict = OmegaConf.to_container(plan_)
-    for key in ("defaults", "hydra"):
-        plan_dict.pop(key)
+def _workspace(pairs, **settings):
+    """The eval's workspace over the pairs in the square world, as online_eval.py builds it
+    (_plan_dict; settings over eval.yaml's): frozen MPC, MAX_ITER replans, CEM's draws from seed
+    100; the tiny model from seed 0."""
+    plan_dict = online_eval._plan_dict(OmegaConf.merge(
+        OmegaConf.load(CONF / "online" / "eval.yaml"), {"planner": {"max_iter": MAX_ITER}},
+        settings))
     torch.manual_seed(0)  # the world model's init
     dset = SimpleNamespace(action_dim=2, action_mean=ACTION_MEAN, action_std=ACTION_STD,
                            state_mean=None, state_std=None, proprio_mean=PROPRIO_MEAN,
@@ -716,11 +716,36 @@ def test_the_default_dir_takes_the_default_settings_alone():
     adds cem_* and may change. A recorded eval needs skip_done: its rows end at each success."""
     defaults = OmegaConf.load(Path(online_eval.__file__).parent / "conf/online/eval.yaml")
     assert online_eval._changed(OmegaConf.merge(defaults, {"record_trajectory": True})) == []
-    for k, v in (("seed", 101), ("plan_cfg", "x.yaml"), ("planner", {"max_iter": 30})):
+    for k, v in (("seed", 101), ("plan_cfg", "x.yaml"), ("planner", {"max_iter": 30}),
+                 ("objective", {"alpha": 0})):
         assert online_eval._changed(OmegaConf.merge(defaults, {k: v})) == [k]
     ws = SimpleNamespace(planner=SimpleNamespace(n_taken_actions=1, skip_done=False))
     with pytest.raises(ValueError, match="skip_done"):
         success_eval(ws, 100, record=True)
+
+
+def test_a_variant_sets_the_objective_and_the_cem_horizon(evals):
+    """A variant's objective and planner, merged into plan_cfg's (online_eval.py's _plan_dict),
+    reach the eval: under objective {alpha: 0} and a horizon of 10 env steps, CEM plans 2 model
+    steps, the objective keeps plan_cfg's other keys, and each goal's first goal_latent_dist (its
+    start frame's) is the visual MSE alone, out of reach of alpha 1's."""
+    pairs = evals[0]
+    objective = OmegaConf.to_container(
+        OmegaConf.load(CONF / "adajepa_plan_cem_pushobj.yaml").objective)
+    with _workspace(pairs, objective={"alpha": 0},
+                    planner={"sub_planner": {"horizon": 2 * FRAMESKIP}}) as ws:
+        assert ws.planner.sub_planner.horizon == 2
+        assert ws.cfg_dict["objective"] == {**objective, "alpha": 0}
+        pre = ws.data_preprocessor
+        z0, zg = (ws.wm.encode_obs(pre.transform_obs(o)) for o in (ws.obs_0, ws.obs_g))
+        _, rows = success_eval(ws, 100)
+    table = stack(rows)
+    first = table["step"] == 0
+    goals, dist = table["episode"][first], table["goal_latent_dist"][first, 0]
+    visual = ((z0["visual"] - zg["visual"]) ** 2).mean((1, 2, 3)).numpy()[goals]
+    proprio = ((z0["proprio"] - zg["proprio"]) ** 2).mean((1, 2)).numpy()[goals]
+    assert np.allclose(dist, visual, rtol=1e-3, atol=0)  # allow float32 round-off
+    assert not np.isclose(dist, visual + objective["alpha"] * proprio, rtol=1e-3, atol=0).any()
 
 
 def test_load_steps_reads_the_step_files_alone(tmp_path):
