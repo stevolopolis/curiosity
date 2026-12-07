@@ -36,10 +36,11 @@ and merged like any other change.
   step, to `trajectory/steps<first>-<last>.npz`: about 0.5 GB per 10k steps of a CEM policy with
   CEM's candidates (`record_trajectory`, on by default), about 55 MB for contact, 47 MB of it
   each state's latents (`z_visual`, `z_proprio`, float16, every policy). The last
-  `probe.rows` (100) of every `probe.every` (1,000) loop steps are probe rows (`mapped`): there an
-  exploration CEM also logs the true score map, its score map's plans run in copies of the env
-  over the job's CPUs (`online/env_copies.py`; give the job ~16), and its candidates extended to
-  20 model steps, about 25 MB more per 1,000 steps. A run dir holds
+  `probe.rows` (100) of every `probe.every` (1,000) loop steps are probe rows (`mapped`): there
+  alone a CEM policy logs its score map, and an exploration CEM also the true score map, its
+  score map's plans run in copies of the env over the job's CPUs (`online/env_copies.py`; give
+  the job ~16), and its candidates extended to 20 model steps, about 25 MB more per 1,000
+  steps. A run dir holds
   these npz files, `success/` (`online_eval.py`), `checkpoints/`, its yaml files (`cem.yaml`:
   the exploration CEM's settings), `online_train.log`, `done` and `wandb/`;
   `online/trajectory.py`'s docstring is the format.

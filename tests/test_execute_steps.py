@@ -60,6 +60,7 @@ def _policy(name, k):
     torch.manual_seed(0)  # the world model's init and CEM's draws
     policy = _explorer(name, HORIZON, f"policy.execute_steps={k}", f"policy.warmup={N}")
     policy.contact, policy.calls, policy.chunk = _Stub(), [], 0
+    policy._real = None  # no env copies here: _score_map records the predicted map alone
     plan = policy.cem.plan
 
     def recorded(*args, **kwargs):
@@ -161,9 +162,10 @@ def test_each_chunk_start_still_learns(name, k):
 
 def _recorder(policy, env):
     """A recorder of the policy's CEM calls and maps in env, as online_train.py's: where() the
-    chunk and the agent's proprio."""
+    chunk and the agent's proprio; every row a probe row, so each keeps its map."""
     return CEMRecorder(env, policy.preprocessor, FRAMESKIP,
-                       lambda: (policy.chunk, policy.proprio), clip=policy.arena_clip)
+                       lambda: (policy.chunk, policy.proprio), clip=policy.arena_clip,
+                       probe=lambda step: True)
 
 
 def _plans_map(policy, obs):
@@ -235,8 +237,8 @@ def test_k_outside_the_horizon_or_not_an_int_is_refused(name, k):
 @pytest.fixture(scope="module", params=[2, H], ids=["k2", "kH"])
 def run(request, tmp_path_factory):
     """online_train.py, prederror with H-step plans executing k steps each, in a never-reset
-    square world with the 50 px cap, 11 steps (test_trajectory's tiny model and probe): k and
-    its run dir."""
+    square world with the 50 px cap, 11 steps (test_trajectory's tiny model and probe), the
+    probe rows steps 3, 4, 7, 8 and 11: k and its run dir."""
     k = request.param
     tmp = tmp_path_factory.mktemp(f"execute_steps{k}")
     (tmp / "model").mkdir()
@@ -245,7 +247,7 @@ def run(request, tmp_path_factory):
            "CUDA_VISIBLE_DEVICES": "", "PROBE": str(tmp / "probe.json")}
     overrides = ["policy=prederror", "environment=square", "steps=11", "chunks_per_target=4",
                  "policy.warmup=3", "policy.hidden=16", "max_action=50", "eval.every=null",
-                 HORIZON, f"policy.execute_steps={k}"]
+                 HORIZON, f"policy.execute_steps={k}", "probe.every=4", "probe.rows=2"]
     with open(tmp / "run.log", "w") as log:
         rc = subprocess.run(
             [sys.executable, str(ROOT / "tests" / "test_trajectory.py"),
@@ -271,9 +273,13 @@ def test_a_run_plans_every_k_rows_and_executes_each_plans_first_k_steps(run):
         assert np.array_equal(log["actions"][rows].reshape(-1, 2), executed), r  # unclipped
         path = log["states"][rows, 1:, :2].reshape(-1, 2)  # the agent's
         assert np.abs(log["cem_plan_path"][j][: k * FRAMESKIP] - path).max() < TOL, r
-    maps = log["cem_score_map"]  # every row from the warm-up's end, finite where reachable
-    assert len(maps) == len(log["step"]) - 3 and np.isfinite(maps).any(axis=(1, 2)).all()
+    probes = np.flatnonzero(log["mapped"])[1:]  # steps 4, 7, 8 and 11: step 3 is a warm-up row
+    assert probes.tolist() == [3, 6, 7, 10] and not np.isin(probes, planned).all()
+    maps = log["cem_score_map"]  # each probe row from the warm-up's end, planned or not
+    assert len(maps) == len(probes) and np.isfinite(maps).any(axis=(1, 2)).all()
     assert not np.isinf(maps).any()
+    assert len(log["cem_score_map_true"]) == len(probes)  # the true map on the same rows
+    assert len(log["cem_pos_long"]) == np.isin(probes, planned).sum()  # the planned probe rows'
     estimates = log[LOG_Z_LOSS]  # the head trains at every chunk start
     assert np.isfinite(estimates[:-1]).all() and np.isnan(estimates[-1])
 

@@ -33,8 +33,9 @@ objects; the shapes are a row's):
 - planned () bool: CEM planned at the row's start (not contact play, a warm-up, a random draw or,
   with policy.execute_steps above 1, a later model step of the plan). Training and eval;
 - mapped () bool: the row is a probe row, one of the last probe.rows loop steps of every
-  probe.every (online_train.py's probe; by default 901-1000, 1901-2000, ...), where an
-  exploration CEM also logs cem_score_map_true and the cem_*_long fields. Training, every policy;
+  probe.every (online_train.py's probe; by default 901-1000, 1901-2000, ...), where a CEM policy
+  logs cem_score_map and an exploration CEM also cem_score_map_true and the cem_*_long fields.
+  Training, every policy;
 - goal_latent_dist (frameskip + 1,) float32: per state, the planner's last objective (plan_cfg's
   alpha) between the checkpoint's encoding of the state's frame and of the goal's: the mean
   squared error over the visual latents + alpha x that over the proprio latents, of the float32
@@ -70,13 +71,13 @@ objects; the shapes are a row's):
 - cem_score (iters, samples) float32: minus the loss CEM ranked;
 - cem_plan (T, frameskip * 2) float32: the plan returned, normalized;
 - cem_plan_path (T * frameskip, 2) float32 px: its agent position after each env step;
-- cem_score_map (SCORE_MAP_CELLS, SCORE_MAP_CELLS) float16: per cell of a grid over the env's
-  frame (window_size px; cell [i, j]: row i in y, column j in x, as cem_pos), minus the loss the
-  policy's CEM gives one fixed plan from the row's start, with its objective there
-  (CEMPlanner.record_score_map): the env action held for all T * frameskip env steps (T: the
-  CEM's horizon) that ends the agent's unclipped path (_agent_path, from the agent in states[0])
-  at the cell's centre, projected as CEM's candidates there are (the cap, the arena clip); NaN
-  where the projected plan's path ends outside the cell. Training;
+- cem_score_map (SCORE_MAP_CELLS, SCORE_MAP_CELLS) float16: on a probe row, per cell of a grid
+  over the env's frame (window_size px; cell [i, j]: row i in y, column j in x, as cem_pos),
+  minus the loss the policy's CEM gives one fixed plan from the row's start, with its objective
+  there (CEMPlanner.record_score_map): the env action held for all T * frameskip env steps (T:
+  the CEM's horizon) that ends the agent's unclipped path (_agent_path, from the agent in
+  states[0]) at the cell's centre, projected as CEM's candidates there are (the cap, the arena
+  clip); NaN where the projected plan's path ends outside the cell. Training;
 - cem_score_map_true (SCORE_MAP_CELLS, SCORE_MAP_CELLS) float16: on a probe row of an
   exploration CEM (online/explorers/), per cell, the same plan as cem_score_map's run in a copy of
   the env from the row's start (online/env_copies.py: the agent and blocks' poses and
@@ -102,17 +103,20 @@ objects; the shapes are a row's):
   cem_step_score_long[..., :T].sum(-1) is cem_score up to the rollout's batch shape, and the plan
   is a plain CEM's. Training, exploration CEM but empowerment.
 The other cem_* fields hold the planned rows alone, in order: cem_*[j] is row
-flatnonzero(planned)[j]'s. cem_score_map holds every row the policy acts on with CEM (an
-explorer's after its contact warm-up), whether or not CEM planned there: the table's last rows,
-so cem_score_map[j] is row len(step) - len(cem_score_map) + j's: the planned rows, and with
-policy.execute_steps above 1 the rows of each plan's later model steps too.
-cem_score_map_true holds the probe rows among those, in order, and the cem_*_long fields the
-planned probe rows: cem_*_long[j] is row flatnonzero(mapped & planned)[j]'s, when no probe
-row falls in the warm-up. cem_score_first and cem_score_first_true are the planned rows'
-alone: a row that executes a plan's later model step carries none. Training records them
-unless record_trajectory is off; the eval only with record_trajectory, and never
-cem_score_map, cem_score_first or the probe rows' fields. A file without a planned row
-(contact) has none.
+flatnonzero(planned)[j]'s. cem_score_map holds the probe rows the policy acts on with CEM (an
+explorer's after its contact warm-up), whether or not CEM planned there: the last probe rows, so
+cem_score_map[j] is row m[len(m) - len(cem_score_map) + j]'s, m = flatnonzero(mapped): the probe
+rows among the planned rows, and with policy.execute_steps above 1 those among the rows of each
+plan's later model steps too. cem_score_map_true holds the same rows (a policy with a real
+score: not empowerment's or goal's). The cem_*_long fields hold the probe rows CEM planned, in
+order: cem_*_long[j] is row flatnonzero(mapped & planned)[j]'s. cem_score_first and
+cem_score_first_true are the planned rows' alone: a row that executes a plan's later model step
+carries none. A run recorded before #105 maps every row the policy acts on with CEM: the
+table's last rows, so its cem_score_map[j] is row len(step) - len(cem_score_map) + j's (its
+maps outnumber its probe rows when its CEM rows do, as in every sweep's run; counts alone cannot
+tell a shorter run's format). Training records them unless record_trajectory is off; the eval
+only with record_trajectory, and never cem_score_map, cem_score_first or the probe rows'
+fields. A contact run's files have none.
 
 File fields:
 - held-out: latent_std and latent_erank (stages,) float32, per stage (online/prediction_eval.py's
@@ -249,17 +253,17 @@ class CEMRecorder:
             self._record(step, goal, planned=True, **{k: v[j] for k, v in arrays.items()})
 
     def record_map(self, goals, horizon, project, score, real=None):
-        """With fields, keep each goal's (goals) cem_score_map at where()'s step: of plans of
-        horizon model steps, mapped by project to the ones the env executes (None: as they
-        are), scored by score (CEMPlanner._score); and on a probe row, with real (the policy's
-        _ScorePolicy._real), cem_score_map_true."""
-        if not self.fields:
+        """On a probe row (probing), keep each goal's (goals) cem_score_map at where()'s step: of
+        plans of horizon model steps, mapped by project to the ones the env executes (None: as
+        they are), scored by score (CEMPlanner._score); with real (the policy's
+        _ScorePolicy._real), also cem_score_map_true. Elsewhere it scores nothing."""
+        if not self.probing():  # the maps of probe rows alone
             return
         step, proprio = self.where()
         idx = goals.cpu().numpy()
         start = self._start(proprio, idx, goals.device)
         maps = {"cem_score_map": self._score_map(start, horizon, project, score)}
-        if real is not None and self.probing():
+        if real is not None:
             maps["cem_score_map_true"] = self._score_map(start, horizon, project, real=real)
         maps = {k: v.cpu().numpy().astype(np.float16) for k, v in maps.items()}
         for j, goal in enumerate(idx):
@@ -355,7 +359,7 @@ def latent_columns(z, prefix="z"):
 
 def stack(rows):
     """The rows as one table: each field stacked over the rows that hold it (cem_*: the planned
-    rows; cem_score_map: the rows the policy acts on with CEM)."""
+    rows; cem_score_map: the probe rows the policy acts on with CEM)."""
     keys = dict.fromkeys(k for row in rows for k in row)
     return {k: np.stack([row[k] for row in rows if k in row]) for k in keys}
 

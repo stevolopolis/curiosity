@@ -179,6 +179,7 @@ def test_the_same_seed_draws_the_same_from_its_own_generator():
 @pytest.mark.parametrize("cls", [NoveltyURLBPolicy, *NGU])
 def test_one_draw_per_chunk_feeds_every_score_of_the_chunk(cls):
     policy = _policy(cls)
+    policy._real = None  # no true map: it runs env copies, which this env has none of
     memory = _spy(policy._memory)
     assert type(memory) is _APTMemory and memory.batch == 1024
     nearest, read = memory._nearest, []
@@ -191,7 +192,8 @@ def test_one_draw_per_chunk_feeds_every_score_of_the_chunk(cls):
     env = _env((256.0, 256.0), (0.0, 0.0))
     obs = _obs((256.0, 256.0), (0.0, 0.0))
     policy.cem.recorder = CEMRecorder(env, _preprocessor(), FRAMESKIP,
-                                      lambda: (1, obs["proprio"][None]), clip=False)
+                                      lambda: (1, obs["proprio"][None]), clip=False,
+                                      probe=lambda step: True)  # a probe row: its map
     latents = []
     for i in range(3):
         read.clear()

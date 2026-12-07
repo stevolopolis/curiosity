@@ -14,6 +14,10 @@ cem_score_first_true; _ScorePolicy._real in online/explorers/curiosity.py).
   window's mean, so each error is the change to the next frame: one scored against its own
   frame would be off (the first step's error would be 0).
 - A CEM of more than LONG_HORIZON model steps stores its candidates' first LONG_HORIZON.
+- The recorder scores both maps on a probe row alone, at a chunk start CEM plans and at one
+  that only maps (no CEM call) alike; every record equals that of a run whose every step is a probe
+  row, but for a probe row's fields and the extended candidates: prederror, disagree_ensemble
+  and novelty_urlb.
 The world model is test_score_map's tiny VWorldModel on the CPU, its frames pooled to 8 x 8 by
 the transform; the map is 5 x 5 cells, so the copies run few plans.
 
@@ -233,3 +237,58 @@ def test_a_longer_plans_long_candidates_are_its_first_steps(copies, monkeypatch)
     assert pos.shape[-2] == steps.shape[-1] == LONG_HORIZON
     assert np.array_equal(pos, record["cem_pos"][..., :LONG_HORIZON, :])
     assert np.isfinite(steps).all()
+
+
+def _steps(cls, probe, copies, monkeypatch):
+    """cls's chunks from START at loop steps 1 to 3, each planned with CEM, then map-only calls
+    at steps 4 and 5 (the chunk start's real context, then record_score_map without a plan, as
+    at a chunk that executes a stored plan), the map 5 x 5 cells, under a recorder whose probe
+    rows are probe(step): each step's records, and the step of each map the recorder scored
+    (_score_map)."""
+    monkeypatch.setattr(online.trajectory, "SCORE_MAP_CELLS", CELLS)
+    policy, env, step, records, scored = _policy(cls), _env(), [0], {}, []
+
+    def where():  # the step and the agent's proprio at the chunk start
+        state = env._get_obs()
+        return step[0], np.concatenate([state[:2], state[-2:]])[None]
+
+    recorder = CEMRecorder(env, policy.preprocessor, FRAMESKIP, where, clip=True, probe=probe,
+                           copies=copies)
+    score_map = recorder._score_map
+    recorder._score_map = lambda *a, **k: scored.append(step[0]) or score_map(*a, **k)
+    policy.cem.recorder, state = recorder, env._get_obs()
+    o = {"visual": env._render_frame("rgb_array"),
+         "proprio": np.concatenate([state[:2], state[-2:]])}
+    for step[0] in (1, 2, 3):
+        for _ in range(FRAMESKIP):
+            o = env.step(clip_to_arena(env, policy.act(env, o)))[0]
+        records[step[0]] = recorder.pop()
+    obs_0 = {k: v[None, None] for k, v in o.items()}
+    for step[0] in (4, 5):
+        policy._set_real(o)  # as _plan sets it before the maps
+        policy.cem.record_score_map(obs_0, obs_0, policy._projection(env), real=policy._real)
+        records[step[0]] = recorder.pop()
+    return records, scored
+
+
+@pytest.mark.parametrize("cls", [PredErrorPolicy, EnsembleDisagreePolicy, NoveltyURLBPolicy])
+def test_the_maps_are_scored_on_probe_rows_alone(cls, copies, monkeypatch):
+    """Probe rows at steps 2 and 5: there alone the recorder scores and keeps both maps, at a
+    planned step and at a map-only step alike; elsewhere it scores none. Every record
+    is the one of a run with every step a probe row, but for the fields of a probe row and the
+    extended candidates (cem_*_long), drawn from the CEM's own generator at each probe row."""
+    records, scored = _steps(cls, lambda step: step in (2, 5), copies, monkeypatch)
+    every, _ = _steps(cls, lambda step: True, copies, monkeypatch)
+    assert scored == [2, 2, 5, 5]  # the map and the true map, planned and map-only
+    assert [len(records[s]) for s in range(1, 6)] == [1, 1, 1, 0, 1]
+    for s in (2, 5):
+        assert {"cem_score_map", "cem_score_map_true"} <= set(records[s][0])
+    assert records[2][0]["planned"] and not records[5][0]["planned"]
+    for s in (1, 3):
+        assert records[s][0]["planned"] and "cem_pos" in records[s][0]
+        assert not {"cem_score_map", "cem_score_map_true", "cem_pos_long"} & set(records[s][0])
+    for s in (1, 2, 3, 5):
+        record, full = records[s][0], every[s][0]
+        for key, value in [(k, v) for k, v in record.items() if not k.endswith("_long")]:
+            nan = np.asarray(value).dtype.kind == "f"
+            assert np.array_equal(value, full[key], equal_nan=nan), (s, key)

@@ -200,10 +200,11 @@ def test_a_cells_value_is_its_plans_cem_objective(name, samples, horizon):
     position, velocity = STARTS[1]
     env, obs = _env(position, velocity), _obs(position, velocity)
     policy = _policy(name, None if horizon is None else {"horizon": horizon})
+    policy._real = None  # no true map: it runs env copies, which this env has none of
     cem = policy.cem
     cem.num_samples = samples
     recorder = CEMRecorder(env, _preprocessor(), FRAMESKIP, lambda: (1, obs["proprio"][None]),
-                           clip=True)
+                           clip=True, probe=lambda step: True)  # a probe row: its map
     cem.recorder, scored, real = recorder, [], cem._score
 
     def score(*args, **kwargs):

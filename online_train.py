@@ -18,11 +18,11 @@ The run's logs (online/trajectory.py's format):
   states, actions, contacts, kicks and put-backs, the goal check, whether the row is a probe row
   (probe), the world model's latents of each state's frame, by the model the row ran under (CEM
   planned it with), before the step's update (z_visual, z_proprio), and, with record_trajectory
-  (on by default), where CEM planned, its candidates, their scores, the plan and the score map;
-  an exploration CEM's (online/explorers/) also the plan's first step's predicted and real score
-  and, on a probe row, the true score map, from plans run in copies of the env
-  (online/env_copies.py, over the job's CPUs), and its candidates extended to LONG_HORIZON
-  model steps;
+  (on by default), where CEM planned, its candidates, their scores, the plan and, on a probe
+  row, the score map; an exploration CEM's (online/explorers/) also the plan's first step's
+  predicted and real score and, on a probe row, the true score map, from plans run in copies of
+  the env (online/env_copies.py, over the job's CPUs), and its candidates extended to
+  LONG_HORIZON model steps;
 - cem.yaml: the settings an exploration CEM runs with (its horizon in model steps), also in the
   wandb config under cem;
 - at step 0, every eval.every steps and at the last: heldout/step<k>.npz, the loss terms on each
