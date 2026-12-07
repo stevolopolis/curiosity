@@ -30,8 +30,8 @@ objects; the shapes are a row's):
 - pair () int32: the task's index in its stage's train pairs. Training;
 - reached () bool: the goal is met at the row's end, by the env's own check (eval_state).
   Training and eval;
-- planned () bool: CEM planned the row (not contact play, a warm-up or a random draw). Training
-  and eval;
+- planned () bool: CEM planned at the row's start (not contact play, a warm-up, a random draw or,
+  with policy.execute_steps above 1, a later model step of the plan). Training and eval;
 - mapped () bool: the row is a probe row, one of the last probe.rows loop steps of every
   probe.every (online_train.py's probe; by default 901-1000, 1901-2000, ...), where an
   exploration CEM also logs cem_score_map_true and the cem_*_long fields. Training, every policy;
@@ -96,12 +96,15 @@ objects; the shapes are a row's):
 The other cem_* fields hold the planned rows alone, in order: cem_*[j] is row
 flatnonzero(planned)[j]'s. cem_score_map holds every row the policy acts on with CEM (an
 explorer's after its contact warm-up), whether or not CEM planned there: the table's last rows,
-so cem_score_map[j] is row len(step) - len(cem_score_map) + j's; today these are the planned
-rows. cem_score_map_true and the cem_*_long fields hold the probe rows among those, in order:
-cem_score_map_true[j] is row flatnonzero(mapped & planned)[j]'s, when no probe row falls in the
-warm-up. Training records them unless record_trajectory is off; the eval only with
-record_trajectory, and never cem_score_map, cem_score_first or the probe rows' fields. A file
-without a planned row (contact) has none.
+so cem_score_map[j] is row len(step) - len(cem_score_map) + j's: the planned rows, and with
+policy.execute_steps above 1 the rows of each plan's later model steps too.
+cem_score_map_true holds the probe rows among those, in order, and the cem_*_long fields the
+planned probe rows: cem_*_long[j] is row flatnonzero(mapped & planned)[j]'s, when no probe
+row falls in the warm-up. cem_score_first and cem_score_first_true are the planned rows'
+alone: a row that executes a plan's later model step carries none. Training records them
+unless record_trajectory is off; the eval only with record_trajectory, and never
+cem_score_map, cem_score_first or the probe rows' fields. A file without a planned row
+(contact) has none.
 
 File fields:
 - held-out: latent_std and latent_erank (stages,) float32, per stage (online/prediction_eval.py's

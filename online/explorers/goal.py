@@ -52,6 +52,5 @@ class GoalPolicy(_ChunkPolicy):
             step=self._chunk,
             project=self._project,
         )
-        self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
         self._chunk += 1
-        return actions.detach()[:, :1].cpu()
+        return self._executed(actions)

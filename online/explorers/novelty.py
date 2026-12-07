@@ -111,9 +111,10 @@ class _APTMemory(_Memory):
 
 class NoveltyPolicy(_ScorePolicy):
     """Contact play for the first `warmup` steps, then CEM maximizing the novelty summed over the
-    rollout, replanned from the current frame at each chunk start and warm-started from the
-    unexecuted tail, as GoalPolicy runs it. The novelty is the memory's (_Memory: the k-th
-    distance over the whole memory).
+    rollout, replanned from the current frame once the plan's first execute_steps model steps
+    ran (1: at each chunk start) and warm-started from the unexecuted tail, as GoalPolicy runs
+    it. Every chunk start adds its frame to the memory (_start_chunk). The novelty is the
+    memory's (_Memory: the k-th distance over the whole memory).
     The CEM is the plan config's sub_planner, with policy.cem's keys, its horizon in model steps
     (_score_cem). online_train.py calls observe after every chunk."""
 
@@ -131,12 +132,13 @@ class NoveltyPolicy(_ScorePolicy):
         arena_clip=False,
         max_action=None,
         cem=None,
+        execute_steps=1,
         **kwargs,
     ):
-        super().__init__(wm, preprocessor, frameskip, arena_clip, max_action)
+        super().__init__(wm, preprocessor, frameskip, arena_clip, max_action, execute_steps)
         self.cem, self.reuse_actions = _score_cem(
             _PredictionScoreCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem,
-            score_fn=self._score, seed=seed,
+            execute_steps, score_fn=self._score, seed=seed,
         )
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
         self.k = k
@@ -171,18 +173,17 @@ class NoveltyPolicy(_ScorePolicy):
         """The novelty of each of the real tokens z's (b, m, 1, dim) last horizon: (b, horizon)."""
         return self._memory.novelty(self.wm.visual_only(z[:, -horizon:]).flatten(2), self.k)
 
-    def _plan(self, obs):
-        """Add the chunk-start frame to the memory, then CEM's plan."""
+    def _start_chunk(self, obs):
+        """Add the chunk-start frame to the memory."""
         self._memory.add(obs)
-        self._set_real(obs)
-        obs_0 = {k: v[None, None] for k, v in obs.items()}
-        self.cem.record_score_map(obs_0, obs_0, self._project, real=self._real)  # the maps
+
+    def _plan(self, obs):
+        """CEM's plan from the current frame."""
+        obs_0 = self._score_map(obs)
         actions, _ = self.cem.plan(
             obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project
         )
-        self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
-        self._first = actions.detach()[:, :1].cpu()
-        return self._first
+        return self._executed(actions)
 
 
 class NoveltyURLBPolicy(NoveltyPolicy):

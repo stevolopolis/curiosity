@@ -105,8 +105,9 @@ class _EmpowermentCEM(_PredictionScoreCEM):
 
 class EmpowermentPolicy(_ChunkPolicy):
     """Contact play until sigma^2 is fixed; then CEM maximizing the empowerment summed over
-    the rollout, replanned from the current frame at each chunk start and warm-started from the
-    unexecuted tail, as GoalPolicy runs it, on the actions the env executes (arena_clip). The CEM
+    the rollout, replanned from the current frame once the plan's first execute_steps model
+    steps ran (1: at each chunk start) and warm-started from the unexecuted tail, as GoalPolicy
+    runs it, on the actions the env executes (arena_clip). The CEM
     is the plan config's sub_planner, with policy.cem's keys, its horizon in model steps
     (_score_cem). online_train.py calls observe after every chunk."""
 
@@ -123,11 +124,13 @@ class EmpowermentPolicy(_ChunkPolicy):
         arena_clip=False,
         max_action=None,
         cem=None,
+        execute_steps=1,
         **kwargs,
     ):
-        super().__init__(preprocessor, frameskip, arena_clip, max_action)
+        super().__init__(preprocessor, frameskip, arena_clip, max_action, execute_steps)
         self.cem, self.reuse_actions = _score_cem(
-            _EmpowermentCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem, seed=seed
+            _EmpowermentCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem,
+            execute_steps, seed=seed,
         )
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
         self.wm = wm
@@ -152,7 +155,9 @@ class EmpowermentPolicy(_ChunkPolicy):
         with their actions (the newest is the chunk just executed) and the newest end frame. In
         the warm-up, add its one-step residual to sigma^2's sums. Once `warmup` steps have passed
         and a residual is in, fix sigma^2. The window's newest min(num_hist - 1, len) frames start
-        the next plan's rollout."""
+        the next plan's rollout. An empty buffer also drops the plan's steps left, as the parent
+        does."""
+        super().observe(obs_buffer, act_buffer)
         if obs_buffer:
             obs, act, self._hist = _newest_window(
                 obs_buffer, act_buffer, self.wm.num_hist, self.device
@@ -169,19 +174,22 @@ class EmpowermentPolicy(_ChunkPolicy):
         if self.cem.noise is None and self._step >= self.warmup and self._n:
             self.cem.noise = self._sq / self._n  # the mean squared residual per dim
 
-    def _plan(self, obs):
-        """Set the rollout's real frames before the current one, under the current encoder, then
-        plan from the current frame."""
+    def _score_map(self, obs):
+        """Set the rollout's real frames before the current one, under the current encoder; then
+        _ChunkPolicy's."""
         with torch.no_grad():
             if self._hist is None:
                 self.cem.hist = None
             else:
                 obs_h, act_h = self._hist
                 self.cem.hist = (self.wm.encode_obs(obs_h), act_h)
-        obs_0 = {k: v[None, None] for k, v in obs.items()}
-        self.cem.record_score_map(obs_0, obs_0, self._project)  # record the chunk start's map
+        return super()._score_map(obs)
+
+    def _plan(self, obs):
+        """Plan from the current frame, after its score map (_score_map, which sets the
+        rollout's real frames)."""
+        obs_0 = self._score_map(obs)
         actions, _ = self.cem.plan(
             obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project
         )
-        self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
-        return actions.detach()[:, :1].cpu()
+        return self._executed(actions)

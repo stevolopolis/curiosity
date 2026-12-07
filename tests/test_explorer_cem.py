@@ -50,4 +50,4 @@ def test_the_override_reaches_each_explorers_cem(name):
 def test_an_unknown_key_or_an_off_grid_horizon_is_refused(cem, error):
     with pytest.raises(error, match="policy.cem"):
         _score_cem(_ScoreCEM, _wm(), _preprocessor(), FRAMESKIP, 2 * FRAMESKIP,
-                   "adajepa_plan_cem_pushobj.yaml", cem, score_fn=None)
+                   "adajepa_plan_cem_pushobj.yaml", cem, 1, score_fn=None)

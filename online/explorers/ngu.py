@@ -137,10 +137,9 @@ class NoveltyDisagreePolicy(EnsembleDisagreePolicy):
             self._memory.add(obs)
         return super().act(env, obs)
 
-    def _plan(self, obs):
-        """Add the chunk-start frame to the memory, then the parent's plan."""
+    def _start_chunk(self, obs):
+        """Add the chunk-start frame to the memory."""
         self._memory.add(obs)
-        return super()._plan(obs)
 
     @torch.no_grad()
     def observe(self, obs_buffer, act_buffer):

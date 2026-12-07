@@ -20,7 +20,8 @@ disagree_ensemble's update returns each member's loss (policy/ensemble/member_lo
 For the first `warmup` steps the policy plays contact (contact.yaml's ContactPolicy, the same
 seed); each contact chunk's model action is made from the env actions the loop executes, as the
 loop makes it (model_segment), so the heads learn from the warm-up too. Then it plans with CEM,
-on untrained heads if no transition is in yet.
+on untrained heads if no transition is in yet. It executes each plan's first execute_steps model
+steps before the next; prederror still records and trains at every chunk start.
 In a never-reset world (arena_clip) the plans are projected to the actions the env executes
 (arena_projection), so the heads learn from those. With max_action, they are capped first
 (cap_projection).
@@ -203,15 +204,32 @@ class _WindowScoreCEM(_PredictionScoreCEM):
 class _ScorePolicy(_ChunkPolicy):
     """_ChunkPolicy that plans with an exploration CEM and scores real paths as its CEM scores
     imagined ones: _real, the true score map's (online/trajectory.py's cem_score_map_true), and
-    real_first, the executed first model step's (cem_score_first_true). Subclasses call
-    _set_real(obs) at each chunk start they plan from, before the score map, and keep the plan's
-    executed model step in _first; they implement _real_hist() and _real_scores(z, horizon)."""
+    real_first, the executed first model step's (cem_score_first_true). Every chunk start's
+    score map sets its real context first (_score_map), whether or not CEM plans there, and a
+    plan's first model step is kept in _first (_executed): a chunk that executes a plan's later
+    model step has none. Subclasses implement _real_hist() and _real_scores(z, horizon)."""
 
-    def __init__(self, wm, preprocessor, frameskip, arena_clip=False, max_action=None):
-        super().__init__(preprocessor, frameskip, arena_clip, max_action)
+    def __init__(
+        self, wm, preprocessor, frameskip, arena_clip=False, max_action=None, execute_steps=1
+    ):
+        super().__init__(preprocessor, frameskip, arena_clip, max_action, execute_steps)
         self.wm = wm
         self.device = next(wm.parameters()).device
         self._context, self._first = None, None
+
+    def _score_map(self, obs):
+        """_ChunkPolicy's, with the true map: set the chunk start's real context, then record the
+        maps. A subclass sets its objective's state (hist) before it."""
+        self._set_real(obs)
+        obs_0 = {k: v[None, None] for k, v in obs.items()}
+        self.cem.record_score_map(obs_0, obs_0, self._project, real=self._real)  # the maps
+        return obs_0
+
+    def _executed(self, actions):
+        """_ChunkPolicy's; keep the plan's first model step for real_first."""
+        steps = super()._executed(actions)
+        self._first = steps[:, :1]
+        return steps
 
     def real_first(self, obs):
         """The real score of the model step executed from the last chunk start, if CEM planned
@@ -287,11 +305,12 @@ class _CuriosityPolicy(_ScorePolicy):
         arena_clip=False,
         max_action=None,
         cem=None,
+        execute_steps=1,
         **kwargs,
     ):
-        super().__init__(wm, preprocessor, frameskip, arena_clip, max_action)
+        super().__init__(wm, preprocessor, frameskip, arena_clip, max_action, execute_steps)
         self.cem, self.reuse_actions = _score_cem(
-            _ScoreCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem,
+            _ScoreCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem, execute_steps,
             score_fn=self._score, seed=seed,
         )
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
@@ -328,9 +347,9 @@ class _CuriosityPolicy(_ScorePolicy):
             self._drop_transition()
 
     def observe(self, obs_buffer, act_buffer):
-        """After each chunk: an empty buffer means that the loop put an object back in the
-        chunk just executed, so its frames jump; drop the transition in progress, which
-        would span the jump."""
+        """As the parent does; an empty buffer (a put-back) also drops the transition in
+        progress, which would span the jump."""
+        super().observe(obs_buffer, act_buffer)
         if not obs_buffer:
             self._drop_transition()
         return {}
@@ -368,20 +387,20 @@ class _CuriosityPolicy(_ScorePolicy):
             self._record()
             self._train()
 
+    def _next_step(self, env, obs):
+        """_ChunkPolicy's; the model step is the action of the transition from this chunk
+        start."""
+        step = super()._next_step(env, obs)
+        self._acts.append(step.to(self.device))
+        return step
+
     def _plan(self, obs):
-        """Start the chunk, then CEM's plan from the current frame."""
-        self._start_chunk(obs)
-        self._set_real(obs)
-        obs_0 = {k: v[None, None] for k, v in obs.items()}
-        self.cem.record_score_map(obs_0, obs_0, self._project, real=self._real)  # the maps
+        """CEM's plan from the current frame."""
+        obs_0 = self._score_map(obs)
         actions, _ = self.cem.plan(
             obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project
         )
-        self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
-        action = actions.detach()[:, :1].cpu()
-        self._acts.append(action.to(self.device))
-        self._first = action
-        return action
+        return self._executed(actions)
 
     def _train(self):
         """train_steps Adam steps, each on a batch of the replay (all of it while smaller).
@@ -599,12 +618,13 @@ class EnsembleDisagreePolicy(_ScorePolicy):
         arena_clip=False,
         max_action=None,
         cem=None,
+        execute_steps=1,
         **kwargs,
     ):
-        super().__init__(wm, preprocessor, frameskip, arena_clip, max_action)
+        super().__init__(wm, preprocessor, frameskip, arena_clip, max_action, execute_steps)
         self.cem, self.reuse_actions = _score_cem(
             _WindowScoreCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem,
-            score_fn=self._score, seed=seed,
+            execute_steps, score_fn=self._score, seed=seed,
         )
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
         self.warmup = warmup
@@ -630,27 +650,29 @@ class EnsembleDisagreePolicy(_ScorePolicy):
         self._env_step += 1
         return self.contact.act(env, obs)
 
-    def _plan(self, obs):
-        """CEM's plan, rolled out from the last num_hist real frames."""
+    def _score_map(self, obs):
+        """Set the rollout's real frames, the last num_hist, under the current encoder; then
+        _ChunkPolicy's."""
         self.cem.hist = None
         if self._hist is not None:
             obs_h, act_h = self._hist
             with torch.no_grad():
                 self.cem.hist = (self.wm.encode_obs(obs_h), act_h)  # under the current encoder
-        self._set_real(obs)
-        obs_0 = {k: v[None, None] for k, v in obs.items()}
-        self.cem.record_score_map(obs_0, obs_0, self._project, real=self._real)  # the maps
+        return super()._score_map(obs)
+
+    def _plan(self, obs):
+        """CEM's plan, rolled out from the last num_hist real frames."""
+        obs_0 = self._score_map(obs)
         actions, _ = self.cem.plan(
             obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project
         )
-        self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
-        self._first = actions.detach()[:, :1].cpu()
-        return self._first
+        return self._executed(actions)
 
     def observe(self, obs_buffer, act_buffer):
-        """Keep the newest real transition's window's newest min(num_hist - 1, len) chunk starts,
-        with their actions, to start the next plan's rollout (_newest_window); none with an empty
-        buffer."""
+        """As the parent does; keep the newest real transition's window's newest
+        min(num_hist - 1, len) chunk starts, with their actions, to start the next plan's
+        rollout (_newest_window); none with an empty buffer."""
+        super().observe(obs_buffer, act_buffer)
         self._hist = None
         if obs_buffer:
             self._hist = _newest_window(obs_buffer, act_buffer, self.wm.num_hist, self.device)[2]
@@ -714,11 +736,15 @@ class EnsembleDisagreePolicy(_ScorePolicy):
         return torch.stack([self.wm.visual_only(p).flatten(1) for p in preds]).var(dim=0).mean(-1)
 
 
-def _score_cem(cem_class, wm, preprocessor, frameskip, action_dim, plan_cfg, cem, **kwargs):
+def _score_cem(
+    cem_class, wm, preprocessor, frameskip, action_dim, plan_cfg, cem, execute_steps, **kwargs
+):
     """The plan config's sub_planner, with the keys cem (policy.cem) overrides, as a cem_class
     (kwargs: its own, e.g. score_fn), with its horizon in model steps, and the config's
     reuse_actions. The horizon is in env steps, as the sub_planner's: a multiple of frameskip.
-    A key the sub_planner lacks raises KeyError; another horizon, ValueError."""
+    A key the sub_planner lacks raises KeyError; another horizon, ValueError; so does an
+    execute_steps (policy.execute_steps) other than an int from 1 to the horizon in model
+    steps."""
     path = Path(__file__).resolve().parents[2] / "conf" / plan_cfg
     plan = OmegaConf.load(path).planner
     sub = OmegaConf.to_container(plan.sub_planner)
@@ -732,6 +758,9 @@ def _score_cem(cem_class, wm, preprocessor, frameskip, action_dim, plan_cfg, cem
         raise ValueError(f"policy.cem.horizon: {sub['horizon']} env steps, not a multiple of "
                          f"frameskip ({frameskip})")
     sub["horizon"] //= frameskip  # env steps -> model steps, as GoalPolicy gets it
+    if type(execute_steps) is not int or not 1 <= execute_steps <= sub["horizon"]:
+        raise ValueError(f"policy.execute_steps: {execute_steps}, not an int from 1 to the CEM's "
+                         f"horizon in model steps ({sub['horizon']})")
     planner = cem_class(
         wm=wm,
         action_dim=action_dim,

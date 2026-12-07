@@ -88,6 +88,10 @@ and merged like any other change.
       `+policy.cem.var_scale=4`; the eval's CEM keeps the plan config's. `_ScorePolicy`, their
       base and novelty's, scores real paths as its CEM scores imagined ones (`_real`): the true
       score map's and the executed first step's.
+      `policy.execute_steps=k` executes each plan's first k model steps, then replans (after a
+      jump or a put-back, at once): 1, the default, replans every chunk; the horizon in model
+      steps (`horizon / frameskip`), the most, executes the whole plan. Novelty's memory and
+      prederror's head still update at every chunk start.
     - `empowerment.py`: `EmpowermentPolicy`, CEM maximizing the model's empowerment summed over
       the rollout: per step, the Gaussian-channel capacity from the action to the predicted next
       token, by water-filling on its exact Jacobian, under the warm-up's one-step error as
