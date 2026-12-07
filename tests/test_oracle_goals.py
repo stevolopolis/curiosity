@@ -500,6 +500,47 @@ def test_goal_set_picks_the_oracle_pairs(tmp_path, monkeypatch):
             assert s == 0 and pairs == want
 
 
+def test_a_run_from_before_a_goal_set_is_scored_on_the_checkouts_file(tmp_path, monkeypatch):
+    """online_eval.py's workspace (its model and envs stubbed), goal_set=oracle_long: a run whose
+    saved environment lacks oracle_long_goals plans the pairs of the file the checkout's yaml of
+    its environment names; a run whose saved environment names a file keeps its own; and a goal
+    set neither names (oracle_short) fails, saying so."""
+    cfg = OmegaConf.load(ENV_DIR / "square.yaml")
+    contact = load(cfg, "goals")["stages"][0]["eval"]
+    for key in ("oracle_long_goals", "oracle_short_goals"):  # a run saved before the oracle goals
+        cfg.pop(key, None)
+    (tmp_path / "theirs").mkdir()
+    (tmp_path / "mine").mkdir()
+    theirs = _oracle_file(tmp_path / "theirs", cfg, contact[::-1])  # the checkout's: reversed
+    mine = _oracle_file(tmp_path / "mine", cfg, contact[1:] + contact[:1])  # the run's: rotated
+    theirs_pairs, mine_pairs = (load({"file": f}, "file")["stages"][0]["eval"]
+                                for f in (theirs, mine))
+    assert theirs_pairs != mine_pairs
+    OmegaConf.save(OmegaConf.merge(cfg, {"oracle_long_goals": theirs}), tmp_path / "square.yaml")
+    monkeypatch.setattr(online_eval, "ENV_DIR", tmp_path)  # the checkout's yaml of the run's env
+    run = tmp_path / "run"
+    (run / "checkpoints").mkdir(parents=True)
+    (run / "checkpoints" / "model_step0.pth").write_bytes(b"")
+    OmegaConf.save(OmegaConf.create(MODEL_CFG), run / "hydra.yaml")
+    monkeypatch.setattr(online_eval, "load_model", lambda *a, **k: SimpleNamespace(eval=int))
+    monkeypatch.setattr(online_eval, "SubprocVectorEnv", lambda fns: SimpleNamespace(close=int))
+    monkeypatch.setattr(online_eval, "make_workspace", lambda plan, wm, dset, envs, model_cfg,
+                        pairs, world, seed: pairs)
+    defaults = OmegaConf.load(ROOT / "conf" / "online" / "eval.yaml")
+    settings = OmegaConf.merge(defaults, {"goal_set": "oracle_long"})
+    before = OmegaConf.create({"environment": cfg, "steps": RUN.steps})
+    with online_eval._workspace(settings, run, before, 0) as (pairs, s):
+        assert pairs == theirs_pairs and "oracle_long_goals" not in before.environment
+    own = OmegaConf.create({"environment": OmegaConf.merge(cfg, {"oracle_long_goals": mine}),
+                            "steps": RUN.steps})
+    with online_eval._workspace(settings, run, own, 0) as (pairs, s):
+        assert pairs == mine_pairs
+    settings = OmegaConf.merge(defaults, {"goal_set": "oracle_short"})
+    with pytest.raises(ValueError, match="square has no oracle_short_goals: neither"):
+        with online_eval._workspace(settings, run, before, 0):
+            pass
+
+
 def test_goal_set_needs_a_variant_and_is_saved_with_it(tmp_path):
     """online_eval.py (step=null, the table alone) refuses goal_set=oracle_long without a variant,
     and saves it in the variant's config.yaml with one; a contact variant's config.yaml from before

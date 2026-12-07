@@ -19,7 +19,9 @@ eval pairs: contact (the default), the environment's goals file's; oracle_short 
 its oracle_short_goals and oracle_long_goals files' (online/collect_oracle_goals.py), under the
 variants oracle-short-goals and oracle-long-goals. A launch scores a checkpoint on the contact
 and the short oracle goals with two calls, step=<k>, then step=<k> goal_set=oracle_short
-variant=oracle-short-goals. A new result of
+variant=oracle-short-goals. A run saved before a goal set (its saved environment lacks the
+set's key) is scored on the file the checkout's yaml of its environment names; that key alone
+is read from the checkout. A new result of
 the default settings is also logged into the training's wandb run, while it trains or after: the
 success rate on the stage's goals (success/stage<k>), at its step, as one more writer in wandb's
 shared mode. Not when WANDB_MODE is disabled or offline, or the run did not log online. Then it
@@ -50,7 +52,7 @@ import wandb
 from omegaconf import OmegaConf
 
 from env.venv import SubprocVectorEnv
-from online.environment import load, stage, stage_world, validate
+from online.environment import ENV_DIR, load, stage, stage_world, validate
 from online.success_eval import (
     compare_to_step0, make_workspace, replay_goal_latent_dist, success_eval
 )
@@ -63,6 +65,21 @@ POLL_S = 30  # watch: seconds between looks at the run dir
 VARIANT_KEYS = ("seed", "plan_cfg", "planner", "record_trajectory")  # a variant's config.yaml
 GOAL_SETS = {"contact": "goals", "oracle_long": "oracle_long_goals",  # goal_set: the env's part
              "oracle_short": "oracle_short_goals"}
+
+
+def _goals_file(env_cfg, part):
+    """The name of the environment's goals file of a part: the run's saved environment's, or,
+    when it lacks the part (a run saved before the oracle goals, PR #106), the one the
+    checkout's yaml of that environment names. That one key alone is read from the checkout:
+    the world and every other part stay the run's own."""
+    if env_cfg.get(part) is not None:
+        return env_cfg[part]
+    path = ENV_DIR / f"{env_cfg.name}.yaml"
+    name = OmegaConf.load(path).get(part) if path.exists() else None
+    if name is None:
+        raise ValueError(f"{env_cfg.name} has no {part}: neither the run's saved environment "
+                         f"nor {path} names one")
+    return name
 
 
 @contextmanager
@@ -85,7 +102,8 @@ def _workspace(settings, run_dir, run_cfg, step):
         plan_dict.pop(key)
     env_cfg = run_cfg.environment
     s = stage(env_cfg.curriculum, step, run_cfg.steps)
-    pairs = load(env_cfg, GOAL_SETS[settings.get("goal_set", "contact")])["stages"][s]["eval"]
+    part = GOAL_SETS[settings.get("goal_set", "contact")]
+    pairs = load({part: _goals_file(env_cfg, part)}, part)["stages"][s]["eval"]
     envs = SubprocVectorEnv(
         [
             lambda: gym.make(model_cfg.env.name, *model_cfg.env.args, **model_cfg.env.kwargs)

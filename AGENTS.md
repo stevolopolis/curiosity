@@ -62,7 +62,10 @@ and merged like any other change.
   beside those settings (`config.yaml`); other settings under the same name are refused.
   `goal_set` picks the eval pairs: `contact` (the default), the environment's `goals` file's;
   `oracle_short`, its `oracle_short_goals` file's, under `variant=oracle-short-goals`;
-  `oracle_long`, its `oracle_long_goals` file's, under `variant=oracle-long-goals`. A launch
+  `oracle_long`, its `oracle_long_goals` file's, under `variant=oracle-long-goals`.
+  A run saved before a goal set (its saved environment lacks the set's key) is scored on the
+  file the checkout's yaml of its environment names; that key alone is read from the checkout,
+  the world stays the run's. A launch
   scores a checkpoint on the contact and the short oracle goals with two calls: `step=<k>`,
   then `step=<k> goal_set=oracle_short variant=oracle-short-goals`. With `step=null` it prints
   the run's table:
