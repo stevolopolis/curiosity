@@ -53,17 +53,19 @@ its own stream, default_rng([seed, stage, kind, part]):
    files. --parts plays a span of a kind's parts, so a kind the oracle seldom reaches is
    played by several jobs at once. A kind short after MAX_PARTS parts raises.
 5. oracle_short, three changes. A pair is kept when the oracle reaches it within 5 replans (the
-   plays without the teleport keep 16: at 5, another CEM seed misses about 6 in 10 of the
-   reached pairs, teleport or not, so the tag would say little of the teleport; the summary's
-   reached_without_teleport_within_replans counts those reached within 5). The agent sits behind
-   the push at both ends
-   (_pair_behind): at the start, at TELEPORT's agent distance (15-40 px) from the footprint of
-   an object the pair moves and within TELEPORT's cone (60 deg) of straight behind its push,
-   the ray from its start centre away from its goal centre; at the goal, the same of its goal
-   footprint. No pair moves two objects: the pairs split evenly over the objects
+   plays without the teleport keep 16: at 5, another CEM seed misses about half of the reached
+   pairs, teleport or not, so the tag would say little of the teleport; the summary's
+   reached_without_teleport_within_replans counts those reached within 5). The agent sits
+   behind the push at both ends (_pair_behind): at the start, at TELEPORT's agent distance
+   (15-40 px) from the footprint of an object the pair moves and within TELEPORT's cone (60
+   deg) of straight behind its push, the ray from its start centre away from its goal centre;
+   at the goal, the same of its goal footprint; a rest that places no such pair in TRIES goals
+   is drawn again. No pair moves two objects: the pairs split evenly over the objects
    (square_circle: 75 the square, 75 the circle). The shift, the turn, the rest, the eval's
    tolerance and the teleport pairs' recipe are the long set's. Its parts draw from streams of
-   their own, default_rng([seed, stage, kind, part, 1]).
+   their own, default_rng([seed, stage, kind, part, 1]). SETS holds the two recipes: replans;
+   behind, the agent's rule (_pair_behind, else _pair); all_move, whether a kind moves every
+   object of several; stream, what ends the parts' seed streams.
 
 Writes conf/online/environment/<name>.<set>.goals.json, {"stages": [{"eval": [{"start",
 "goal"}, ...], "eval_tags": [{"moved": [the objects whose goal pose is not their start pose],
@@ -118,14 +120,11 @@ R_AGENT = 150.0  # bound the agent: px from a moved object's centre, at the star
 PART = 50  # pairs a part draws and plays as one batch
 MAX_PARTS = 100  # parts before a kind gives up
 NO_TELEPORT = 3  # the oracle's plays without the teleport, a CEM seed each, behind a pair's tag
-SETS = {  # a goal set's recipe: the oracle's replans to reach a pair; whether the agent sits
-    # behind the push (_pair_behind) or near the object (_pair); whether a kind moves every
-    # object of several; and what ends its parts' seed streams
+SETS = {  # hold each goal set's recipe (the module's step 5 names the four entries)
     "oracle_long": {"replans": REPLANS, "behind": False, "all_move": True, "stream": []},
-    "oracle_short": {"replans": 5, "behind": True, "all_move": False, "stream": [1]},  # 25 env
-    # steps, the CEM horizon: a goal one planning horizon away, as the contact goals'
+    "oracle_short": {"replans": 5, "behind": True, "all_move": False, "stream": [1]},
 }
-TRIES = 500  # draws of an agent behind a push before the pair is drawn again
+TRIES = 500  # draws of an agent behind a push, and of a goal from a rest, before a new draw
 TELEPORT = {  # the teleport pairs' recipe (PR #107's tight-behind), px and deg
     "start_r": 100.0,  # the start block's centre: uniform in this disk about the marker
     "agent": [float(AGENT_RADIUS), 40.0],  # the agent's distance from the block's footprint
@@ -260,28 +259,31 @@ def _pair_behind(rng, bodies, objects, moved, keep_off):
     the push at both ends. At the start it sits at TELEPORT's agent distance from the footprint
     of a moved object and within TELEPORT's cone of straight behind its push (the ray from its
     start centre away from its goal centre); at the goal, the same of a moved object's goal
-    footprint and its push. The goal's blocks are drawn first: the push places both agents."""
-    start = _rested(rng, bodies, keep_off)
-    first, last = rng.choice(moved, 2)  # pick the moved objects the agents sit behind
-    foot = _foot(bodies[first], start[2 + 3 * first : 5 + 3 * first], [])
-    while True:  # draw the goal and both agents until they fit and the goal needs each move
-        goal = _shifted(rng, start, objects, moved)
-        foot_goal = _foot(bodies[last], goal[2 + 3 * last : 5 + 3 * last], keep_off)
-        pushes = [(goal[2 + 3 * i : 4 + 3 * i] - start[2 + 3 * i : 4 + 3 * i]).astype(np.float64)
-                  for i in (first, last)]
-        if foot_goal is None or min(np.linalg.norm(push) for push in pushes) == 0:
-            continue
-        rays = [-push / np.linalg.norm(push) for push in pushes]  # point back along each push
-        centres = (start[2 + 3 * first : 4 + 3 * first], goal[2 + 3 * last : 4 + 3 * last])
-        agents = [_beside(rng, f, c.astype(np.float64), ray, TRIES)
-                  for f, c, ray in zip((foot, foot_goal), centres, rays)]
-        if agents[0] is None or agents[1] is None:
-            continue
-        begin = start.copy()
-        begin[:2], goal[:2] = agents
-        if (_fits(begin, bodies, keep_off) and _fits(goal, bodies, keep_off)
-                and all(_moves(begin, goal, i, objects[i]) for i in moved)):
-            return begin, goal
+    footprint and its push. The goal's blocks are drawn first: the push places both agents. A
+    rest that places no pair in TRIES goals (an object boxed in, no room behind its pushes) is
+    drawn again."""
+    while True:  # draw a rest until one of TRIES goals from it places a pair
+        start = _rested(rng, bodies, keep_off)
+        first, last = rng.choice(moved, 2)  # pick the moved objects the agents sit behind
+        foot = _foot(bodies[first], start[2 + 3 * first : 5 + 3 * first], [])
+        for _ in range(TRIES):  # draw a goal and both agents: they fit, the goal needs each move
+            goal = _shifted(rng, start, objects, moved)
+            foot_goal = _foot(bodies[last], goal[2 + 3 * last : 5 + 3 * last], keep_off)
+            pushes = [(goal[2 + 3 * i : 4 + 3 * i]
+                       - start[2 + 3 * i : 4 + 3 * i]).astype(np.float64) for i in (first, last)]
+            if foot_goal is None or min(np.linalg.norm(push) for push in pushes) == 0:
+                continue
+            rays = [-push / np.linalg.norm(push) for push in pushes]  # point back along a push
+            centres = (start[2 + 3 * first : 4 + 3 * first], goal[2 + 3 * last : 4 + 3 * last])
+            agents = [_beside(rng, f, c.astype(np.float64), ray, TRIES)
+                      for f, c, ray in zip((foot, foot_goal), centres, rays)]
+            if agents[0] is None or agents[1] is None:
+                continue
+            begin = start.copy()
+            begin[:2], goal[:2] = agents
+            if (_fits(begin, bodies, keep_off) and _fits(goal, bodies, keep_off)
+                    and all(_moves(begin, goal, i, objects[i]) for i in moved)):
+                return begin, goal
 
 
 def _teleport_pair(rng, body, obj, teleport):
