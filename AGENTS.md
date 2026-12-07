@@ -120,8 +120,9 @@ and merged like any other change.
   - `collect_oracle_goals.py`: writes an environment's oracle goals: per stage, 150 eval pairs
     drawn at random and kept when the oracle (`OracleMPC`) reaches them within 80 env steps, with
     their tags; and the oracle's plays, in the eval's success format, to
-    `eval_outputs/oracle_goals/<env>/`: `parts/`, every pair it tried, 50 a file, and
-    `success/stage<k>.npz`, the kept pairs.
+    `eval_outputs/oracle_goals/<env>/`: `parts/`, every pair it tried, 50 a file (and, in a
+    world with a teleport, the reached pairs' plays without it), and `success/stage<k>.npz`,
+    the kept pairs.
   - `stream.py`: the stream's targets, drawn from the environment's train goals, and the
     held-out segments' replay.
   - `prediction_eval.py`: the world model's loss terms on the update buffer (without the frozen
@@ -292,7 +293,8 @@ oracle_goals: square.oracle.goals.json  # per stage: eval pairs drawn at random,
   [[x, y], ...]}` in env units; the held-out losses replay them.
 - `oracle_goals`: `{"stages": [{"eval": [...], "eval_tags": [...]}]}`, each pair as the goals
   file's, each tag `{"moved": [<the objects whose goal pose is not their start pose>],
-  "teleport": <bool: only the world's teleport reaches the goal>}`. The contact collector's
+  "teleport": <bool: the oracle reaches the goal with the world's teleport and, on 3 CEM
+  seeds, never without it>}`. The contact collector's
   goals favour the contact arm; no policy draws these. `online_eval.py`'s goals under
   `goal_set=oracle`.
 - `validate` asks each object for known fields (`shape`, `kick`) and a kick for p in (0, 1]
@@ -336,7 +338,14 @@ oracle_goals: square.oracle.goals.json  # per stage: eval pairs drawn at random,
   seldom reaches a pair whose agent is far from them. The 150 pairs split evenly over the sets
   of objects that move (square_circle: 50 the square alone, 50 the circle alone, 50 both). A
   pair is kept when the eval's MPC with the simulator as the model reaches it within 16 replans
-  (80 env steps, 20 under the eval's 100). A kind's pairs are tried in parts of 50, each from
+  (80 env steps, 20 under the eval's 100). In a world with a teleport (square_teleport), no
+  object starts or ends on the marker, and 50 of the 150 are teleport pairs, the last kind,
+  drawn by the recipe in the sampler's `TELEPORT`: the block starts within 100 px of the
+  marker, the agent beside it (15 to 40 px from its footprint) and behind it as the marker
+  sees it (within 60°); the goal has the block within 10 px of where the teleport lands it,
+  turned at most 10°, the agent beside it. There the oracle plays each pair it reached again
+  without the teleport, on 3 CEM seeds: the pair's tag is `teleport: true` when none reaches
+  it, and a teleport pair is kept only then. A kind's pairs are tried in parts of 50, each from
   its own seed stream and kept on disk, so `--kind <k>` plays one kind as a job of its own (in
   parallel, or carried on by a second job), and the run without it plays what is missing and
   writes the files:

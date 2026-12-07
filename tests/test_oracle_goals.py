@@ -1,5 +1,6 @@
-"""The oracle goals: online/collect_oracle_goals.py's kinds, goal bounds, acceptance and tags, and
-online_eval.py's goal_set (the standard's checks of the part are in test_environment.py).
+"""The oracle goals: online/collect_oracle_goals.py's kinds, goal bounds, teleport pairs,
+acceptance and tags, and online_eval.py's goal_set (the standard's checks of the part are in
+test_environment.py).
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -13,11 +14,13 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from omegaconf import OmegaConf
-from shapely.geometry import Polygon
+from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
 import online_eval
+from env.pusht.pusht_env import marker_box
 from env.pusht.pusht_wrapper import PushTWrapper
+from online.collect import _pose_xy
 from online import collect_oracle_goals as C
 from online.environment import (
     ENV_DIR, block_polygons, check_state, load, stage_world, validate, write,
@@ -59,8 +62,11 @@ def _model(tmp_path):
 
 def test_the_kinds_split_150_pairs_evenly_over_the_moved_objects():
     """square: 150 pairs move the block; square_circle: 50 the square alone, 50 the circle alone
-    (100 with one object fixed), 50 both."""
+    (100 with one object fixed), 50 both; square_teleport: 100 move the block, 50 are teleport
+    pairs."""
     assert C._kinds(1) == [{"moved": [0], "n": 150}]
+    assert C._kinds(1, True) == [{"moved": [0], "n": 100},
+                                 {"moved": [0], "n": 50, "teleport": True}]
     assert C._kinds(2) == [{"moved": [0], "n": 50}, {"moved": [1], "n": 50},
                            {"moved": [0, 1], "n": 50}]
 
@@ -108,6 +114,40 @@ def test_a_goal_keeps_its_bounds(name):
     assert picks == ({(0, 0), (0, 1), (1, 0), (1, 1)} if name == "square_circle" else set())
 
 
+def test_a_teleport_pair_follows_its_recipe():
+    """square_teleport's teleport pairs, by TELEPORT: the block starts within start_r px of the
+    marker and off its square, the agent 15 to 40 px from its footprint and within the cone of
+    the ray from the marker through it; at the goal the block lies within goal_r px of `to`,
+    turned within `turn`, the agent 15 to 40 px from its footprint, on any side (some over 150
+    deg from that ray); both states pass check_state. The draws fill the bounds (over 0.9 of
+    each)."""
+    cfg, world, (body,) = _world("square_teleport")
+    env = PushTWrapper(with_velocity=True)
+    env.update_env(world)
+    marker, to = np.array(world["teleport"]["marker"]), np.array(world["teleport"]["to"])
+    rng, recipe = np.random.default_rng(0), C.TELEPORT
+    starts, ends, turns, gaps, cones, sides = [], [], [], [], [], []
+    for _ in range(DRAWS):
+        start, goal = C._teleport_pair(rng, body, world["objects"][0], world["teleport"])
+        feet = [Polygon(_pose_xy(body, *state[2:5])) for state in (start, goal)]
+        assert not feet[0].intersects(marker_box(marker))
+        starts.append(np.linalg.norm(start[2:4] - marker))
+        ends.append(np.linalg.norm(goal[2:4] - to))
+        turns.append(np.degrees(_turn(start[4], goal[4])))
+        gaps.append([foot.distance(Point(state[:2])) for foot, state in zip(feet, (start, goal))])
+        ray = start[2:4] - marker
+        for state, angles in ((start, cones), (goal, sides)):  # the agent as its block sees it
+            v = state[:2] - state[2:4]
+            angles.append(np.degrees(np.arccos(ray @ v / np.linalg.norm(ray) / np.linalg.norm(v))))
+        check_state(env, cfg, "start", start)
+        check_state(env, cfg, "goal", goal)
+    for values, bound in ((starts, recipe["start_r"]), (ends, recipe["goal_r"]),
+                          (turns, recipe["turn"]), (cones, recipe["cone"]),
+                          (np.max(gaps, 1), recipe["agent"][1])):
+        assert bound * 0.9 < max(values) <= bound + 0.01  # px, deg: float32 round-off
+    assert np.min(gaps) >= recipe["agent"][0] - 0.01 and max(sides) > 150
+
+
 def test_a_fixed_object_keeps_its_start_pose():
     """In square_circle, an object outside the kind's moved set has its goal pose bit for bit its
     start's."""
@@ -144,16 +184,34 @@ def test_a_pair_is_kept_when_eval_state_meets_it_within_16_replans(tmp_path):
 REACHED = []  # the starts of the pairs the faked oracle reached
 
 
-def _fake_attempt(mpc, make, world, pairs, cem_seed):
-    """The oracle's batch, faked: two pairs of every three reached at their first replan (34 of a
-    part's 50), each play the agent at rest for one replan."""
+BARE = []  # the CEM seeds of the faked oracle's calls in square_teleport without its teleport
+
+
+def _at_rest(make, world, pairs):
+    """Each pair's play with the agent at rest for one replan: the actions and final states."""
     env = make()
     env.update_env(world)
     actions = [np.zeros((5, 2), np.float32) for _ in pairs]  # relative: the agent stays
-    finals = [env.rollout(0, start, a)[1][-1] for (start, _), a in zip(pairs, actions)]
+    return actions, [env.rollout(0, start, a)[1][-1] for (start, _), a in zip(pairs, actions)]
+
+
+def _fake_attempt(mpc, make, world, pairs, cem_seed):
+    """The oracle's batch, faked: two pairs of every three reached at their first replan (34 of a
+    part's 50), each play the agent at rest for one replan."""
     hits = [0 if k % 3 < 2 else None for k in range(len(pairs))]
     REACHED.extend(start.tobytes() for (start, _), hit in zip(pairs, hits) if hit is not None)
-    return hits, actions, finals
+    return hits, *_at_rest(make, world, pairs)
+
+
+def _fake_teleport_attempt(mpc, make, world, pairs, cem_seed):
+    """The oracle's batch in square_teleport, faked: with the teleport, _fake_attempt's; without
+    it, the c-th such call reaches every fourth pair from pair c % 3, so a part's three calls
+    leave its reached pairs 3, 7, 11, ... unreached."""
+    if "teleport" in world:
+        return _fake_attempt(mpc, make, world, pairs, cem_seed)
+    BARE.append(cem_seed)
+    hits = [0 if k % 4 == (len(BARE) - 1) % 3 else None for k in range(len(pairs))]
+    return hits, *_at_rest(make, world, pairs)
 
 
 def test_the_tags_match_the_kept_pairs(tmp_path, monkeypatch):
@@ -190,6 +248,46 @@ def test_the_tags_match_the_kept_pairs(tmp_path, monkeypatch):
     validate(cfg, RUN.steps, RUN.chunks_per_target)
 
 
+def test_a_teleport_tag_says_no_play_without_the_teleport_reached_the_pair(tmp_path, monkeypatch):
+    """collect on square_teleport, its oracle faked: a part's reached pairs are played again
+    without the teleport, three CEM seeds; a pair is tagged teleport when none of the three
+    reached it (every fourth of a part's reached pairs, by the fake). The 100 pairs that move
+    the block keep every reached pair, tagged or not; the 50 teleport pairs, the recipe's (the
+    block from near the marker to its landing), keep the tagged alone. No pair's block rests on
+    the marker, at its start or its goal. The summary counts,
+    per kind, the reached pairs each play without the teleport reached, and the pairs tagged;
+    the file passes validate."""
+    monkeypatch.setattr(C, "_attempt", _fake_teleport_attempt)
+    BARE.clear()
+    cfg, world, (body,) = _world("square_teleport")
+    mpc, make, _ = C._planner(_model(tmp_path), 2)
+    stages, plays, summaries = C.collect(cfg, mpc, make, 0, tmp_path / "out", lambda line: None)
+    tags = [t["teleport"] for t in stages[0]["eval_tags"]]
+    part = ([False] * 3 + [True]) * 8 + [False] * 2  # a part's 34 reached pairs
+    assert tags[:100] == (part * 3)[:100] and tags[100:] == [True] * 50
+    assert all(t["moved"] == [0] for t in stages[0]["eval_tags"])
+    box = marker_box(world["teleport"]["marker"])
+    for pair in stages[0]["eval"]:
+        assert pair["start"].tobytes() in REACHED
+        for state in (pair["start"], pair["goal"]):
+            assert not Polygon(_pose_xy(body, *state[2:5])).intersects(box)
+    marker, to = (np.array(world["teleport"][k]) for k in ("marker", "to"))
+    for pair in stages[0]["eval"][100:]:
+        assert np.linalg.norm(pair["start"][2:4] - marker) <= C.TELEPORT["start_r"] + 0.01
+        assert np.linalg.norm(pair["goal"][2:4] - to) <= C.TELEPORT["goal_r"] + 0.01
+    assert len(set(BARE)) == len(BARE) == 3 * (3 + 7)  # three seeds a part, each its own
+    kinds = [{k: v for k, v in kind.items() if k not in ("moved", "n")}
+             for kind in summaries[0]["kinds"]]
+    assert kinds == [
+        {"parts": 3, "tried": 150, "reached": 102, "reached_without_teleport": [27, 27, 24]},
+        {"teleport": True, "parts": 7, "tried": 350, "reached": 238,
+         "reached_without_teleport": [63, 63, 56]}]
+    assert summaries[0]["teleport"] == 74 and len(plays[0][1]) == 150
+    write(tmp_path / "oracle.json", {"stages": stages})
+    cfg.oracle_goals = str(tmp_path / "oracle.json")  # absolute: read in place of one beside it
+    validate(cfg, RUN.steps, RUN.chunks_per_target)
+
+
 def _replayed(*args):
     raise AssertionError("a part on disk was played again")
 
@@ -216,7 +314,7 @@ def test_a_kind_is_its_parts_alone(tmp_path, monkeypatch):
 
 def _oracle_file(tmp_path, cfg, pairs):
     """An oracle goals file of the pairs (one stage), tagged: its path."""
-    tags = [C._tag(np.array(p["start"]), np.array(p["goal"]), len(cfg.setup.objects))
+    tags = [C._tag(np.array(p["start"]), np.array(p["goal"]), len(cfg.setup.objects), False)
             for p in pairs]
     write(tmp_path / "oracle.json", {"stages": [{"eval": pairs, "eval_tags": tags}]})
     return str(tmp_path / "oracle.json")
