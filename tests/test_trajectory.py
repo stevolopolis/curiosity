@@ -11,6 +11,9 @@ bit.
   - contact play in square_circle_kick (kicks; never reset, where it puts the circle back once,
     and per task) and in square_growing (three grows): every column in its dtype and shape;
     put_backs are put_back's shifts;
+  - prederror with a checkpoint every step, its lrs raised: each row's latents (z_visual,
+    z_proprio) are its frames encoded by the checkpoint before its step, the model the row ran
+    under, in float16, not by its step's own, after the update;
   - prederror and novelty_urlb, each with probe rows at steps 4 and 8 (probe.every 4, rows 1)
     and without: every field of the run without them is the same, but mapped, and so are its
     held-out files and checkpoints; a probe row holds its true map, NaN where its map is, and
@@ -23,7 +26,8 @@ bit.
 - The eval: a recorded eval scores every goal as the unrecorded one does, bit for bit, with the
   same rows but cem_*; each goal's rows stop at its success replan, where reached agrees with its
   success; each row's plan path starts from its states[0], the first replan's after prepare's
-  physics step (the starts move); the success file holds it all.
+  physics step (the starts move); the success file holds it all. Each state's and the goal's
+  latents (z_*, float16) recompute goal_latent_dist within their round-off.
 - Each training run and the eval replay from their starts, prepare(seed, start), bit for bit:
   states, contacts, kicks and put_backs.
 - The held-out file: each row holds its own window's terms; its per-stage means are the old
@@ -83,7 +87,7 @@ from online.trajectory import (
     success_path,
 )
 from online.updaters import FullFinetuner, wm_windows
-from online_train import _change
+from online_train import _change, _observe
 from plan import segments_dset
 from planning.cem import CEMPlanner
 from preprocessor import Preprocessor
@@ -120,6 +124,8 @@ RUNS = {  # online_train.py's overrides, past ckpt_base_path and the run dir
              "chunks_per_target=25", "eval.every=null"],  # puts the circle back at env step 241
     "kick_per_task": CONTACT + ["environment=square_circle_kick", "reset=per_task"],
     "growing": CONTACT + ["environment=square_growing"],
+    "latents": PREDERROR + ["eval.every=1", "updater.encoder_lr=1e-2",
+                            "updater.action_encoder_lr=1e-2"],  # an update moves the latents
 }
 PROBED = ("cem_score_map_true", "cem_pos_long", "cem_step_score_long")  # a probe row's alone
 TRAIN_KEYS = {"step", "train/loss", "train/z_loss", "train/z_visual_loss", "train/z_proprio_loss",
@@ -241,26 +247,35 @@ def _replay(rows, env, worlds, per_task, curriculum=()):
     """Replay the rows in env: prepare(seed, start) at the first row and, per task, at each
     episode's; each row's actions, with put_back after each env step in a never-reset world; a
     curriculum change at its stage's first row (online_train._change). Checks every state and,
-    where the rows hold them, each env step's contacts, kicks and put-backs."""
+    where the rows hold them, each env step's contacts, kicks and put-backs. Returns each row's
+    frames, the observations the loop keeps, one per state."""
+    frames = []
     for k, stage in enumerate(rows["stage"].tolist()):
         new = k == 0 or rows["episode"][k] != rows["episode"][k - 1]
         if new and (per_task or k == 0):
             env.update_env(worlds[stage])
-            env.prepare(int(rows["seed"][k]), rows["start"][k])
+            obs, _ = env.prepare(int(rows["seed"][k]), rows["start"][k])
         elif new and stage != rows["stage"][k - 1]:  # the change lands at its task's start
             change = curriculum[stage - 1]
             _change(env, change, worlds[stage]["objects"][change.object])
+            obs, _ = _observe(env)
         assert np.array_equal(env._get_obs(), rows["states"][k, 0]), k
+        frames.append([obs])
         for e, (action, state) in enumerate(zip(rows["actions"][k], rows["states"][k, 1:])):
-            info = env.step(action)[3]
+            obs, _, _, info = env.step(action)
+            shifts = [] if per_task else put_back(env)
             moved = np.zeros((len(env.blocks), 2), np.float32)
-            for i, shift in [] if per_task else put_back(env):
+            for i, shift in shifts:
                 moved[i] += shift
+            if shifts:  # the loop observes the env after the put-back
+                obs, _ = _observe(env)
+            frames[-1].append(obs)
             assert np.array_equal(env._get_obs(), state), k
             if "contacts" in rows:
                 assert np.array_equal(info["contacts"], rows["contacts"][k, e], equal_nan=True), k
                 assert np.array_equal(info["kicks"].astype(np.float32), rows["kicks"][k, e]), k
                 assert np.array_equal(moved, rows["put_backs"][k, e]), k
+    return frames
 
 
 def _normalized(actions):
@@ -395,7 +410,8 @@ def test_every_column_in_its_dtype_and_shape(runs, name):
               "actions": (FRAMESKIP, 2), "goal": (d,), "start": (d,), "seed": (), "pair": (),
               "reached": (), "planned": (), "mapped": (),
               "contacts": (FRAMESKIP, objects + 2, objects + 2, 2),
-              "kicks": (FRAMESKIP, objects, 2), "put_backs": (FRAMESKIP, objects, 2)}
+              "kicks": (FRAMESKIP, objects, 2), "put_backs": (FRAMESKIP, objects, 2),
+              "z_visual": (FRAMESKIP + 1, EMB), "z_proprio": (FRAMESKIP + 1, 10)}
     if name == "prederror":
         shapes[LOG_Z_LOSS] = ()
     else:  # contact: no CEM field
@@ -427,6 +443,43 @@ def test_put_backs_are_the_shifts_put_back_gave(runs):
             shifts[e, i] += shift
     assert np.abs(shifts).max() > 0  # put back at least once
     assert np.array_equal(put_backs, shifts)
+
+
+def _encoded(run, step, preprocessor, frames):
+    """The frames (the env's observations) encoded alone, as CEM encodes its start frame, by the
+    run's checkpoint at step, in float16: z_visual (frames, EMB), z_proprio (frames, 10)."""
+    modules = torch.load(run / "checkpoints" / f"model_step{step}.pth", weights_only=False)
+    wm = _wm()
+    wm.encoder, wm.proprio_encoder = modules["encoder"], modules["proprio_encoder"]
+    obs = {k: np.stack([f[k] for f in frames])[:, None] for k in ("visual", "proprio")}
+    with torch.no_grad():
+        z = wm.encode_obs(preprocessor.transform_obs(obs))
+    return {"z_visual": z["visual"][:, 0, 0].numpy().astype(np.float16),
+            "z_proprio": z["proprio"][:, 0].numpy().astype(np.float16)}
+
+
+def test_a_training_row_holds_its_frames_latents_before_its_update(runs):
+    """Each row's z_visual and z_proprio are its frames (the replay's, one per state) encoded by
+    the checkpoint of the step before, the model the row ran under, bit for bit in float16; the
+    checkpoint of its own step, after its update, encodes them otherwise at every updated step
+    (the run's lrs are raised so that one update moves the float16 latents)."""
+    run, _ = runs["latents"]
+    log = load(run)
+    model_cfg = OmegaConf.load(run / "hydra.yaml")
+    cfg = OmegaConf.load(run / ".hydra" / "config.yaml")
+    env = gym.make(model_cfg.env.name, *model_cfg.env.args, **model_cfg.env.kwargs).unwrapped
+    frames = _replay(log, env, [stage_world(cfg.environment, 0)], per_task=False)
+    dset = segments_dset(model_cfg)
+    preprocessor = Preprocessor(dset.action_mean, dset.action_std, dset.state_mean,
+                                dset.state_std, dset.proprio_mean, dset.proprio_std,
+                                dset.transform)  # online_train.py's
+    moved = []
+    for k, step in enumerate(log["step"].tolist()):
+        before, after = (_encoded(run, s, preprocessor, frames[k]) for s in (step - 1, step))
+        for key, value in before.items():
+            assert log[key][k].dtype == np.float16 and np.array_equal(log[key][k], value), step
+        moved.append(any(not np.array_equal(after[key], before[key]) for key in before))
+    assert sum(moved) >= 4, moved  # the updates, once the buffer holds a window
 
 
 @pytest.fixture(scope="module")
@@ -629,6 +682,33 @@ def test_each_state_holds_its_latent_distance_to_the_goal(evals, tmp_path):
     assert np.allclose(back.pop("goal_latent_dist"), dist, rtol=1e-5, atol=0)
     assert sorted(back) == sorted(before)
     assert all(np.array_equal(back[k], v) for k, v in before.items())
+
+
+def test_each_state_and_the_goal_hold_their_latents(evals, tmp_path):
+    """z_visual and z_proprio, per state, and z_goal_visual and z_goal_proprio, the goal's
+    frame's, float16 as saved: the planner's last objective recomputed from them (the visual MSE
+    + alpha x the proprio MSE) is each state's goal_latent_dist within their round-off, each
+    latent off by at most 2^-11 of itself."""
+    _, (result, rows), _ = evals
+    path = save_success(tmp_path / "step0.npz", result["success"],
+                        [{**row, "stage": 0} for row in rows], margin=result["margin"],
+                        ckpt_step=0, ckpt_stage=0)
+    table = load(path)
+    shapes = {"z_visual": (FRAMESKIP + 1, EMB), "z_proprio": (FRAMESKIP + 1, 10),
+              "z_goal_visual": (EMB,), "z_goal_proprio": (10,)}
+    for key, shape in shapes.items():
+        assert table[key].shape == (len(rows), *shape) and table[key].dtype == np.float16, key
+    alpha = OmegaConf.load(CONF / "adajepa_plan_cem_pushobj.yaml").objective.alpha
+    want = bound = 0
+    for part, weight in (("visual", 1), ("proprio", alpha)):
+        z, goal = (table[k].astype(np.float64) for k in (f"z_{part}", f"z_goal_{part}"))
+        d = z - goal[:, None]
+        e = 2**-11 / (1 - 2**-11) * (np.abs(z) + np.abs(goal[:, None])) + 2**-24  # d's round-off
+        want = want + weight * (d**2).mean(-1)
+        bound = bound + weight * (e * (2 * np.abs(d) + e)).mean(-1)
+    dist = table["goal_latent_dist"]
+    assert (np.abs(want - dist) <= bound + 1e-5 * dist).all()
+    assert np.median(bound / dist) < 1e-2  # a bound that tells frames apart
 
 
 def test_the_default_dir_takes_the_default_settings_alone():
