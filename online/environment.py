@@ -343,7 +343,7 @@ def validate(env_cfg, steps, chunks_per_target):
 def oracle_split(n_objects, n):
     """The oracle goals' split of n eval pairs over the sets of objects a pair moves, [(moved,
     count)]. One object: every pair moves it. Two or more: ALL_MOVE pairs move every object (the
-    oracle reaches about 1.5% of square_circle's such pairs within its 80 env steps) and the
+    oracle reaches about 2% of square_circle's such pairs within its 80 env steps) and the
     others split evenly over the other nonempty sets, the earlier sets taking the remainder:
     square_circle's 150 are 63 the square alone, 62 the circle alone, 25 both."""
     sets = [list(c) for k in range(1, n_objects + 1)

@@ -340,9 +340,9 @@ oracle_goals: square.oracle.goals.json  # per stage: eval pairs drawn at random,
   seldom reaches a pair whose agent is far from them. One object: all 150 pairs move it. Two
   or more: 25 pairs move every object and the other 125 split evenly over the other sets of
   objects, the earlier sets taking the remainder (square_circle: 63 the square alone, 62 the
-  circle alone, 25 both; the oracle reaches about 1.5% of its both-move pairs, so 50 of them
-  would cost about 320 CPU-h and keep the easiest 1.5%). A
-  pair is kept when the eval's MPC with the simulator as the model reaches it within 16 replans
+  circle alone, 25 both; the oracle reaches about 2% of its both-move pairs, 25 of the first
+  1,350 drawn, so 50 of them would cost about 270 CPU-h and keep the easiest 2%).
+  A pair is kept when the eval's MPC with the simulator as the model reaches it within 16 replans
   (80 env steps, 20 under the eval's 100). In a world with a teleport (square_teleport), no
   object starts or ends on the marker, and 50 of the 150 are teleport pairs, the last kind,
   drawn by the recipe in the sampler's `TELEPORT`: the block starts within 100 px of the

@@ -25,8 +25,8 @@ its own stream, default_rng([seed, stage, kind, part]):
    and leaves them behind.
 3. Kinds (_kinds): the pairs split over the nonempty sets of objects they move, as the standard
    says (environment.oracle_split): square, all 150 move the block; square_circle, 63 the
-   square alone, 62 the circle alone, 25 both (the oracle reaches about 1.5% of the both-move
-   pairs, so 50 of them would take about 3,300 draws and keep the easiest 1.5%). In a
+   square alone, 62 the circle alone, 25 both (the oracle reaches about 2% of the both-move
+   pairs, 25 of the first 1,350 drawn, so 50 of them would keep the easiest 2%). In a
    world with a teleport (square_teleport) a third of the pairs, 50, are teleport pairs, a kind
    of their own drawn by TELEPORT's recipe (_teleport_pair, PR #107's): the block starts within
    100 px of the marker, the agent beside it (15-40 px from its footprint) and behind it as the
