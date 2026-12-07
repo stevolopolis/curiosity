@@ -44,15 +44,19 @@ its own stream, default_rng([seed, stage, kind, part]):
    kicks alone, and these worlds have none) and CEM's draws seeded from the part's generator. A
    pair is kept when a replan ends within eval_state's tolerance of its goal, in part and draw
    order. In a world with a teleport, the part's reached pairs are played again in the world
-   without it, NO_TELEPORT times, a CEM seed each: a pair's tag says teleport when none of them
-   reaches it, and a teleport pair is kept only then. A part depends on the seed and its own
+   without it, NO_TELEPORT times, a CEM seed each, for REPLANS replans in both sets: a pair's
+   tag says teleport when none of them reaches it within 80 env steps, and a teleport pair is
+   kept only then. A part depends on the seed and its own
    indices alone, and a part whose file exists is read, not played again: --kind plays one
    kind's parts and stops, so the kinds can run as parallel jobs, a job that ends early is
    carried on by the next, and the run without --kind plays what is missing and writes the
    files. --parts plays a span of a kind's parts, so a kind the oracle seldom reaches is
    played by several jobs at once. A kind short after MAX_PARTS parts raises.
-5. oracle_short, three changes. A pair is kept when the oracle reaches it within 5 replans, the
-   plays without the teleport as many. The agent sits behind the push at both ends
+5. oracle_short, three changes. A pair is kept when the oracle reaches it within 5 replans (the
+   plays without the teleport keep 16: at 5, another CEM seed misses about 6 in 10 of the
+   reached pairs, teleport or not, so the tag would say little of the teleport; the summary's
+   reached_without_teleport_within_replans counts those reached within 5). The agent sits behind
+   the push at both ends
    (_pair_behind): at the start, at TELEPORT's agent distance (15-40 px) from the footprint of
    an object the pair moves and within TELEPORT's cone (60 deg) of straight behind its push,
    the ray from its start centre away from its goal centre; at the goal, the same of its goal
@@ -374,7 +378,7 @@ def _part(mpc, make, world, kind, rng, stage, path, recipe=SETS["oracle_long"]):
     if "teleport" in world and reached:
         bare = {k: v for k, v in world.items() if k != "teleport"}
         for k in range(NO_TELEPORT):
-            again = _plays(mpc, make, bare, reached, int(rng.integers(2**31)), stage, replans)
+            again = _plays(mpc, make, bare, reached, int(rng.integers(2**31)), stage, REPLANS)
             _store(path.with_name(f"{path.stem}-no-teleport{k}.npz"), *again, stage)
     _store(path, success, rows, margins, stage)  # write the part's own file last: it is whole
 
@@ -399,6 +403,7 @@ def _kind(mpc, make, world, seed, s, j, kind, parts, log, recipe=SETS["oracle_lo
     NO_TELEPORT plays without the teleport reached it, and a teleport kind keeps the tagged
     pairs alone."""
     plays, tried, reached, without = [], 0, 0, np.zeros(NO_TELEPORT, int)
+    within = np.zeros(NO_TELEPORT, int)  # count, per play without, the pairs reached in the set's
     for p in range(MAX_PARTS):
         path = _played(mpc, make, world, seed, s, j, kind, p, parts, log, recipe)
         table = load(path)
@@ -406,9 +411,13 @@ def _kind(mpc, make, world, seed, s, j, kind, parts, log, recipe=SETS["oracle_lo
         tried, reached = tried + len(table["success"]), reached + len(hits)
         needed = np.zeros(len(hits), bool)
         if "teleport" in world and len(hits):
-            none = [load(path.with_name(f"{path.stem}-no-teleport{k}.npz"))["success"]
+            bare = [load(path.with_name(f"{path.stem}-no-teleport{k}.npz"))
                     for k in range(NO_TELEPORT)]
+            none = [t["success"] for t in bare]
+            soon = [t["success"] & (np.bincount(t["episode"], minlength=len(hits))
+                                    <= recipe["replans"]) for t in bare]  # in the set's replans
             without, needed = without + np.sum(none, 1), ~np.any(none, 0)
+            within = within + np.sum(soon, 1)
         for e, tag in zip(hits, needed):
             rows = [{k: v[i] for k, v in table.items() if k in COLUMNS["success"]}
                     for i in np.flatnonzero(table["episode"] == e)]
@@ -422,6 +431,7 @@ def _kind(mpc, make, world, seed, s, j, kind, parts, log, recipe=SETS["oracle_lo
     summary = {**kind, "parts": p + 1, "tried": tried, "reached": reached}
     if "teleport" in world:  # count the reached pairs each play without the teleport reached
         summary["reached_without_teleport"] = without.tolist()
+        summary["reached_without_teleport_within_replans"] = within.tolist()
     log(f"stage {s} kind {j}: {summary}")
     return plays[: kind["n"]], summary
 
@@ -517,6 +527,8 @@ def main():
                               "agent_px": TELEPORT["agent"], "agent_cone_deg": TELEPORT["cone"]}
     if any("teleport" in world for world in settings["world"].values()):
         settings["teleport"] = {**TELEPORT, "plays_without": NO_TELEPORT}  # add the recipe
+        if short:  # the plays without the teleport keep the long set's replans (the tag's rule)
+            settings["teleport"]["replans_without"] = REPLANS
     save_config(out_dir / "config.yaml", settings)  # save the settings, or check the dir's
     if args.parts is not None:
         fill(env_cfg, mpc, make, args.seed, out_dir, _log, args.kind, args.parts, args.goal_set)
