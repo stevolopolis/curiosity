@@ -16,5 +16,8 @@ action_input: true            # the head reads (z_t, a_t); false: z_{t+1} alone,
 replay_size: 2000             # the last transitions, FIFO
 train_steps: 4                # Adam steps per chunk
 batch_size: 256               # or all of the replay while smaller
+recent_batch: 0               # the newest transitions every batch holds, all of them, beside
+                              # batch_size - recent_batch drawn from the whole replay (may draw
+                              # some of the newest again); 0: all drawn
 lr: 1e-3
 warmup: 100                   # steps of contact play first, its transitions in the replay

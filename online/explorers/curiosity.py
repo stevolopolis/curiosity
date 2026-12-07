@@ -284,12 +284,16 @@ class _CuriosityPolicy(_ScorePolicy):
         warmup,
         contact,
         action_input=True,
+        recent_batch=0,
         arena_clip=False,
         max_action=None,
         cem=None,
         **kwargs,
     ):
         super().__init__(wm, preprocessor, frameskip, arena_clip, max_action)
+        if not 0 <= recent_batch <= batch_size:
+            raise ValueError(f"policy.recent_batch must lie in [0, batch_size {batch_size}]; "
+                             f"got {recent_batch}")
         self.cem, self.reuse_actions = _score_cem(
             _ScoreCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem,
             score_fn=self._score, seed=seed,
@@ -300,6 +304,7 @@ class _CuriosityPolicy(_ScorePolicy):
         self.replay_size = replay_size
         self.train_steps = train_steps
         self.batch_size = batch_size
+        self.recent_batch = recent_batch
         z_dim = wm.encoder.emb_dim  # one visual token per frame
         self.action_input = action_input
         in_dim = z_dim + action_dim if action_input else z_dim  # (z, a), or z alone
@@ -384,18 +389,28 @@ class _CuriosityPolicy(_ScorePolicy):
         return action
 
     def _train(self):
-        """train_steps Adam steps, each on a batch of the replay (all of it while smaller).
+        """train_steps Adam steps, each on a batch of the replay (_draw; all of it while smaller).
         Returns their mean loss, a detached tensor on the heads' device (no sync); None for no
         steps."""
         losses = []
         for _ in range(self.train_steps):
-            idx = torch.randperm(self._replay_len(), generator=self._rng)[: self.batch_size]
-            loss = self._loss(*self._batch(idx.to(self.device)))
+            loss = self._loss(*self._batch(self._draw().to(self.device)))
             self.optimizer.zero_grad()
             loss.backward()
             self.optimizer.step()
             losses.append(loss.detach())
         return torch.stack(losses).mean() if losses else None
+
+    def _draw(self):
+        """A batch's transitions, from the seeded generator: the newest recent_batch first, all
+        of them, then batch_size - recent_batch drawn uniformly without replacement from the
+        whole replay, which may draw some of the newest again; all of the replay, in a drawn
+        order, while it holds fewer than batch_size. recent_batch 0 draws them all, as before
+        the setting: (min(batch_size, len),)."""
+        n = self._replay_len()
+        x = self.recent_batch if n >= self.batch_size else 0  # a smaller replay: all of it
+        rest = torch.randperm(n, generator=self._rng)[: self.batch_size - x]
+        return torch.cat([torch.arange(n - x, n), rest])
 
     def _predict(self, z, n):
         """z_hat: the visual part of the prediction at the last real frame of each window z,
@@ -419,6 +434,11 @@ class PredErrorPolicy(_CuriosityPolicy):
     held out from the head, of the log error of the transition it recorded, the last chunk's
     (policy/prederror/log_z_loss: online_train.py puts it on that chunk's row); NaN where no
     training ran (the first chunk, and the next after a jump or a put-back).
+    Each of a chunk's train_steps batches holds batch_size transitions drawn uniformly without
+    replacement from the replay (all of it while smaller). With recent_batch x > 0
+    (prederror_recent_mix, prederror_no_action_recent_mix), it holds the newest x transitions,
+    all of them, and batch_size - x drawn so from the whole replay, which may draw some of the
+    newest x again (_draw).
     Without action_input (prederror_no_action) the head reads one frame's visual latent alone,
     e(z_{t+1}), and regresses the log error of the transition that arrived at it; CEM scores each
     predicted frame 1..T, not the real start frame. This is the timing of Plan2Explore's own

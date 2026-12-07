@@ -1,0 +1,8 @@
+# prederror_no_action whose head batches always hold the newest 32 transitions, beside 224 drawn
+# uniformly from the whole replay as prederror draws them, which may draw some of the newest 32
+# again
+defaults:
+  - prederror_no_action       # prederror_no_action.yaml's head on z_{t+1} alone, under policy
+  - _self_
+name: prederror_no_action_recent_mix
+recent_batch: 32
