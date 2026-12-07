@@ -31,14 +31,13 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
-import pymunk
 from omegaconf import OmegaConf
 from shapely.affinity import translate
 from shapely.geometry import MultiPoint, Point, Polygon, box
 from shapely.geometry.polygon import orient
 from shapely.ops import nearest_points, unary_union
 
-from env.pusht.pusht_env import PushTEnv, marker_box, pymunk_to_shapely
+from env.pusht.pusht_env import block_polygons, marker_box, pymunk_to_shapely
 from env.pusht.pusht_wrapper import PushTWrapper
 
 ENV_DIR = Path(__file__).resolve().parents[1] / "conf" / "online" / "environment"
@@ -123,19 +122,6 @@ def stage_world(env_cfg, s):
         else:
             objects[i], outlines[i] = {"shape": change.shape, "grown": []}, _outline(change.shape)
     return {"objects": objects, **world}
-
-
-def block_polygons(obj):
-    """An object's polygons in its body frame, px, as update_env takes it ({shape, grown}): the
-    env's own builder's on an empty space (a circle's footprint's 64-gon), then the triangles
-    grown onto it. A state's object sits at position + R(angle) v, as pymunk's local_to_world
-    maps it."""
-    builder = object.__new__(PushTEnv)  # skip __init__: it draws a seed from the global RNG
-    builder.space = pymunk.Space()
-    body = builder.add_shape(obj["shape"], (0, 0), 0, scale=40)  # as PushTEnv._setup builds it
-    geom = pymunk_to_shapely(body, body.shapes)
-    polygons = [np.array(g.exterior.coords[:-1]) for g in geom.geoms]
-    return polygons + [np.array(t) for t in obj.get("grown", [])]
 
 
 def _outline(shape):

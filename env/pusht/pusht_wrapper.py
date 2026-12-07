@@ -1,7 +1,7 @@
 import os
 import numpy as np
 import gym
-from env.pusht.pusht_env import PushTEnv
+from env.pusht.pusht_env import PushTEnv, block_symmetry
 from utils import aggregate_dct
 
 class PushTWrapper(PushTEnv):
@@ -61,22 +61,31 @@ class PushTWrapper(PushTEnv):
         Return True if the goal is reached: per block, as one block's check
         [agent_x, agent_y, then x, y, angle per block, agent_vx, agent_vy]
         and the log margin, log max(pos_diff / 20, angle_diff / (np.pi/9)) over the blocks
-        (a circle's angle left out): < 0 iff success
+        (a circle's angle left out): < 0 iff success.
+        A block whose outline turns into itself (block_symmetry: a square every 90 deg, a square
+        grown on two opposite sides every 180) is checked up to that turn: its angle difference
+        modulo the period, its position at the centre it turns about (origin + R(angle) centre).
         """
         success, ratio = True, 0.0
         for i, obj in enumerate(self.objects):
             # if the agent's and the block's position difference is < 20, and the block's angle
             # difference < np.pi/9 (a circle has none), then success
             idx = [0, 1, 2 + 3 * i, 3 + 3 * i]
-            pos_diff = np.linalg.norm(goal_state[idx] - cur_state[idx])
-            # Shortest arc between the angles, normalizing the difference to [-pi, pi)
-            # first. Only random goals need this: sample_random_init_goal_states draws
-            # unwrapped angles (randn()*2pi - pi), and the bare min(d, 2pi - d)
-            # previously went negative for d > 2pi, making the orientation check
-            # vacuously true. Dataset goals store wrapped angles, so dset-goal
-            # evaluations were never affected.
             a = 4 + 3 * i
-            angle_diff = np.abs((goal_state[a] - cur_state[a] + np.pi) % (2 * np.pi) - np.pi)
+            period, centre = self._symmetry(obj)
+            if any(centre):  # compare the centre it turns about, not the origin
+                pos_diff = np.linalg.norm(
+                    _joint(goal_state, i, centre) - _joint(cur_state, i, centre)
+                )
+            else:
+                pos_diff = np.linalg.norm(goal_state[idx] - cur_state[idx])
+            # Shortest arc between the angles modulo the period, normalizing the difference
+            # to [-period/2, period/2) first (period 2pi: [-pi, pi)). Only random goals need
+            # this: sample_random_init_goal_states draws unwrapped angles (randn()*2pi - pi),
+            # and the bare min(d, 2pi - d) previously went negative for d > 2pi, making the
+            # orientation check vacuously true. Dataset goals store wrapped angles, so
+            # dset-goal evaluations were never affected.
+            angle_diff = np.abs((goal_state[a] - cur_state[a] + period / 2) % period - period / 2)
             angle_ok = obj["shape"] == "circle" or angle_diff < np.pi / 9
             success = success and pos_diff < 20 and angle_ok
             ratio = np.maximum(ratio, pos_diff / 20)  # keep the worst tolerance share, NaN too
@@ -88,6 +97,12 @@ class PushTWrapper(PushTEnv):
             'margin': np.log(ratio),
             'state_dist': state_dist,
         }
+
+    def _symmetry(self, obj):
+        """A block's rotational period (rad) and the centre it turns about (body frame, px), from
+        its outline, its shape's with its growths (block_symmetry)."""
+        grown = tuple(tuple(tuple(map(float, v)) for v in t) for t in obj.get("grown", []))
+        return block_symmetry(obj["shape"], grown)
 
     def prepare(self, seed, init_state):
         """
@@ -136,3 +151,12 @@ class PushTWrapper(PushTEnv):
         states = np.vstack([np.expand_dims(state, 0), infos["state"]])
         states = np.stack(states)
         return obses, states
+
+
+def _joint(state, i, centre):
+    """The agent's xy and block i's centre (body frame, px) in the world, origin + R(angle) centre,
+    in a state."""
+    angle = np.float64(state[4 + 3 * i])
+    x, y = centre
+    return np.array([state[0], state[1], state[2 + 3 * i] + np.cos(angle) * x - np.sin(angle) * y,
+                     state[3 + 3 * i] + np.sin(angle) * x + np.cos(angle) * y], np.float64)
