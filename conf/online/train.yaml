@@ -23,6 +23,9 @@ max_action: null              # px: cap on each env action's PD-target displacem
                               # (cap_projection); null: uncapped. The eval's MPC stays uncapped
 record_trajectory: true       # the trajectory's rows (trajectory/, online/trajectory.py) also
                               # hold CEM's candidates, scores, plan and score map (cem_*)
+probe:                        # the probe rows (mapped): the last `rows` loop steps of every
+  every: 1000                 # `every`, where an exploration CEM also logs the true score map
+  rows: 100                   # (cem_score_map_true) and 20-step candidates (cem_*_long)
 
 eval:                         # the held-out losses and the checkpoints
   every: 200                  # steps: held-out losses and a checkpoint at step 0, every k, the

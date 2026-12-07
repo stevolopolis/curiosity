@@ -78,16 +78,21 @@ class _EmpowermentCEM(_PredictionScoreCEM):
         self.noise = None  # sigma^2, set by EmpowermentPolicy.observe at the warm-up's end
 
     def _rollout_loss(self, z_obs_0, z_obs_g, action, g, step):
-        """Minus the summed empowerment of every sample of goals g: (len(g), num_samples)."""
+        """Minus the summed empowerment of every sample of goals g, summed step by step:
+        (len(g), samples). A probe row's plan extends no sample (_ScoreCEM._extend)."""
+        return -sum(self._step_scores(z_obs_0, action, g).unbind(1)).view(len(g), -1)
+
+    def _step_scores(self, z_obs_0, action, g):
+        """The empowerment at each step of every sample of goals g, action (len(g), samples, T,
+        action_dim): (len(g) * samples, T)."""
         z_0, act = self._start(z_obs_0, action, g)
         m = z_0["visual"].shape[1] - 1  # the real frames before the current one
         with torch.no_grad():
             z = self._rollout(act, z_0)
-            e = sum(  # frame m + h carries a_h; its window predicts z_hat_{h+1}
+            return torch.stack([  # frame m + h carries a_h; its window predicts z_hat_{h+1}
                 self._empowerment(z[:, max(t + 1 - self.wm.num_hist, 0) : t + 1], act[:, t])
-                for t in range(m, m + self.horizon)
-            )
-        return -e.view(len(g), self.num_samples)
+                for t in range(m, m + action.shape[2])
+            ], dim=1)
 
     def _empowerment(self, window, a):
         """E at the window's last frame, linearized at its action a (b, action_dim): (b,), nats.
@@ -122,7 +127,7 @@ class EmpowermentPolicy(_ChunkPolicy):
     ):
         super().__init__(preprocessor, frameskip, arena_clip, max_action)
         self.cem, self.reuse_actions = _score_cem(
-            _EmpowermentCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem
+            _EmpowermentCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem, seed=seed
         )
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
         self.wm = wm

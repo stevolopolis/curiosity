@@ -13,6 +13,7 @@ import cv2
 import skimage.transform as st
 import pymunk.pygame_util
 import collections
+import copy
 import math
 from matplotlib import cm
 import torch
@@ -444,12 +445,7 @@ class PushTEnv(gym.Env):
         self.coverage_arr = []
 
     def reset(self):
-        self._setup()
-        if self.block_cog is not None:
-            for block in self.blocks:
-                block.center_of_gravity = self.block_cog
-        if self.damping is not None:
-            self.space.damping = self.damping
+        self._build()
 
         # use legacy RandomState for compatibility
         state = self.reset_to_state
@@ -481,29 +477,7 @@ class PushTEnv(gym.Env):
         return observation, state
 
     def step(self, action):
-        dt = 1.0 / self.sim_hz
-        self._clear_contacts()
-        self.kicks = np.zeros((len(self.blocks), 2))
-        n_steps = self.sim_hz // self.control_hz
-        if action is not None:
-            action = np.array(action) * self.action_scale
-            if self.relative:
-                action = self.agent.position + action
-            self.latest_action = action
-            drives = self._draw_kicks(n_steps)  # draw this step's kicks from the last's contacts
-            for i in range(n_steps):
-                # Step PD control.
-                # self.agent.velocity = self.k_p * (act - self.agent.position)    # P control works too.
-                acceleration = self.k_p * (action - self.agent.position) + self.k_v * (
-                    Vec2d(0, 0) - self.agent.velocity
-                )
-                self.agent.velocity += acceleration * dt
-                if i < n_steps - 1:  # drive all but the last substep, which moves the kicks on
-                    self._drive(drives, dt)
-
-                # Step physics.
-                self.space.step(dt)
-            self._touching = (self._n_points[0, 1:-1] > 0).tolist()  # keep for the next draw
+        self._simulate(action)
 
         # compute reward: the blocks' mean coverage of their goals
         goal_body = self._get_goal_pose_body(self.goal_pose)
@@ -538,6 +512,33 @@ class PushTEnv(gym.Env):
         info["kicks"] = self.kicks  # per block, its kick in this env step: direction, speed
 
         return observation, reward, done, info
+
+    def _simulate(self, action):
+        """The physics of an env step under action (None: none), as step runs it: the PD
+        substeps, the kicks and the contact record, without the reward, the frame or the info."""
+        dt = 1.0 / self.sim_hz
+        self._clear_contacts()
+        self.kicks = np.zeros((len(self.blocks), 2))
+        n_steps = self.sim_hz // self.control_hz
+        if action is not None:
+            action = np.array(action) * self.action_scale
+            if self.relative:
+                action = self.agent.position + action
+            self.latest_action = action
+            drives = self._draw_kicks(n_steps)  # draw this step's kicks from the last's contacts
+            for i in range(n_steps):
+                # Step PD control.
+                # self.agent.velocity = self.k_p * (act - self.agent.position)    # P control works too.
+                acceleration = self.k_p * (action - self.agent.position) + self.k_v * (
+                    Vec2d(0, 0) - self.agent.velocity
+                )
+                self.agent.velocity += acceleration * dt
+                if i < n_steps - 1:  # drive all but the last substep, which moves the kicks on
+                    self._drive(drives, dt)
+
+                # Step physics.
+                self.space.step(dt)
+            self._touching = (self._n_points[0, 1:-1] > 0).tolist()  # keep for the next draw
 
     def render(self, mode):
         return self._render_frame(mode)
@@ -762,8 +763,55 @@ class PushTEnv(gym.Env):
         self._set_state(new_state)
         return new_state
 
+    def _snapshot(self):
+        """What a copy of this env (_restore) needs to run on from where it stands: its world
+        (the objects and colours), the goal pose it renders, each body's pose and
+        velocities (the agent's, then each block's), the kick RNG's state and the last step's
+        contacts the next kick draws from. pymunk's contact cache is left out."""
+        bodies = [self.agent, *self.blocks]
+        return {
+            "world": {"objects": copy.deepcopy(self.objects), "color": self.color,
+                      "agent_color": self.agent_color, "goal_color": self.goal_color_override},
+            "goal_pose": np.array(self.goal_pose),
+            "bodies": [(b.angle, tuple(b.position), tuple(b.velocity), b.angular_velocity)
+                       for b in bodies],
+            "kick_rng": self._kick_rng.bit_generator.state,
+            "touching": list(self._touching),
+        }
+
+    def _restore(self, snapshot):
+        """Become the env a _snapshot was taken of: its world, built anew as reset builds it,
+        then each body's angle, position and velocities set without a physics step."""
+        world = snapshot["world"]
+        self.objects = copy.deepcopy(world["objects"])
+        self.color, self.agent_color = world["color"], world["agent_color"]
+        self.goal_color_override = world["goal_color"]
+        self._build()
+        self.goal_pose = np.array(snapshot["goal_pose"])
+        for body, (angle, position, velocity, spin) in zip(
+            [self.agent, *self.blocks], snapshot["bodies"]
+        ):
+            body.angle = angle  # first: a block's position is set about its centre of gravity
+            body.position = position
+            body.velocity = velocity
+            body.angular_velocity = spin
+            self.space.reindex_shapes_for_body(body)
+        self._kick_rng = np.random.default_rng()
+        self._kick_rng.bit_generator.state = snapshot["kick_rng"]
+        self._touching = list(snapshot["touching"])
+
     def set_task_goal(self, goal):
         self.goal_pose = goal
+
+    def _build(self):
+        """A new space of the walls, the agent and the blocks (_setup), with the block's centre of
+        gravity and the space's damping when set, as reset builds it."""
+        self._setup()
+        if self.block_cog is not None:
+            for block in self.blocks:
+                block.center_of_gravity = self.block_cog
+        if self.damping is not None:
+            self.space.damping = self.damping
 
     def _setup(self):
         self.space = pymunk.Space()

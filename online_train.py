@@ -15,8 +15,14 @@ disagree_ensemble).
 
 The run's logs (online/trajectory.py's format):
 - trajectory/steps<first>-<last>.npz: a row per loop step, TRAJECTORY_STEPS_PER_FILE a file: the
-  states, actions, contacts, kicks and put-backs, the goal check and, with record_trajectory (on
-  by default), where CEM planned, its candidates, their scores, the plan and the score map;
+  states, actions, contacts, kicks and put-backs, the goal check, whether the row is a probe row
+  (probe) and, with record_trajectory (on by default), where CEM planned, its candidates, their
+  scores, the plan and the score map; an exploration CEM's (online/explorers/) also the plan's
+  first step's predicted and real score and, on a probe row, the true score map, from plans
+  run in copies of the env (online/env_copies.py, over the job's CPUs), and its candidates
+  extended to LONG_HORIZON model steps;
+- cem.yaml: the settings an exploration CEM runs with (its horizon in model steps), also in the
+  wandb config under cem;
 - at step 0, every eval.every steps and at the last: heldout/step<k>.npz, the loss terms on each
   stage's held-out segments, a row per segment model step, and the held-out latents' std and
   effective rank, to catch collapse; and a checkpoint in the released format, so plan.py loads
@@ -42,9 +48,11 @@ The run's logs (online/trajectory.py's format):
 """
 
 import logging
+import math
 import os
 import shutil
 import time
+from functools import partial
 from pathlib import Path
 
 import gym
@@ -54,9 +62,10 @@ import torch
 import wandb
 from omegaconf import OmegaConf
 
+from online.env_copies import EnvCopies
 from online.environment import clear_change, load, put_back, stage_world, to_prepare, validate
 from online.explorers.base import clip_to_arena
-from online.explorers.curiosity import _ScoreCEM
+from online.explorers.curiosity import _ScoreCEM, _ScorePolicy
 from online.prediction_eval import heldout_losses
 from online.stream import model_segment, probe_segments, stream_targets
 from online.trajectory import (
@@ -64,6 +73,7 @@ from online.trajectory import (
     TRAJECTORY_STEPS_PER_FILE,
     CEMRecorder,
     heldout_means,
+    probe_row,
     save_heldout,
     save_trajectory,
 )
@@ -187,13 +197,24 @@ def main(cfg: OmegaConf):
         call: its row's states[0]."""
         return step + 1, obs["proprio"][None]
 
-    recorder, rows = None, []  # the CEM calls; the trajectory's rows not yet saved
+    probe = partial(probe_row, every=cfg.probe.every, rows=cfg.probe.rows)
+    recorder, copies, rows = None, None, []  # the CEM calls; the env copies; the unsaved rows
+    real = isinstance(policy, _ScorePolicy) and cfg.record_trajectory  # log real scores
+    if real:  # the true map runs its plans in copies of env
+        copies = EnvCopies((model_cfg.env.name, list(model_cfg.env.args),
+                            OmegaConf.to_container(model_cfg.env.kwargs)))
     if hasattr(policy, "cem"):  # a policy without CEM plans no row
         recorder = CEMRecorder(env, preprocessor, frameskip, where, clip=not per_task,
-                               fields=cfg.record_trajectory)
+                               fields=cfg.record_trajectory, probe=probe, copies=copies)
         policy.cem.recorder = recorder
 
     config = OmegaConf.to_container(cfg, resolve=True)
+    if isinstance(getattr(policy, "cem", None), _ScoreCEM):  # the settings it runs with
+        cem = policy.cem
+        config["cem"] = {"horizon": cem.horizon, "var_scale": cem.var_scale,
+                         "num_samples": cem.num_samples, "topk": cem.topk,
+                         "opt_steps": cem.opt_steps, "reuse_actions": policy.reuse_actions}
+        OmegaConf.save(OmegaConf.create(config["cem"]), run_dir / "cem.yaml")
     for key in ("policy", "environment"):  # name columns; the full blocks under <key>_cfg
         config[f"{key}_cfg"] = config[key]
         config[key] = config[key]["name"]
@@ -312,6 +333,11 @@ def main(cfg: OmegaConf):
                 states.append(state)
                 env_actions.append(env_action)
                 infos.append(info)
+            first_true = None  # the executed plan step's real score, before observe and the update
+            if real:
+                first_true = policy.real_first(obs)  # None where CEM did not plan
+                if first_true is not None and jumped:  # the frame is the put-back's
+                    first_true = math.nan
             if jumped:  # the frames jump inside this chunk: it and the buffer are dropped
                 buffer.clear()
             else:
@@ -347,8 +373,11 @@ def main(cfg: OmegaConf):
                 "actions": np.stack(env_actions),
                 "reached": bool(env.eval_state(goal, state)["success"]),
                 "planned": any(c["planned"] for c in calls),
+                "mapped": probe(step),
                 **{k: v for c in calls for k, v in c.items() if k.startswith("cem_")},
             }
+            if first_true is not None:
+                row["cem_score_first_true"] = np.float32(first_true)
             if "cem_pos" in row:  # the recorded call's objective
                 row["cem_objective"] = f"policy/{cfg.policy.name}"
             if "contacts" in info:  # PushTEnv's; other envs lack them
@@ -371,6 +400,8 @@ def main(cfg: OmegaConf):
                  f"({time.perf_counter() - t_target:.1f}s)")
     if rows:  # the last file
         save_rows(len(rows))
+    if copies is not None:
+        copies.close()
     (run_dir / "done").touch()  # mark the end before finishing: evals finish the run from here
     wandb.finish()
 

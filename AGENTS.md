@@ -34,9 +34,14 @@ and merged like any other change.
   their per-stage means (`heldout/stage<s>/*`) and saves a checkpoint in the released format;
   `eval.every: null` keeps step 0's held-out terms alone. It writes its trajectory, a row per loop
   step, to `trajectory/steps<first>-<last>.npz`: about 0.5 GB per 10k steps of a CEM policy with
-  CEM's candidates (`record_trajectory`, on by default), a few MB for contact. A run dir holds
-  these npz files, `success/` (`online_eval.py`), `checkpoints/`, its yaml files,
-  `online_train.log`, `done` and `wandb/`; `online/trajectory.py`'s docstring is the format.
+  CEM's candidates (`record_trajectory`, on by default), a few MB for contact. The last
+  `probe.rows` (100) of every `probe.every` (1,000) loop steps are probe rows (`mapped`): there an
+  exploration CEM also logs the true score map, its score map's plans run in copies of the env
+  over the job's CPUs (`online/env_copies.py`; give the job ~16), and its candidates extended to
+  20 model steps, about 25 MB more per 1,000 steps. A run dir holds
+  these npz files, `success/` (`online_eval.py`), `checkpoints/`, its yaml files (`cem.yaml`:
+  the exploration CEM's settings), `online_train.log`, `done` and `wandb/`;
+  `online/trajectory.py`'s docstring is the format.
   `reset` picks how the world runs:
   `never` (the default) runs one world, each target starting where the last ended; there the
   loop clips each action into the arena and puts back a block pushed out through a wall.
@@ -80,7 +85,9 @@ and merged like any other change.
       subclasses) replay each rollout from a CUDA graph on a GPU, captured once per input shape
       (`_rollout`). Each is the plan config's sub_planner with the keys `policy.cem` overrides
       (`_score_cem`), e.g. `+policy.cem.horizon=100` (env steps, a multiple of frameskip)
-      `+policy.cem.var_scale=4`; the eval's CEM keeps the plan config's.
+      `+policy.cem.var_scale=4`; the eval's CEM keeps the plan config's. `_ScorePolicy`, their
+      base and novelty's, scores real paths as its CEM scores imagined ones (`_real`): the true
+      score map's and the executed first step's.
     - `empowerment.py`: `EmpowermentPolicy`, CEM maximizing the model's empowerment summed over
       the rollout: per step, the Gaussian-channel capacity from the action to the predicted next
       token, by water-filling on its exact Jacobian, under the warm-up's one-step error as
@@ -95,6 +102,8 @@ and merged like any other change.
       mean) / std over the run's real transitions: `NoveltyPredErrorPolicy`
       (`novelty_prederror`; err: prederror's raw error) and `NoveltyDisagreePolicy`
       (`novelty_disagree`; err: the ensemble's variance).
+  - `env_copies.py`: `EnvCopies`, worker processes that run plans in copies of the stream's
+    env from where it stands and render their frames, for the true score map.
   - `buffer.py`: the update buffer, AdaJEPA's merged recent-N chunks (`buffer.replay_buffer`).
   - `updaters.py`: what each updater trains. `adajepa`: AdaJEPA's update (`AdaJEPATrainer`);
     `full` (`FullFinetuner`, the default): every module pretraining trained, on the world

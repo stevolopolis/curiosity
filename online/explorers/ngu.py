@@ -111,6 +111,13 @@ class NoveltyPredErrorPolicy(PredErrorPolicy):
         err = super()._score(z, a).exp()  # e(z_t, a_t): the raw error it estimates
         return self._memory.novelty(z[:, 1:], self.k) * self._modulator.scale(err)
 
+    def _real_scores(self, z, horizon):
+        """r_t of each of the real tokens z's (b, m, 1, dim) last horizon, its actual one-step
+        error in the factor: (b, horizon)."""
+        err = super()._real_scores(z, horizon).exp()  # the actual error, not its log
+        z_next = self.wm.visual_only(z[:, -horizon:]).flatten(2)
+        return self._memory.novelty(z_next, self.k) * self._modulator.scale(err)
+
 
 class NoveltyDisagreePolicy(EnsembleDisagreePolicy):
     """EnsembleDisagreePolicy whose CEM maximizes NGU's r_t: novelty_urlb's bonus of z_hat_{t+1}
@@ -155,3 +162,8 @@ class NoveltyDisagreePolicy(EnsembleDisagreePolicy):
         err = super()._score(z, horizon)  # the members' variance at z_hat_{t+1}
         z_next = self.wm.visual_only(z[:, -horizon:]).flatten(2)
         return self._memory.novelty(z_next, self.k) * self._modulator.scale(err)
+
+    def _real_scores(self, z, horizon):
+        """r_t of each of the real tokens z's (b, m, 1, dim) last horizon: _score on them, as
+        the variance reads real windows: (b, horizon)."""
+        return self._score(z, horizon)

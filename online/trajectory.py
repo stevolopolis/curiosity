@@ -1,7 +1,8 @@
 """A run's logs: npz files of rows, a row per model step (the frameskip env steps one CEM call
 plans), with the run's config enough to replay the env bit for bit from an episode's start.
 
-A run dir holds, beside its yaml files, online_train.log, done, wandb/ and checkpoints/:
+A run dir holds, beside its yaml files (cem.yaml: the settings an exploration CEM ran with,
+online_train.py's), online_train.log, done, wandb/ and checkpoints/:
 - trajectory/steps<first>-<last>.npz: the training's rows, TRAJECTORY_STEPS_PER_FILE loop steps
   a file (online_train.py);
 - heldout/step<k>.npz: the held-out losses of checkpoint k, a row per segment model step
@@ -31,6 +32,9 @@ objects; the shapes are a row's):
   Training and eval;
 - planned () bool: CEM planned the row (not contact play, a warm-up or a random draw). Training
   and eval;
+- mapped () bool: the row is a probe row, one of the last probe.rows loop steps of every
+  probe.every (online_train.py's probe; by default 901-1000, 1901-2000, ...), where an
+  exploration CEM also logs cem_score_map_true and the cem_*_long fields. Training, every policy;
 - goal_latent_dist (frameskip + 1,) float32: per state, the planner's last objective (plan_cfg's
   alpha) between the checkpoint's encoding of the state's frame and of the goal's: the mean
   squared error over the visual latents + alpha x that over the proprio latents. The eval
@@ -64,13 +68,39 @@ objects; the shapes are a row's):
   (CEMPlanner.record_score_map): the env action held for all T * frameskip env steps (T: the
   CEM's horizon) that ends the agent's unclipped path (_agent_path, from the agent in states[0])
   at the cell's centre, projected as CEM's candidates there are (the cap, the arena clip); NaN
-  where the projected plan's path ends outside the cell. Training.
+  where the projected plan's path ends outside the cell. Training;
+- cem_score_map_true (SCORE_MAP_CELLS, SCORE_MAP_CELLS) float16: on a probe row of an
+  exploration CEM (online/explorers/), per cell, the same plan as cem_score_map's run in a copy of
+  the env from the row's start (online/env_copies.py: the agent and blocks' poses and
+  velocities, not pymunk's contact cache), the frame rendered at each model step's end and
+  encoded by the current world model as the policy's own frames are; then the policy's real
+  score of those tokens (_ScorePolicy._real) summed over the T steps, as cem_score_map sums the
+  imagined ones: prederror's, the actual log one-step error on the visual dims from the real
+  window, as its head's target; disagree_ensemble's, the members' variance on the real windows;
+  novelty_urlb's, the bonus of the real latents against the chunk's batch; the NGU arms', that
+  bonus times NGU's factor of the actual error (novelty_prederror: the actual one-step error;
+  novelty_disagree: the variance on the real window). NaN where cem_score_map is. Training;
+- cem_score_first () float32: the executed first model step's term of the plan's predicted
+  score, from a rollout of the returned plan, as CEM scores a sample. Training, exploration CEM;
+- cem_score_first_true () float32: that step's real score, as cem_score_map_true's, on the
+  frame after the chunk, under the models that scored the plan (before the chunk's update); NaN
+  where the loop put an object back in the chunk. Training, exploration CEM but empowerment;
+- cem_pos_long (iters, samples, LONG_HORIZON, 2) float16 px and cem_step_score_long (iters,
+  samples, LONG_HORIZON) float16: on a probe row, each candidate extended to LONG_HORIZON model
+  steps (_ScoreCEM._extend: the steps past T drawn from the CEM's own generator, projected as
+  the candidates are), its agent position at the end of each model step, as cem_pos's, and each
+  step's score term. CEM ranks, refits and reports cem_score on the candidates' own T steps, so
+  cem_step_score_long[..., :T].sum(-1) is cem_score up to the rollout's batch shape, and the plan
+  is a plain CEM's. Training, exploration CEM but empowerment.
 The other cem_* fields hold the planned rows alone, in order: cem_*[j] is row
 flatnonzero(planned)[j]'s. cem_score_map holds every row the policy acts on with CEM (an
 explorer's after its contact warm-up), whether or not CEM planned there: the table's last rows,
 so cem_score_map[j] is row len(step) - len(cem_score_map) + j's; today these are the planned
-rows. Training records them unless record_trajectory is off; the eval only with
-record_trajectory, and never cem_score_map. A file without a planned row (contact) has none.
+rows. cem_score_map_true and the cem_*_long fields hold the probe rows among those, in order:
+cem_score_map_true[j] is row flatnonzero(mapped & planned)[j]'s, when no probe row falls in the
+warm-up. Training records them unless record_trajectory is off; the eval only with
+record_trajectory, and never cem_score_map, cem_score_first or the probe rows' fields. A file
+without a planned row (contact) has none.
 
 File fields:
 - held-out: latent_std and latent_erank (stages,) float32, per stage (online/prediction_eval.py's
@@ -86,7 +116,9 @@ File fields:
 A replay starts only where prepare ran, at an episode's start: the state lacks the blocks'
 velocities, the kick RNG's position and pymunk's contact state.
 Recording copies tensors off CEM's path, runs the env's success check and scores the score map's
-plans as CEM scores its candidates: it draws from no RNG, steps no env and trains no model.
+plans as CEM scores its candidates: it draws from no RNG, steps no env and trains no model. A
+probe row's true map steps copies of the env alone; its extended candidates draw from the CEM's
+own generator.
 """
 
 import os
@@ -102,6 +134,7 @@ from online.explorers.base import _agent_path
 
 TRAJECTORY_STEPS_PER_FILE = 500  # loop steps per trajectory file, ~24 MB with CEM
 SCORE_MAP_CELLS = 40  # cem_score_map's cells per side of the frame
+LONG_HORIZON = 20  # model steps of a probe row's extended candidates (cem_*_long)
 LOG_Z_LOSS = "policy/prederror/log_z_loss"
 HELDOUT_TERMS = ("z_loss", "z_visual_loss", "z_proprio_loss",
                  "curvature_loss_used_for_training", "loss")
@@ -114,7 +147,10 @@ EPISODE = {"goal": np.float32, "start": np.float32, "seed": np.int64, "reached":
 COLUMNS = {  # each file's columns, by kind, and their dtypes
     "trajectory": {**ROW, **EPISODE, "pair": np.int32, "contacts": np.float32,
                    "kicks": np.float32, "put_backs": np.float32, LOG_Z_LOSS: np.float32, **CEM,
-                   "cem_score_map": np.float16},
+                   "cem_score_map": np.float16, "mapped": np.bool_,
+                   "cem_score_map_true": np.float16, "cem_score_first": np.float32,
+                   "cem_score_first_true": np.float32, "cem_pos_long": np.float16,
+                   "cem_step_score_long": np.float16},
     "heldout": {**ROW, **{t: np.float32 for t in HELDOUT_TERMS}},
     "success": {**ROW, **EPISODE, "goal_latent_dist": np.float32, **CEM},
 }
@@ -130,15 +166,23 @@ class CEMRecorder:
     the call's step and every goal's proprio as the env runs from it, (goals, 4): the agent's
     position and velocity, as in its row's states[0]; clip: whether the env's actions are
     clipped into the arena (_agent_path); fields: whether to keep the cem_* fields, or only
-    which goals each call planned."""
+    which goals each call planned; probe(step): whether the step is a probe row (None: none);
+    copies: the env copies (online/env_copies.py) a probe row's true map runs its plans in, from
+    env as it stands (the stream's)."""
 
-    def __init__(self, env, preprocessor, frameskip, where, clip, fields=True):
+    def __init__(self, env, preprocessor, frameskip, where, clip, fields=True, probe=None,
+                 copies=None):
         self.env, self.frameskip, self.where, self.clip = env, frameskip, where, clip
-        self.fields = fields
+        self.fields, self.probe, self.copies = fields, probe, copies
+        self.preprocessor = preprocessor
         self.mean = torch.as_tensor(preprocessor.action_mean, dtype=torch.float64)
         self.std = torch.as_tensor(preprocessor.action_std, dtype=torch.float64)
         self._calls = {}  # (step, goal) -> its record
-        self._scored = []
+        self._scored, self._long = [], []
+
+    def probing(self):
+        """Whether where()'s step is a probe row whose fields are kept."""
+        return self.fields and self.probe is not None and self.probe(self.where()[0])
 
     def record(self, goals, action, loss):
         """Keep a scored batch: goals (g,), their candidates (g, samples, T, action dim) and
@@ -146,9 +190,21 @@ class CEMRecorder:
         if self.fields:
             self._scored.append((goals, action.detach().clone(), loss.detach().clone()))
 
+    def record_long(self, goals, action, scores):
+        """Keep a scored batch's extension on a probe row: goals (g,), their candidates extended
+        (g, samples, LONG_HORIZON, action dim) and each step's score (g, samples, LONG_HORIZON)."""
+        self._long.append((goals, action.detach().clone(), scores.detach().clone()))
+
+    def record_first(self, goals, first):
+        """Keep each goal's (goals) cem_score_first, first (goals,), at where()'s step."""
+        step, _ = self.where()
+        for goal, value in zip(goals.cpu().numpy(), first.cpu().numpy()):
+            self._record(step, goal, cem_score_first=np.float32(value))
+
     def planned(self, plan, goals):
         """Close the call: a call per goal planned (goals), from the batches kept since the last,
-        which cover the goals in order once per iteration, and plan (all goals')."""
+        which cover the goals in order once per iteration, and their extensions on a probe row,
+        and plan (all goals')."""
         step, proprio = self.where()
         if not self.fields:
             for goal in goals.cpu().numpy():
@@ -157,9 +213,7 @@ class CEMRecorder:
         g = torch.cat([s[0] for s in self._scored])
         iters = len(g) // len(goals)
         assert torch.equal(g, goals.repeat(iters)), "the batches do not cover the goals in order"
-        action, loss = (torch.cat([s[i] for s in self._scored]) for i in (1, 2))
-        action = action.unflatten(0, (iters, len(goals))).transpose(0, 1)  # (goals, iters, ...)
-        loss = loss.unflatten(0, (iters, len(goals))).transpose(0, 1)
+        action, loss = self._per_goal(self._scored, iters, len(goals))
         self._scored = []
         idx = goals.cpu().numpy()
         start = self._start(proprio, idx, plan.device)
@@ -171,21 +225,31 @@ class CEMRecorder:
             "cem_plan": plan[goals].detach().cpu().numpy().astype(np.float32),
             "cem_plan_path": self._path(plan[goals], start).cpu().numpy().astype(np.float32),
         }
+        if self._long:  # a probe row's extended candidates
+            action, scores = self._per_goal(self._long, iters, len(goals))
+            self._long = []
+            path = self._path(action, [x[:, None, None] for x in start])
+            arrays["cem_pos_long"] = path[..., ends, :].cpu().numpy().astype(np.float16)
+            arrays["cem_step_score_long"] = scores.cpu().numpy().astype(np.float16)
         for j, goal in enumerate(idx):
             self._record(step, goal, planned=True, **{k: v[j] for k, v in arrays.items()})
 
-    def record_map(self, goals, horizon, project, score):
+    def record_map(self, goals, horizon, project, score, real=None):
         """With fields, keep each goal's (goals) cem_score_map at where()'s step: of plans of
         horizon model steps, mapped by project to the ones the env executes (None: as they
-        are), scored by score (CEMPlanner._score)."""
+        are), scored by score (CEMPlanner._score); and on a probe row, with real (the policy's
+        _ScorePolicy._real), cem_score_map_true."""
         if not self.fields:
             return
         step, proprio = self.where()
         idx = goals.cpu().numpy()
         start = self._start(proprio, idx, goals.device)
-        cells = self._score_map(start, horizon, project, score).cpu().numpy().astype(np.float16)
+        maps = {"cem_score_map": self._score_map(start, horizon, project, score)}
+        if real is not None and self.probing():
+            maps["cem_score_map_true"] = self._score_map(start, horizon, project, real=real)
+        maps = {k: v.cpu().numpy().astype(np.float16) for k, v in maps.items()}
         for j, goal in enumerate(idx):
-            self._record(step, goal, cem_score_map=cells[j])
+            self._record(step, goal, **{k: v[j] for k, v in maps.items()})
 
     def pop(self):
         """The records since the last pop, one per step and goal CEM planned or mapped: step,
@@ -207,11 +271,12 @@ class CEMRecorder:
             raise ValueError("recording CEM needs the agent's velocity in the proprio")
         return agent[:, :2], agent[:, 2:]
 
-    def _score_map(self, start, horizon, project, score):
+    def _score_map(self, start, horizon, project, score=None, real=None):
         """cem_score_map of each goal, from start's (position, velocity), (goals, 2) each, for
-        plans of horizon model steps: (goals, cells, cells). Unclipped, the path's end is affine
-        in the held action a, end(a) = end(0) + a * (end(1) - end(0)) per axis, so two paths
-        solve a for each cell's centre."""
+        plans of horizon model steps: (goals, cells, cells); with real instead of score,
+        cem_score_map_true's (_true_scores). Unclipped, the path's end is affine in the held
+        action a, end(a) = end(0) + a * (end(1) - end(0)) per axis, so two paths solve a for each
+        cell's centre."""
         n, side = SCORE_MAP_CELLS, self.env.window_size / SCORE_MAP_CELLS
         p0 = start[0]
         held = p0.new_zeros(len(p0), 2, horizon * self.frameskip, 2)
@@ -227,8 +292,31 @@ class CEMRecorder:
             plans = project(plans)
         end = self._path(plans, [x[:, None] for x in start])[..., -1, :]
         inside = (torch.div(end, side, rounding_mode="floor") == cell).all(-1)
-        cells = torch.where(inside, score(plans).double(), torch.nan)
-        return cells.view(-1, n, n)
+        values = score(plans) if real is None else self._true_scores(plans, inside, real)
+        return torch.where(inside, values.double(), torch.nan).view(-1, n, n)
+
+    def _true_scores(self, plans, inside, real):
+        """The real score (real) of each plan (goals, cells², T, frameskip * 2), normalized,
+        summed over its steps, where inside: the plan denormalized as the policy hands its
+        actions to the loop and run in env copies from the env as it stands, its frames at each
+        model step's end; 0 elsewhere. The stream's env, so one goal: (1, cells²)."""
+        if len(plans) != 1:
+            raise ValueError("the true score map runs the stream's env: one goal")
+        cells = inside[0].nonzero()[:, 0]
+        a = rearrange(plans[0, cells].cpu(), "c t (f d) -> c (t f) d", f=self.frameskip)
+        env_actions = self.preprocessor.denormalize_actions(a).numpy().astype(np.float32)
+        out = torch.zeros(inside.shape, dtype=torch.float64, device=plans.device)
+        runs = self.copies.run(self.env, env_actions, self.frameskip, self.clip)
+        for batch, frames, proprio in runs:  # the workers render the next while this scores
+            out[0, cells[batch]] = real(plans[0, cells[batch]], frames, proprio).sum(-1).double()
+        return out
+
+    @staticmethod
+    def _per_goal(batches, iters, goals):
+        """The kept batches' tensors (each (g, ...), the goals in order once per iteration)
+        per goal: (goals, iters, ...) each, past the batches' goals."""
+        return [torch.cat([b[i] for b in batches]).unflatten(0, (iters, goals)).transpose(0, 1)
+                for i in (1, 2)]
 
     def _path(self, action, start):
         """The agent's position after each env step, (..., T * frameskip, 2) px float64, under
@@ -236,6 +324,11 @@ class CEMRecorder:
         a = rearrange(action, "... t (f d) -> ... (t f) d", f=self.frameskip).double()
         env_a = a * self.std.to(a.device) + self.mean.to(a.device)
         return _agent_path(self.env, env_a, start=start, clip=self.clip)[1]
+
+
+def probe_row(step, every, rows):
+    """Whether loop step `step` (from 1) is a probe row: one of the last `rows` of each `every`."""
+    return (step - 1) % every >= every - rows
 
 
 def stack(rows):

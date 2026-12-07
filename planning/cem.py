@@ -129,17 +129,18 @@ class CEMPlanner(BasePlanner):
             self.recorder.planned(plan, goals)
         return plan, np.full(n_evals, np.inf)  # all valid
 
-    def record_score_map(self, obs_0, obs_g, project=None, step=None):
+    def record_score_map(self, obs_0, obs_g, project=None, step=None, real=None):
         """Hand the recorder, if set, every goal's score map from obs_0 toward obs_g: the
         objective plan would give fixed plans of horizon model steps (_score), mapped by project
-        and scored at step as plan maps and scores its samples. A policy calls it at each chunk
-        start, whether or not CEM plans there, with the objective's state (hist) set as for plan;
-        it draws from no RNG."""
+        and scored at step as plan maps and scores its samples; and real, the policy's score of
+        those plans run in the env (the recorder's true map, on a probe row). A policy calls it
+        at each chunk start, whether or not CEM plans there, with the objective's state (hist)
+        set as for plan; it draws from no RNG."""
         if self.recorder is None:
             return
         goals = torch.arange(obs_0["visual"].shape[0], device=self.device)
         score = partial(self._score, obs_0, obs_g, g=goals, step=step)
-        self.recorder.record_map(goals, self.horizon, project, score)
+        self.recorder.record_map(goals, self.horizon, project, score, real)
 
     def _encoded(self, obs_0, obs_g):
         """The start and goal frames, encoded."""

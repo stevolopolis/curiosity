@@ -28,8 +28,7 @@ No heads and no training: the signal is the world model's encoder and predictor 
 import hydra
 import torch
 
-from online.explorers.base import _ChunkPolicy
-from online.explorers.curiosity import _PredictionScoreCEM, _score_cem
+from online.explorers.curiosity import _PredictionScoreCEM, _score_cem, _ScorePolicy
 
 _ENCODE_FRAMES = 128  # frames per encoder call, as PredErrorPolicy's store encodes them (#21)
 
@@ -110,7 +109,7 @@ class _APTMemory(_Memory):
         return idx.to(self.device)
 
 
-class NoveltyPolicy(_ChunkPolicy):
+class NoveltyPolicy(_ScorePolicy):
     """Contact play for the first `warmup` steps, then CEM maximizing the novelty summed over the
     rollout, replanned from the current frame at each chunk start and warm-started from the
     unexecuted tail, as GoalPolicy runs it. The novelty is the memory's (_Memory: the k-th
@@ -134,13 +133,12 @@ class NoveltyPolicy(_ChunkPolicy):
         cem=None,
         **kwargs,
     ):
-        super().__init__(preprocessor, frameskip, arena_clip, max_action)
+        super().__init__(wm, preprocessor, frameskip, arena_clip, max_action)
         self.cem, self.reuse_actions = _score_cem(
             _PredictionScoreCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem,
-            score_fn=self._score,
+            score_fn=self._score, seed=seed,
         )
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
-        self.wm = wm
         self.k = k
         self.warmup = warmup
         self._memory = _Memory(wm, preprocessor)
@@ -165,16 +163,26 @@ class NoveltyPolicy(_ChunkPolicy):
         z = z_hat[..., : self.wm.encoder.emb_dim]  # drop proprio: agent xy
         return self._memory.novelty(z, self.k)
 
+    def _real_hist(self):
+        """None: the novelty reads each token alone."""
+        return None
+
+    def _real_scores(self, z, horizon):
+        """The novelty of each of the real tokens z's (b, m, 1, dim) last horizon: (b, horizon)."""
+        return self._memory.novelty(self.wm.visual_only(z[:, -horizon:]).flatten(2), self.k)
+
     def _plan(self, obs):
         """Add the chunk-start frame to the memory, then CEM's plan."""
         self._memory.add(obs)
+        self._set_real(obs)
         obs_0 = {k: v[None, None] for k, v in obs.items()}
-        self.cem.record_score_map(obs_0, obs_0, self._project)  # record the chunk start's map
+        self.cem.record_score_map(obs_0, obs_0, self._project, real=self._real)  # the maps
         actions, _ = self.cem.plan(
             obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project
         )
         self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
-        return actions.detach()[:, :1].cpu()
+        self._first = actions.detach()[:, :1].cpu()
+        return self._first
 
 
 class NoveltyURLBPolicy(NoveltyPolicy):

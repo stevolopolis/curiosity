@@ -10,7 +10,13 @@ bit.
     score map (cem_score_map), the recorded run alone;
   - contact play in square_circle_kick (kicks; never reset, where it puts the circle back once,
     and per task) and in square_growing (three grows): every column in its dtype and shape;
-    put_backs are put_back's shifts.
+    put_backs are put_back's shifts;
+  - prederror and novelty_urlb, each with probe rows at steps 4 and 8 (probe.every 4, rows 1)
+    and without: every field of the run without them is the same, but mapped, and so are its
+    held-out files and checkpoints; a probe row holds its true map, NaN where its map is, and
+    its candidates extended to 20 model steps, whose first 5 steps' scores sum to cem_score
+    and whose positions are cem_pos; each planned row holds its first step's predicted and real
+    score; cem.yaml holds the CEM's settings.
 - The CEM log: the scores are minus the losses CEM ranked, the plan the one it returned, and each
   candidate's positions its own agent's, per goal, with the goals split over two rollout batches
   and one goal not planned, as the eval replans.
@@ -101,15 +107,21 @@ MODEL_CFG = {  # the released model's hydra.yaml, the part online_train.py reads
 }
 PREDERROR = ["policy=prederror", "environment=square", "steps=8", "chunks_per_target=4",
              "policy.warmup=3", "policy.hidden=16", "max_action=50", "eval.every=4"]
+NOVELTY = ["policy=novelty_urlb"] + PREDERROR[1:5] + PREDERROR[6:]
+PROBE = ["probe.every=4", "probe.rows=1"]  # probe rows at steps 4 and 8
 CONTACT = ["policy=contact", "steps=40", "chunks_per_target=10", "eval.every=null"]
 RUNS = {  # online_train.py's overrides, past ckpt_base_path and the run dir
     "prederror": PREDERROR,
     "prederror_plain": PREDERROR + ["record_trajectory=false"],
+    "prederror_probe": PREDERROR + PROBE,
+    "novelty_urlb": NOVELTY,
+    "novelty_urlb_probe": NOVELTY + PROBE,
     "kick": ["policy=contact", "environment=square_circle_kick", "steps=100",
              "chunks_per_target=25", "eval.every=null"],  # puts the circle back at env step 241
     "kick_per_task": CONTACT + ["environment=square_circle_kick", "reset=per_task"],
     "growing": CONTACT + ["environment=square_growing"],
 }
+PROBED = ("cem_score_map_true", "cem_pos_long", "cem_step_score_long")  # a probe row's alone
 TRAIN_KEYS = {"step", "train/loss", "train/z_loss", "train/z_visual_loss", "train/z_proprio_loss",
               "train/curvature_loss_used_for_training", "train/grad_norm/predictor",
               "train/grad_norm/encoder", "train/weight_drift"}  # the SPEC's, per update
@@ -257,12 +269,8 @@ def _normalized(actions):
     return ((torch.from_numpy(actions) - ACTION_MEAN) / ACTION_STD).flatten().numpy()
 
 
-def test_recording_leaves_training_alone(runs):
-    (rec, _), (plain, _) = runs["prederror"], runs["prederror_plain"]
-    log, bare = load(rec), load(plain)
-    assert sorted(bare) == sorted(k for k in log if not k.startswith("cem_"))
-    for key, value in bare.items():
-        assert np.array_equal(value, log[key], equal_nan=True), key
+def _same_models(rec, plain):
+    """The two runs' held-out files and checkpoints, at steps 0, 4 and 8, are equal."""
     for step in (0, 4, 8):
         for key, value in load(plain / "heldout" / f"step{step}.npz").items():
             assert np.array_equal(value, load(rec / "heldout" / f"step{step}.npz")[key],
@@ -272,6 +280,15 @@ def test_recording_leaves_training_alone(runs):
         for module in ("encoder", "predictor", "action_encoder", "proprio_encoder"):
             a, b = (w[module].state_dict() for w in weights)
             assert all(torch.equal(a[k], b[k]) for k in a), (step, module)
+
+
+def test_recording_leaves_training_alone(runs):
+    (rec, _), (plain, _) = runs["prederror"], runs["prederror_plain"]
+    log, bare = load(rec), load(plain)
+    assert sorted(bare) == sorted(k for k in log if not k.startswith("cem_"))
+    for key, value in bare.items():
+        assert np.array_equal(value, log[key], equal_nan=True), key
+    _same_models(rec, plain)
     assert log["step"].tolist() == list(range(1, 9))
     assert log["planned"].tolist() == [False] * 3 + [True] * 5  # contact warm-up, then CEM
     assert log["cem_pos"].shape == (5, 10, 200, 5, 2)
@@ -293,6 +310,46 @@ def test_each_row_after_the_warm_up_holds_its_score_map(runs):
     assert np.isnan(maps[:, [0, -1]]).all() and np.isnan(maps[:, :, [0, -1]]).all()
     assert (np.isfinite(maps).sum(axis=(1, 2)) > 1000).all()
     assert all(not np.array_equal(a, b, equal_nan=True) for a, b in zip(maps[:-1], maps[1:]))
+
+
+@pytest.mark.parametrize("name", ["prederror", "novelty_urlb"])
+def test_probe_rows_leave_training_alone(runs, name):
+    (plain, _), (probed, _) = runs[name], runs[f"{name}_probe"]
+    log, base = load(probed), load(plain)
+    assert log["mapped"].tolist() == [step % 4 == 0 for step in range(1, 9)]
+    assert not base["mapped"].any()
+    assert sorted(log) == sorted([*base, *PROBED])
+    for key, value in base.items():
+        if key != "mapped":
+            assert np.array_equal(value, log[key], equal_nan=True), key
+    _same_models(probed, plain)
+
+
+@pytest.mark.parametrize("name", ["prederror_probe", "novelty_urlb_probe"])
+def test_a_probe_row_holds_its_true_map_and_long_candidates(runs, name):
+    run, _ = runs[name]
+    log = load(run)
+    planned = np.flatnonzero(log["planned"])
+    assert planned.tolist() == list(range(3, 8))  # past the 3-step warm-up
+    probe = log["mapped"][planned]  # the probe rows among the planned rows (steps 4 and 8)
+    true, maps = log["cem_score_map_true"], log["cem_score_map"][probe]
+    assert true.shape == (2, 40, 40) and true.dtype == np.float16
+    assert np.array_equal(np.isnan(true), np.isnan(maps))
+    assert (np.isfinite(true).sum(axis=(1, 2)) > 1000).all()
+    assert not np.array_equal(true, maps, equal_nan=True)  # the model is not perfect
+    pos, steps = log["cem_pos_long"], log["cem_step_score_long"]
+    assert pos.shape == (2, 10, 200, 20, 2) and steps.shape == (2, 10, 200, 20)
+    assert pos.dtype == steps.dtype == np.float16
+    assert np.array_equal(pos[..., :5, :], log["cem_pos"][probe])  # the candidates' own steps
+    head = steps[..., :5].astype(np.float64).sum(-1)
+    assert np.allclose(head, log["cem_score"][probe], rtol=1e-2, atol=2e-2)
+    assert np.isfinite(steps).all() and np.abs(steps[..., 5:]).max() > 0
+    for key in ("cem_score_first", "cem_score_first_true"):
+        assert log[key].shape == (5,) and log[key].dtype == np.float32
+        assert np.isfinite(log[key]).all(), key
+    assert OmegaConf.to_container(OmegaConf.load(run / "cem.yaml")) == {
+        "horizon": 5, "var_scale": 1, "num_samples": 200, "topk": 30, "opt_steps": 10,
+        "reuse_actions": True}
 
 
 def test_the_head_estimate_sits_on_its_own_row(runs):
@@ -336,10 +393,13 @@ def test_every_column_in_its_dtype_and_shape(runs, name):
     d = 4 + 3 * objects
     shapes = {"episode": (), "step": (), "stage": (), "states": (FRAMESKIP + 1, d),
               "actions": (FRAMESKIP, 2), "goal": (d,), "start": (d,), "seed": (), "pair": (),
-              "reached": (), "planned": (), "contacts": (FRAMESKIP, objects + 2, objects + 2, 2),
+              "reached": (), "planned": (), "mapped": (),
+              "contacts": (FRAMESKIP, objects + 2, objects + 2, 2),
               "kicks": (FRAMESKIP, objects, 2), "put_backs": (FRAMESKIP, objects, 2)}
     if name == "prederror":
         shapes[LOG_Z_LOSS] = ()
+    else:  # contact: no CEM field
+        assert not [k for k in log if k.startswith("cem_")]
     assert sorted(k for k in log if not k.startswith("cem_")) == sorted(shapes)
     for key, shape in shapes.items():
         assert log[key].shape == (n, *shape) and log[key].dtype == COLUMNS["trajectory"][key], key

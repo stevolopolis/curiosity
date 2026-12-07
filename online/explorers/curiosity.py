@@ -26,6 +26,9 @@ In a never-reset world (arena_clip) the plans are projected to the actions the e
 (cap_projection).
 The heads take nothing from the world model's gradients or RNG: they init and sample from their
 own seeded RNG.
+Every explorer here and in novelty.py and ngu.py also scores real paths as its CEM scores imagined
+ones (_ScorePolicy._real): the true score map's (online/trajectory.py's cem_score_map_true) and
+the executed first model step's (cem_score_first_true).
 """
 
 import copy
@@ -40,6 +43,7 @@ from omegaconf import OmegaConf
 
 from online.explorers.base import _ChunkPolicy, clip_to_arena
 from online.stream import model_segment
+from online.trajectory import LONG_HORIZON
 from plan import DummyWandbRun
 from planning.cem import CEMPlanner
 from utils import aggregate_dct, move_to_device
@@ -52,22 +56,65 @@ class _ScoreCEM(CEMPlanner):
     goal objective: plan's obs_g is unused. score_fn reads the rollout's visual latents, the
     current frame's then the predicted ones, (samples, T + 1, dim), and its actions, (samples, T,
     action_dim), and scores each step: (samples, T). Its rollouts, and its subclasses', go
-    through _rollout, which replays them from CUDA graphs on a GPU."""
+    through _rollout, which replays them from CUDA graphs on a GPU.
+    With a recorder keeping fields, plan also records the returned plan's first model step's term
+    of its score (cem_score_first) and, on a probe row (recorder.probing), each scored batch's
+    samples extended to LONG_HORIZON model steps with each step's score (_extend): the steps past
+    the horizon draw from the CEM's own generator, seeded by seed, and the ranking, the refit and
+    the plan read the batch's own rollout alone, so they are a plain CEM's."""
 
-    def __init__(self, score_fn, **kwargs):
+    def __init__(self, score_fn, seed, **kwargs):
         super().__init__(objective_fn=None, **kwargs)
         self.score_fn = score_fn
         self._graphs = {}  # per input shape: the graph, its static inputs and its output
+        self._long_rng = torch.Generator().manual_seed(seed)  # the extensions' steps
+        self._probing, self._project = False, None  # set while plan runs
+
+    def plan(self, obs_0, obs_g, actions=None, step=None, active=None, project=None):
+        """CEMPlanner's plan; with a recorder keeping fields, its records of the plan's first
+        model step and, on a probe row, of the extended samples."""
+        recording = self.recorder is not None and self.recorder.fields
+        self._probing, self._project = recording and self.recorder.probing(), project
+        plan, valid = super().plan(obs_0, obs_g, actions, step, active, project)
+        self._probing, self._project = False, None
+        if recording:
+            goals = torch.arange(len(plan), device=plan.device)
+            if active is not None:
+                goals = goals[torch.as_tensor(active, device=plan.device)]
+            z_obs_0, _ = self._encoded(obs_0, obs_g)
+            first = self._step_scores(z_obs_0, plan[goals][:, None], goals)[:, 0]
+            self.recorder.record_first(goals, first)
+        return plan, valid
 
     def _rollout_loss(self, z_obs_0, z_obs_g, action, g, step):
-        """Minus the summed score of every sample of goals g: (len(g), num_samples)."""
-        n = self.num_samples
-        z_0 = {k: v[g].repeat_interleave(n, dim=0) for k, v in z_obs_0.items()}
+        """Minus the summed score of every sample of goals g: (len(g), samples). On a probe
+        row's plan, also the samples extended (_extend), after."""
+        score = self._step_scores(z_obs_0, action, g)
+        if self._probing:
+            self._extend(z_obs_0, action, g)
+        return -score.sum(dim=1).view(len(g), -1)
+
+    def _step_scores(self, z_obs_0, action, g):
+        """score_fn of each step of every sample of goals g, action (len(g), samples, T,
+        action_dim): (len(g) * samples, T)."""
+        z_0 = {k: v[g].repeat_interleave(action.shape[1], dim=0) for k, v in z_obs_0.items()}
         act = action.flatten(0, 1)
         with torch.no_grad():
             i_z_obses, _ = self.wm.separate_emb(self._rollout(act, z_0))
-            score = self.score_fn(i_z_obses["visual"].flatten(2), act)
-        return -score.sum(dim=1).view(len(g), n)
+            return self.score_fn(i_z_obses["visual"].flatten(2), act)
+
+    def _extend(self, z_obs_0, action, g):
+        """Hand the recorder the samples of goals g, action (len(g), samples, T, action_dim),
+        extended to LONG_HORIZON model steps, and each step's score: the steps past T are
+        N(0, var_scale) draws of the CEM's own generator, the prior CEM samples a new step from,
+        projected as plan projects its samples; the samples' own steps are kept."""
+        b, n, t, d = action.shape
+        extra = torch.randn(b, n, LONG_HORIZON - t, d, generator=self._long_rng)
+        long = torch.cat([action, (extra * self.var_scale).to(action)], dim=2)
+        if self._project is not None:  # the tail projected from where the samples' steps end
+            long = torch.cat([action, self._project(long)[:, :, t:]], dim=2)
+        scores = self._step_scores(z_obs_0, long, g).view(b, n, -1)
+        self.recorder.record_long(g, long, scores)
 
     @torch.no_grad()
     def _rollout(self, act, z_0):
@@ -113,18 +160,18 @@ class _PredictionScoreCEM(_ScoreCEM):
         super().__init__(score_fn, **kwargs)
         self.hist = None  # set by the policy's _plan
 
-    def _rollout_loss(self, z_obs_0, z_obs_g, action, g, step):
-        """Minus the summed score of every sample of goals g: (len(g), num_samples)."""
+    def _step_scores(self, z_obs_0, action, g):
+        """The score of each step of every sample of goals g, action (len(g), samples, T,
+        action_dim): (len(g) * samples, T)."""
         z_0, act = self._start(z_obs_0, action, g)
         with torch.no_grad():
-            score = self._rollout_score(z_0, act)
-        return -score.sum(dim=1).view(len(g), self.num_samples)
+            return self._rollout_score(z_0, act, action.shape[2])
 
     def _start(self, z_obs_0, action, g):
         """wm.rollout's start for every sample of goals g: the real frames, hist's then the
-        current one, (len(g) * num_samples, m + 1, ...), and the actions, the executed ones from
-        hist's frames then the sample's, (len(g) * num_samples, m + horizon, action_dim)."""
-        n = self.num_samples
+        current one, (len(g) * samples, m + 1, ...), and the actions, the executed ones from
+        hist's frames then the sample's, (len(g) * samples, m + T, action_dim)."""
+        n = action.shape[1]
         z_0 = {k: v[g] for k, v in z_obs_0.items()}
         act = action.flatten(0, 1)
         if self.hist is not None:  # the real frames first, with the actions executed from them
@@ -134,23 +181,79 @@ class _PredictionScoreCEM(_ScoreCEM):
         z_0 = {k: v.repeat_interleave(n, dim=0) for k, v in z_0.items()}
         return z_0, act
 
-    def _rollout_score(self, z_0, act):
-        """score_fn of each predicted token: (samples, horizon)."""
+    def _rollout_score(self, z_0, act, horizon):
+        """score_fn of each of the rollout's horizon predicted tokens: (samples, horizon)."""
         z = self._rollout(act, z_0)
-        return self.score_fn(self.wm.visual_prop(z[:, -self.horizon :]).flatten(2))
+        return self.score_fn(self.wm.visual_prop(z[:, -horizon:]).flatten(2))
 
 
 class _WindowScoreCEM(_PredictionScoreCEM):
     """_PredictionScoreCEM whose score_fn(z, horizon) reads the whole rollout z, the real frames'
     tokens then the predicted ones, each with its action, and scores its last horizon tokens."""
 
-    def _rollout_score(self, z_0, act):
-        """score_fn of each predicted token: (samples, horizon)."""
+    def _rollout_score(self, z_0, act, horizon):
+        """score_fn of each of the rollout's horizon predicted tokens: (samples, horizon)."""
         z = self._rollout(act, z_0)
-        return self.score_fn(z, self.horizon)
+        return self.score_fn(z, horizon)
 
 
-class _CuriosityPolicy(_ChunkPolicy):
+class _ScorePolicy(_ChunkPolicy):
+    """_ChunkPolicy that plans with an exploration CEM and scores real paths as its CEM scores
+    imagined ones: _real, the true score map's (online/trajectory.py's cem_score_map_true), and
+    real_first, the executed first model step's (cem_score_first_true). Subclasses call
+    _set_real(obs) at each chunk start they plan from, before the score map, and keep the plan's
+    executed model step in _first; they implement _real_hist() and _real_scores(z, horizon)."""
+
+    def __init__(self, wm, preprocessor, frameskip, arena_clip=False, max_action=None):
+        super().__init__(preprocessor, frameskip, arena_clip, max_action)
+        self.wm = wm
+        self.device = next(wm.parameters()).device
+        self._context, self._first = None, None
+
+    def real_first(self, obs):
+        """The real score of the model step executed from the last chunk start, if CEM planned
+        it there (None if not), obs the frame after it: online_train.py takes it after the chunk,
+        before observe and the update, so the models are the ones that scored the plan."""
+        if self._first is None:
+            return None
+        plan, self._first = self._first, None
+        return float(self._real(plan, obs["visual"][None, None], obs["proprio"][None, None])[0, 0])
+
+    @torch.no_grad()
+    def _set_real(self, obs):
+        """Keep the chunk start's real context: the tokens of the real frames before it
+        (_real_hist; None for none) and its frame's encode_obs, under the current model."""
+        self._context = self._real_hist(), self._encode_real(
+            obs["visual"][None, None], obs["proprio"][None, None]
+        )
+
+    @torch.no_grad()
+    def _real(self, plans, frames, proprio):
+        """The arm's real score of each step of each plan from the chunk start, plans (b, T,
+        action_dim) normalized: _real_scores of the real tokens, the context's then the chunk
+        start's and those of the frames after each model step, (b, T, h, w, 3) uint8 with the
+        proprio there (b, T, proprio dim), as the env gives them, each token with the plan's
+        action from it (zero after the last): (b, T)."""
+        hist, z_0 = self._context
+        b, t = plans.shape[:2]
+        z = self._encode_real(frames, proprio)
+        z = {k: torch.cat([z_0[k].expand(b, *z_0[k].shape[1:]), v], dim=1) for k, v in z.items()}
+        plans = plans.to(self.device)
+        tokens = self.wm.encode(None, torch.cat([plans, torch.zeros_like(plans[:, :1])], 1), z)
+        if hist is not None:
+            tokens = torch.cat([hist.expand(b, *hist.shape[1:]), tokens], dim=1)
+        return self._real_scores(tokens, t)
+
+    def _encode_real(self, frames, proprio):
+        """encode_obs of real frames (b, t, h, w, 3) uint8, transformed on the device as the
+        novelty memory's are, with their proprio (b, t, proprio dim) as the env gives it."""
+        visual = self.preprocessor.preprocess_obs_visual(torch.as_tensor(frames).to(self.device))
+        proprio = self.preprocessor.normalize_proprios(torch.as_tensor(proprio))
+        obs = {"visual": self.preprocessor.transform(visual), "proprio": proprio.to(self.device)}
+        return self.wm.encode_obs(obs)
+
+
+class _CuriosityPolicy(_ScorePolicy):
     """Records transitions, trains the heads after each chunk and plans with CEM on their
     score. Subclasses implement the replay, _add_frame(obs) (keep a chunk-start frame),
     _record() (add the last transition), _replay_len() and _batch(idx) (the inputs (z, a), or z
@@ -183,19 +286,17 @@ class _CuriosityPolicy(_ChunkPolicy):
         cem=None,
         **kwargs,
     ):
-        super().__init__(preprocessor, frameskip, arena_clip, max_action)
+        super().__init__(wm, preprocessor, frameskip, arena_clip, max_action)
         self.cem, self.reuse_actions = _score_cem(
             _ScoreCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem,
-            score_fn=self._score,
+            score_fn=self._score, seed=seed,
         )
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
         self.warmup = warmup
-        self.wm = wm
         self.action_dim = action_dim
         self.replay_size = replay_size
         self.train_steps = train_steps
         self.batch_size = batch_size
-        self.device = next(wm.parameters()).device
         z_dim = wm.encoder.emb_dim  # one visual token per frame
         self.action_input = action_input
         in_dim = z_dim + action_dim if action_input else z_dim  # (z, a), or z alone
@@ -267,14 +368,16 @@ class _CuriosityPolicy(_ChunkPolicy):
     def _plan(self, obs):
         """Start the chunk, then CEM's plan from the current frame."""
         self._start_chunk(obs)
+        self._set_real(obs)
         obs_0 = {k: v[None, None] for k, v in obs.items()}
-        self.cem.record_score_map(obs_0, obs_0, self._project)  # record the chunk start's map
+        self.cem.record_score_map(obs_0, obs_0, self._project, real=self._real)  # the maps
         actions, _ = self.cem.plan(
             obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project
         )
         self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
         action = actions.detach()[:, :1].cpu()
         self._acts.append(action.to(self.device))
+        self._first = action
         return action
 
     def _train(self):
@@ -433,8 +536,31 @@ class PredErrorPolicy(_CuriosityPolicy):
             return self.heads[0](torch.cat([z[:, :-1], a], dim=-1))[..., 0]  # frame t, action t
         return self.heads[0](z[:, 1:])[..., 0]  # the predicted frames 1..T
 
+    def _real_hist(self):
+        """The tokens of the real frames before the chunk start in its transition's window, the
+        newest min(num_hist - 1, len) under the current model, each with the action executed
+        from it: (1, h, 1, dim); None for none. At the chunk start, after _start_chunk."""
+        h = min(len(self._acts), self.wm.num_hist - 1)
+        if not h:
+            return None
+        frame = {k: v[-h - 1 : -1][None] for k, v in self._store.items()}
+        visual = self.preprocessor.preprocess_obs_visual(frame["visual"])
+        obs = {"visual": self.preprocessor.transform(visual), "proprio": frame["proprio"]}
+        return self.wm.encode(obs, frame["action"])
 
-class EnsembleDisagreePolicy(_ChunkPolicy):
+    def _real_scores(self, z, horizon):
+        """The actual log one-step error of each of the real tokens z's (b, m, 1, dim) last
+        horizon, on the visual dims, from the up to num_hist tokens before it, as _batch
+        computes the head's target: (b, horizon)."""
+        n, end, err = self.wm.num_hist, z.shape[1], []
+        for t in range(end - horizon, end):
+            pred = self.wm.visual_only(self.wm.predict(z[:, max(t - n, 0) : t])[:, -1])
+            true = self.wm.visual_only(z[:, t])
+            err.append(F.mse_loss(pred.flatten(1), true.flatten(1), reduction="none").mean(1))
+        return torch.stack(err, dim=1).clamp_min(1e-12).log()
+
+
+class EnsembleDisagreePolicy(_ScorePolicy):
     """Plan2Explore with full predictors. n_members predictors of the world model's predictor's
     architecture, each randomly initialized (_random_init) from the policy's seeded RNG, predict
     the next token from a window of up to num_hist tokens.
@@ -472,16 +598,14 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
         cem=None,
         **kwargs,
     ):
-        super().__init__(preprocessor, frameskip, arena_clip, max_action)
+        super().__init__(wm, preprocessor, frameskip, arena_clip, max_action)
         self.cem, self.reuse_actions = _score_cem(
             _WindowScoreCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem,
-            score_fn=self._score,
+            score_fn=self._score, seed=seed,
         )
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
         self.warmup = warmup
-        self.wm = wm
         self.member_lr = member_lr
-        self.device = next(wm.parameters()).device
         with torch.random.fork_rng(devices=[]):  # the members' init; the global RNG resumes after
             torch.default_generator.manual_seed(seed)
             self.members = nn.ModuleList(_random_init(wm.predictor) for _ in range(n_members))
@@ -510,13 +634,15 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
             obs_h, act_h = self._hist
             with torch.no_grad():
                 self.cem.hist = (self.wm.encode_obs(obs_h), act_h)  # under the current encoder
+        self._set_real(obs)
         obs_0 = {k: v[None, None] for k, v in obs.items()}
-        self.cem.record_score_map(obs_0, obs_0, self._project)  # record the chunk start's map
+        self.cem.record_score_map(obs_0, obs_0, self._project, real=self._real)  # the maps
         actions, _ = self.cem.plan(
             obs_0=obs_0, obs_g=obs_0, actions=self._memo, project=self._project
         )
         self._memo = actions.detach()[:, 1:] if self.reuse_actions else None
-        return actions.detach()[:, :1].cpu()
+        self._first = actions.detach()[:, :1].cpu()
+        return self._first
 
     def observe(self, obs_buffer, act_buffer):
         """Keep the newest real transition's window's newest min(num_hist - 1, len) chunk starts,
@@ -564,6 +690,19 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
         n, end = self.wm.num_hist, z.shape[1]
         windows = [z[:, max(t - n, 0) : t] for t in range(end - horizon, end)]
         return torch.stack([self._disagreement(w) for w in windows], dim=1)
+
+    def _real_hist(self):
+        """The tokens of the plan's real frames before the chunk start (cem.hist), each with the
+        action executed from it: (1, h, 1, dim); None for none."""
+        if self.cem.hist is None:
+            return None
+        z_h, act_h = self.cem.hist
+        return self.wm.encode(None, act_h, z_h)
+
+    def _real_scores(self, z, horizon):
+        """The members' variance at each of the real tokens z's (b, m, 1, dim) last horizon, from
+        the real tokens before it, as _score reads an imagined rollout: (b, horizon)."""
+        return self._score(z, horizon)
 
     def _disagreement(self, window):
         """The members' variance (mean over dims) of their predictions of the token after window,
