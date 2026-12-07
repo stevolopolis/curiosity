@@ -1,6 +1,9 @@
-"""Collect an environment's oracle goals: per stage, N_PAIRS eval (start, goal) pairs drawn at
-random and kept when the oracle reaches them within REPLANS replans (80 env steps, 20 under the
-eval's 100).
+"""Collect an environment's oracle goals, one of two sets (--set, SETS): per stage, N_PAIRS eval
+(start, goal) pairs drawn at random and kept when the oracle reaches them within the set's
+replans. oracle_long: REPLANS, 16 (80 env steps, 20 under the eval's 100). oracle_short: 5 (25
+env steps, CEM's horizon), a goal one planning horizon away, as DINO-WM's and AdaJEPA's goals
+and the contact goals are; the long set's pairs take the oracle a median of 35 env steps.
+Steps 1 to 4 are the long set's; step 5 is what the short set changes.
 
 Why: the environment's eval goals (online/collect.py) are its collector's play, the contact
 policy's, so they favour the contact arm. No policy draws these. The oracle is
@@ -48,13 +51,23 @@ its own stream, default_rng([seed, stage, kind, part]):
    carried on by the next, and the run without --kind plays what is missing and writes the
    files. --parts plays a span of a kind's parts, so a kind the oracle seldom reaches is
    played by several jobs at once. A kind short after MAX_PARTS parts raises.
+5. oracle_short, three changes. A pair is kept when the oracle reaches it within 5 replans, the
+   plays without the teleport as many. The agent sits behind the push at both ends
+   (_pair_behind): at the start, at TELEPORT's agent distance (15-40 px) from the footprint of
+   an object the pair moves and within TELEPORT's cone (60 deg) of straight behind its push,
+   the ray from its start centre away from its goal centre; at the goal, the same of its goal
+   footprint. No pair moves two objects: the pairs split evenly over the objects
+   (square_circle: 75 the square, 75 the circle). The shift, the turn, the rest, the eval's
+   tolerance and the teleport pairs' recipe are the long set's. Its parts draw from streams of
+   their own, default_rng([seed, stage, kind, part, 1]).
 
-Writes conf/online/environment/<name>.oracle_long.goals.json, {"stages": [{"eval": [{"start",
+Writes conf/online/environment/<name>.<set>.goals.json, {"stages": [{"eval": [{"start",
 "goal"}, ...], "eval_tags": [{"moved": [the objects whose goal pose is not their start pose],
-"teleport": bool}, ...]}]} (environment.write's format; the yaml names it under
-oracle_long_goals), the pairs in
-kind order; and, as oracle_eval_hanqi.py writes its own (run outputs, not committed), in
-eval_outputs/oracle_goals/<name>/: config.yaml, the settings; parts/stage<s>-kind<j>-part<p>.npz,
+"teleport": bool}, ...]}]} (environment.write's format; the yaml names it under <set>_goals;
+the two sets' files have the same fields), the pairs in kind order; and, as
+oracle_eval_hanqi.py writes its own (run outputs, not committed), in
+eval_outputs/oracle_goals/<name>/ (oracle_short: eval_outputs/oracle_short_goals/<name>/):
+config.yaml, the settings; parts/stage<s>-kind<j>-part<p>.npz,
 the oracle's plays of a part's PART pairs, reached or not, in the eval's format
 (online/trajectory.py: per pair success and log margin; a row per pair and replan, up to its
 success, the executed actions replayed from the start), and beside it, in a world with a
@@ -65,8 +78,9 @@ format; summary.json, per stage and kind the parts read and their pairs tried an
 steps to its goal, and the count of pairs tagged teleport.
 
 usage (repo root, ts env, CPU):
-  python -m online.collect_oracle_goals <environment name> --ckpt-base-path <release model dir>
-      [--seed 0] [--workers 32] [--kind <index in _kinds' order> [--parts <first> <end>]]
+  python -m online.collect_oracle_goals <environment name> --set oracle_long|oracle_short
+      --ckpt-base-path <release model dir> [--seed 0] [--workers 32]
+      [--kind <index in _kinds' order> [--parts <first> <end>]]
 """
 
 import argparse

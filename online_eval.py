@@ -15,10 +15,11 @@ planner, record_trajectory, and goal_set unless contact, so a variant's config.y
 goal_set still matches); a variant whose config.yaml holds other settings fails.
 Without a variant, seed, plan_cfg, planner and goal_set must be conf/online/eval.yaml's
 (record_trajectory alone may change: it adds cem_* and changes no result). goal_set picks the
-eval pairs: contact (the default), the environment's goals file's; oracle_long, its
-oracle_long_goals file's (online/collect_oracle_goals.py), under the variant oracle-long-goals.
-A launch scores a checkpoint on both sets with two calls, step=<k>, then step=<k>
-goal_set=oracle_long variant=oracle-long-goals. A new result of
+eval pairs: contact (the default), the environment's goals file's; oracle_short and oracle_long,
+its oracle_short_goals and oracle_long_goals files' (online/collect_oracle_goals.py), under the
+variants oracle-short-goals and oracle-long-goals. A launch scores a checkpoint on the contact
+and the short oracle goals with two calls, step=<k>, then step=<k> goal_set=oracle_short
+variant=oracle-short-goals. A new result of
 the default settings is also logged into the training's wandb run, while it trains or after: the
 success rate on the stage's goals (success/stage<k>), at its step, as one more writer in wandb's
 shared mode. Not when WANDB_MODE is disabled or offline, or the run did not log online. Then it
