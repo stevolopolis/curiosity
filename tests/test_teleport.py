@@ -27,11 +27,11 @@ SPEC = ("pushobj", [], {"with_velocity": True})  # the env as gym.make builds th
 STEPS = 20
 
 
-def _state(block, agent, velocity=(0, 0)):
-    return np.array([*agent, *block, 0.0, *velocity], np.float32)  # the block at angle 0
+def _state(block, agent, velocity=(0, 0), angle=0.0):
+    return np.array([*agent, *block, angle, *velocity], np.float32)
 
 
-ON = _state(MARKER - 60 * D, MARKER - 140 * D, (30, -20))  # its corner 12 px onto the marker
+ON = _state(MARKER - 60 * D, MARKER - 140 * D, (30, -20), 0.4)  # the marker's corner inside it
 NEAR = _state(MARKER - 90 * D, MARKER - 168 * D)  # 8 px off the marker, the agent behind it
 PUSH = (0.3 * D).astype(np.float32)  # the agent's PD target 30 px on toward the marker
 
@@ -65,14 +65,16 @@ def test_a_block_on_the_marker_lands_at_to_with_the_agent_at_rest():
     from there is the step from the moved state in a world without the teleport."""
     env = _world()
     env.prepare(0, ON)
+    env.block.velocity, env.block.angular_velocity = (12, -7), 0.8  # moving and turning
     before = _bodies(env)
     env._clear_contacts()
     after = _bodies(env)
     assert np.array_equal(after[1, :2], TO)
     assert np.allclose(after[0, :2] - before[0, :2], TO - before[1, :2], rtol=0, atol=1e-9)
-    assert after[1, 2] == before[1, 2]  # the angle
-    assert not after[:, 3:].any() and before[0, 3:5].any()  # at rest; the agent was moving
-    moved = _state(after[1, :2], after[0, :2])
+    assert after[1, 2] == before[1, 2] != 0  # the angle
+    assert before[0, 3:5].all() and before[1, 3:].all()  # both were moving, the block turning
+    assert not after[:, 3:].any()  # at rest
+    moved = _state(after[1, :2], after[0, :2], angle=after[1, 2])
     env.prepare(0, ON)
     want = _play(_world(None), moved, [PUSH] * 5)
     got = np.stack([env.step(PUSH)[3]["state"] for _ in range(5)])
