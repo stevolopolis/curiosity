@@ -25,7 +25,7 @@ Per stage, in the stage's world (stage_world), from default_rng([seed, stage]):
    none) and CEM's draws seeded from the stage's generator. A pair is kept when a replan ends
    within eval_state's tolerance of its goal, in draw order until its kind has its share; a batch
    draws, per kind short of its share, its shortfall over the kind's reach rate so far (Laplace:
-   (reached + 1) / (tried + 2)).
+   (reached + 1) / (tried + 2)), MAX_DRAWS at most; a stage short after MAX_BATCHES raises.
 
 Writes conf/online/environment/<name>.oracle.goals.json, {"stages": [{"eval": [{"start", "goal"},
 ...], "eval_tags": [{"moved": [the objects whose goal pose is not their start pose], "teleport":
@@ -66,9 +66,10 @@ from online.trajectory import save_config, save_success
 ROOT = Path(__file__).resolve().parents[1]
 N_PAIRS = MIN_EVAL  # pairs per stage
 REPLANS = 16  # the oracle's replans to reach a goal: 80 env steps, 20 under the eval's 100
-R, R_AGENT, THETA = 150.0, 150.0, np.pi / 4  # a goal's bounds: px an object or the agent moves,
-# rad an object turns
+R, THETA = 150.0, np.pi / 4  # bound a moved object's goal: px shifted, rad turned
+R_AGENT = 150.0  # bound the agent's goal: px from its start
 MAX_BATCHES = 20  # batches before a stage gives up
+MAX_DRAWS = 500  # a kind's draws per batch at most: a poor early reach rate overdraws less
 
 
 def _kinds(n_objects):
@@ -165,13 +166,13 @@ def _stage(mpc, make, world, seed, s, log):
     rng = np.random.default_rng([seed, s])
     kept = [[] for _ in kinds]
     tried, reached = [0] * len(kinds), [0] * len(kinds)
-    batches = []
-    for _ in range(MAX_BATCHES):
-        short = [k["n"] - len(mine) for k, mine in zip(kinds, kept)]
-        if not any(short):
-            break
+    batches, short = [], [k["n"] for k in kinds]
+    while any(short):
+        if len(batches) == MAX_BATCHES:
+            raise ValueError(f"stage {s}: kept {[len(m) for m in kept]} of {kinds} after "
+                             f"{MAX_BATCHES} batches")
         draws = [j for j, n in enumerate(short)
-                 for _ in range(math.ceil(n * (tried[j] + 2) / (reached[j] + 1)) if n else 0)]
+                 for _ in range(min(math.ceil(n * (tried[j] + 2) / (reached[j] + 1)), MAX_DRAWS))]
         pairs = [_pair(rng, bodies, objects, kinds[j]["moved"]) for j in draws]
         cem_seed = int(rng.integers(2**31))
         t0 = time.perf_counter()
@@ -185,9 +186,7 @@ def _stage(mpc, make, world, seed, s, log):
                         "cem_seed": cem_seed, "max_pred_gap_px": gap,
                         "t_s": round(time.perf_counter() - t0, 1)})
         log(f"stage {s} batch {len(batches)}: {batches[-1]}; kept {[len(m) for m in kept]}")
-    else:
-        raise ValueError(f"stage {s}: kept {[len(m) for m in kept]} of {kinds} after "
-                         f"{MAX_BATCHES} batches")
+        short = [k["n"] - len(mine) for k, mine in zip(kinds, kept)]
     summary = {"stage": s, "kinds": [{**k, "tried": t, "reached": r}
                                      for k, t, r in zip(kinds, tried, reached)],
                "batches": batches}
@@ -234,13 +233,13 @@ def main():
     parser.add_argument("--workers", type=int, default=32, help="simulator processes")
     args = parser.parse_args()
     env_cfg = OmegaConf.load(ENV_DIR / f"{args.environment}.yaml")
-    mpc, make, _ = _planner(args.ckpt_base_path, args.workers)  # the success eval's MPC settings
+    mpc, make, _ = _planner(args.ckpt_base_path, args.workers)  # build the eval's MPC, as oracle
     eval_cfg = OmegaConf.load(ROOT / "conf" / "online" / "eval.yaml")
     plan = OmegaConf.to_container(OmegaConf.merge(
         OmegaConf.load(ROOT / "conf" / eval_cfg.plan_cfg), {"planner": eval_cfg.planner}
     ))
     out_dir = ROOT / "eval_outputs" / "oracle_goals" / args.environment
-    save_config(out_dir / "config.yaml", {  # the settings, or a check against those there
+    save_config(out_dir / "config.yaml", {  # save the settings, or check the dir's
         "planner": {**plan["planner"], "max_iter": REPLANS}, "objective": plan["objective"],
         "seed": args.seed, "env_seed": EPISODE_SEED,
         "bounds": {"R": R, "R_AGENT": R_AGENT, "THETA_deg": math.degrees(THETA)},

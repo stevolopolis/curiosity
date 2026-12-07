@@ -11,7 +11,8 @@ goal's up to its success; with record_trajectory the rows also hold CEM's candid
 file exists is skipped, so one SLURM array task per step can be requeued. An eval variant
 (`variant`: a name for settings other than the defaults, e.g. a CEM budget) writes under
 <run_dir>/success/<variant>/, beside its config.yaml, the settings it ran (seed, plan_cfg,
-planner, goal_set, record_trajectory); a variant whose config.yaml holds other settings fails.
+planner, record_trajectory, and goal_set unless contact, so a variant's config.yaml from before
+goal_set still matches); a variant whose config.yaml holds other settings fails.
 Without a variant, seed, plan_cfg, planner and goal_set must be conf/online/eval.yaml's
 (record_trajectory alone may change: it adds cem_* and changes no result). goal_set picks the
 eval pairs: contact (the default), the environment's goals file's; oracle, its oracle_goals
@@ -58,7 +59,7 @@ from plan import load_model, segments_dset
 
 log = logging.getLogger(__name__)
 POLL_S = 30  # watch: seconds between looks at the run dir
-VARIANT_KEYS = ("seed", "plan_cfg", "planner", "goal_set", "record_trajectory")  # config.yaml
+VARIANT_KEYS = ("seed", "plan_cfg", "planner", "record_trajectory")  # a variant's config.yaml
 GOAL_SETS = {"contact": "goals", "oracle": "oracle_goals"}  # goal_set: the environment's part
 
 
@@ -66,8 +67,8 @@ GOAL_SETS = {"contact": "goals", "oracle": "oracle_goals"}  # goal_set: the envi
 def _workspace(settings, run_dir, run_cfg, step):
     """The eval's workspace (online/success_eval.py's make_workspace) for checkpoint step of the
     run, with settings' seed, plan_cfg and planner, on the stage's eval pairs of settings'
-    goal_set (contact in a variant's dir from before it); and the stage. Its env workers stop at
-    exit."""
+    goal_set (contact when a variant's config.yaml names none); and the stage. Its env workers
+    stop at exit."""
     ckpt = run_dir / "checkpoints" / f"model_step{step}.pth"
     if not ckpt.exists():
         raise FileNotFoundError(ckpt)
@@ -253,7 +254,10 @@ def main(cfg: OmegaConf):
                          "variant=<name> for them")
     out = success_path(run_dir, 0, cfg.variant).parent
     if cfg.variant is not None:  # its settings, or a check against those its dir holds
-        save_config(out / "config.yaml", {k: cfg[k] for k in VARIANT_KEYS})
+        settings = {k: cfg[k] for k in VARIANT_KEYS}
+        if cfg.goal_set != "contact":  # leave a contact variant's config as before goal_set
+            settings["goal_set"] = cfg.goal_set
+        save_config(out / "config.yaml", settings)
     if cfg.step == "watch":
         _watch(cfg, run_dir, run_cfg)
     elif cfg.step is not None:

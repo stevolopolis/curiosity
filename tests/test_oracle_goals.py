@@ -87,7 +87,9 @@ def test_a_goal_keeps_its_bounds(name):
                     assert turn == 0
                 else:
                     turns.append(turn)
-                assert C._moves(start, goal, i, world["objects"][i])
+                alone = start.copy()  # the start, object i alone at its goal pose
+                alone[2 + 3 * i : 5 + 3 * i] = goal[2 + 3 * i : 5 + 3 * i]
+                assert not env.eval_state(alone, start)["success"]
             agents.append(np.linalg.norm(goal[:2] - start[:2]))
             assert np.array_equal(goal[-2:], [0, 0]) and np.array_equal(start[-2:], [0, 0])
             check_state(env, cfg, "start", start)
@@ -153,6 +155,7 @@ def test_the_tags_match_the_kept_pairs(tmp_path, monkeypatch):
     kept pair; written as environment.write writes, the file reads back, its tags ints and bools,
     and passes validate."""
     monkeypatch.setattr(C, "_attempt", _fake_attempt)
+    monkeypatch.setattr(C, "MAX_BATCHES", 1)  # the one batch that fills the shares is the last
     cfg, _, _ = _world("square_circle")
     mpc, make, _ = C._planner(_model(tmp_path), 2)
     stages, plays, summaries = C.collect(cfg, mpc, make, 0, lambda line: None)
@@ -212,7 +215,8 @@ def test_goal_set_picks_the_oracle_pairs(tmp_path, monkeypatch):
 
 def test_goal_set_needs_a_variant_and_is_saved_with_it(tmp_path):
     """online_eval.py (step=null, the table alone) refuses goal_set=oracle without a variant, and
-    saves it in the variant's config.yaml with one."""
+    saves it in the variant's config.yaml with one; a contact variant's config.yaml from before
+    goal_set (no such key) still matches, and stays as it is."""
     cfg = OmegaConf.load(ENV_DIR / "square.yaml")
     cfg.oracle_goals = _oracle_file(tmp_path, cfg, load(cfg, "goals")["stages"][0]["eval"])
     run = tmp_path / "run"
@@ -222,13 +226,20 @@ def test_goal_set_needs_a_variant_and_is_saved_with_it(tmp_path):
                    run / ".hydra" / "config.yaml")
 
     def _eval(*overrides):
-        return subprocess.run([sys.executable, "online_eval.py", f"run_dir={run}",
-                               "goal_set=oracle", *overrides],
+        return subprocess.run([sys.executable, "online_eval.py", f"run_dir={run}", *overrides],
                               cwd=ROOT, capture_output=True, text=True)
 
-    out = _eval()
+    out = _eval("goal_set=oracle")
     assert out.returncode != 0 and "goal_set differ from conf/online/eval.yaml's" in out.stderr
-    out = _eval("variant=oracle-goals")
+    out = _eval("goal_set=oracle", "variant=oracle-goals")
     assert out.returncode == 0, out.stderr[-2000:]
     saved = OmegaConf.load(run / "success" / "oracle-goals" / "config.yaml")
     assert saved.goal_set == "oracle"
+    defaults = OmegaConf.load(ROOT / "conf" / "online" / "eval.yaml")
+    before = OmegaConf.create({k: defaults[k] for k in
+                               ("seed", "plan_cfg", "planner", "record_trajectory")})
+    (run / "success" / "before").mkdir()
+    OmegaConf.save(before, run / "success" / "before" / "config.yaml")
+    out = _eval("variant=before")
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert OmegaConf.load(run / "success" / "before" / "config.yaml") == before
