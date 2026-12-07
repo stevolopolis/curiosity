@@ -179,7 +179,7 @@ def main(cfg: OmegaConf):
         arena_clip=not per_task,  # the loop clips each action into the arena (clip_to_arena)
         max_action=cfg.max_action,  # px: the planning policies' cap (cap_projection)
     )
-    for key in ("cem", "execute_full_plan"):  # an explorer's keys, which others would drop
+    for key in ("cem", "execute_steps"):  # an explorer's keys, which others would drop
         if key in cfg.policy and not isinstance(getattr(policy, "cem", None), _ScoreCEM):
             raise ValueError(f"policy.{key}: {cfg.policy.name} has no exploration CEM")
 

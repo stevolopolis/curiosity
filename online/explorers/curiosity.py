@@ -20,8 +20,8 @@ disagree_ensemble's update returns each member's loss (policy/ensemble/member_lo
 For the first `warmup` steps the policy plays contact (contact.yaml's ContactPolicy, the same
 seed); each contact chunk's model action is made from the env actions the loop executes, as the
 loop makes it (model_segment), so the heads learn from the warm-up too. Then it plans with CEM,
-on untrained heads if no transition is in yet. With execute_full_plan it executes each plan's H
-model steps before the next; prederror still records and trains at every chunk start.
+on untrained heads if no transition is in yet. It executes each plan's first execute_steps model
+steps before the next; prederror still records and trains at every chunk start.
 In a never-reset world (arena_clip) the plans are projected to the actions the env executes
 (arena_projection), so the heads learn from those. With max_action, they are capped first
 (cap_projection).
@@ -178,12 +178,12 @@ class _CuriosityPolicy(_ChunkPolicy):
         arena_clip=False,
         max_action=None,
         cem=None,
-        execute_full_plan=False,
+        execute_steps=1,
         **kwargs,
     ):
-        super().__init__(preprocessor, frameskip, arena_clip, max_action, execute_full_plan)
+        super().__init__(preprocessor, frameskip, arena_clip, max_action, execute_steps)
         self.cem, self.reuse_actions = _score_cem(
-            _ScoreCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem,
+            _ScoreCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem, execute_steps,
             score_fn=self._score,
         )
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
@@ -448,13 +448,13 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
         arena_clip=False,
         max_action=None,
         cem=None,
-        execute_full_plan=False,
+        execute_steps=1,
         **kwargs,
     ):
-        super().__init__(preprocessor, frameskip, arena_clip, max_action, execute_full_plan)
+        super().__init__(preprocessor, frameskip, arena_clip, max_action, execute_steps)
         self.cem, self.reuse_actions = _score_cem(
             _WindowScoreCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem,
-            score_fn=self._score,
+            execute_steps, score_fn=self._score,
         )
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
         self.warmup = warmup
@@ -553,11 +553,14 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
         return torch.stack([self.wm.visual_prop(p).flatten(1) for p in preds]).var(dim=0).mean(-1)
 
 
-def _score_cem(cem_class, wm, preprocessor, frameskip, action_dim, plan_cfg, cem, **kwargs):
+def _score_cem(
+    cem_class, wm, preprocessor, frameskip, action_dim, plan_cfg, cem, execute_steps, **kwargs
+):
     """The plan config's sub_planner, with the keys cem (policy.cem) overrides, as a cem_class
     (kwargs: its own, e.g. score_fn), with its horizon in model steps, and the config's
     reuse_actions. The horizon is in env steps, as the sub_planner's: a multiple of frameskip.
-    A key the sub_planner lacks raises KeyError; another horizon, ValueError."""
+    A key the sub_planner lacks raises KeyError; another horizon, ValueError; so does an
+    execute_steps (policy.execute_steps) outside 1 to the horizon in model steps."""
     path = Path(__file__).resolve().parents[2] / "conf" / plan_cfg
     plan = OmegaConf.load(path).planner
     sub = OmegaConf.to_container(plan.sub_planner)
@@ -571,6 +574,9 @@ def _score_cem(cem_class, wm, preprocessor, frameskip, action_dim, plan_cfg, cem
         raise ValueError(f"policy.cem.horizon: {sub['horizon']} env steps, not a multiple of "
                          f"frameskip ({frameskip})")
     sub["horizon"] //= frameskip  # env steps -> model steps, as GoalPolicy gets it
+    if not 1 <= execute_steps <= sub["horizon"]:
+        raise ValueError(f"policy.execute_steps: {execute_steps}, not 1 to the CEM's horizon in "
+                         f"model steps ({sub['horizon']})")
     planner = cem_class(
         wm=wm,
         action_dim=action_dim,

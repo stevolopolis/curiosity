@@ -32,21 +32,19 @@ class _ChunkPolicy:
     arena_projection; with both, the cap first), runs _start_chunk(obs), what the policy learns
     there, then takes its plan's next model step, planning anew when none is left. Subclasses
     implement _plan(obs) -> (1, T, frameskip * action dim), normalized, the model steps to
-    execute: one, or with execute_full_plan a CEM plan's all (_executed). A CEM policy records
+    execute: a CEM plan's first execute_steps (_executed). A CEM policy records
     its score map at every chunk start (_score_map): in _plan, or alone at a chunk without a
     plan. The projection takes a whole plan along the agent's path from where it stands, which
     no contact changes (the agent is kinematic), so the loop's clip leaves a plan's later steps
     alone too, up to float32 round-off past ARENA_MARGIN. A jump (set_task) or a put-back
     (observe) drops the steps left: the next chunk plans anew."""
 
-    def __init__(
-        self, preprocessor, frameskip, arena_clip=False, max_action=None, execute_full_plan=False
-    ):
+    def __init__(self, preprocessor, frameskip, arena_clip=False, max_action=None, execute_steps=1):
         self.preprocessor = preprocessor
         self.frameskip = frameskip
         self.arena_clip = arena_clip
         self.max_action = max_action
-        self.execute_full_plan = execute_full_plan
+        self.execute_steps = execute_steps
         self._queue = []  # the chunk's env actions left
         self._steps = []  # the plan's model steps left, each (1, 1, frameskip * action dim)
         self._project = None
@@ -94,12 +92,12 @@ class _ChunkPolicy:
 
     def _executed(self, actions):
         """For a CEM policy (reuse_actions, _memo): the model steps of CEM's plan actions (1, H,
-        frameskip * action dim) to execute, on the CPU, the first or, with execute_full_plan, all
-        H. With reuse_actions the rest warm-starts the next plan (_memo); after a whole plan
-        nothing is left, so the next starts from CEM's prior (mu 0, sigma var_scale)."""
-        n = actions.shape[1] if self.execute_full_plan else 1
-        self._memo = actions.detach()[:, n:] if self.reuse_actions else None
-        return actions.detach()[:, :n].cpu()
+        frameskip * action dim) to execute, on the CPU: the first execute_steps (1 <= k <= H).
+        With reuse_actions the rest warm-starts the next plan (_memo); after a whole plan nothing
+        is left, so the next starts from CEM's prior (mu 0, sigma var_scale)."""
+        k = self.execute_steps
+        self._memo = actions.detach()[:, k:] if self.reuse_actions else None
+        return actions.detach()[:, :k].cpu()
 
     def _projection(self, env):
         """The cap, then the arena clip, each if set; None for neither. The clip keeps a capped

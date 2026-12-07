@@ -30,7 +30,7 @@ objects; the shapes are a row's):
 - reached () bool: the goal is met at the row's end, by the env's own check (eval_state).
   Training and eval;
 - planned () bool: CEM planned at the row's start (not contact play, a warm-up, a random draw or,
-  with policy.execute_full_plan, a later model step of the plan). Training and eval;
+  with policy.execute_steps above 1, a later model step of the plan). Training and eval;
 - goal_latent_dist (frameskip + 1,) float32: per state, the planner's last objective (plan_cfg's
   alpha) between the checkpoint's encoding of the state's frame and of the goal's: the mean
   squared error over the visual latents + alpha x that over the proprio latents. The eval
@@ -68,7 +68,7 @@ The other cem_* fields hold the planned rows alone, in order: cem_*[j] is row
 flatnonzero(planned)[j]'s. cem_score_map holds every row the policy acts on with CEM (an
 explorer's after its contact warm-up), whether or not CEM planned there: the table's last rows,
 so cem_score_map[j] is row len(step) - len(cem_score_map) + j's: the planned rows, and with
-policy.execute_full_plan the rows of each plan's later model steps too. Training records them
+policy.execute_steps above 1 the rows of each plan's later model steps too. Training records them
 unless record_trajectory is off; the eval only with record_trajectory, and never cem_score_map.
 A file of contact rows alone has none.
 

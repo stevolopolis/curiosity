@@ -16,7 +16,7 @@ plan_cfg: adajepa_plan_cem_pushobj.yaml  # under conf/: its planner.sub_planner 
 cem: {}                       # override plan_cfg's sub_planner keys for this CEM alone, e.g.
                               # {horizon: 100, var_scale: 4}; horizon in env steps, a multiple
                               # of frameskip
-execute_full_plan: false      # true: execute all of each plan's horizon, then replan; false:
-                              # its first model step, replanning every chunk
+execute_steps: 1              # the model steps of each plan executed before the next plan:
+                              # 1 replans every chunk; cem's horizon / frameskip, all of it
 warmup: 100                   # steps (chunks) of contact play before the CEM; sigma^2 from
                               # their transitions (longer if interventions dropped them all)

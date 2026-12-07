@@ -100,8 +100,8 @@ class _EmpowermentCEM(_PredictionScoreCEM):
 
 class EmpowermentPolicy(_ChunkPolicy):
     """Contact play until sigma^2 is fixed; then CEM maximizing the empowerment summed over
-    the rollout, replanned from the current frame at each chunk start (with execute_full_plan,
-    once the plan's H model steps ran) and warm-started from the unexecuted tail, as GoalPolicy
+    the rollout, replanned from the current frame once the plan's first execute_steps model
+    steps ran (1: at each chunk start) and warm-started from the unexecuted tail, as GoalPolicy
     runs it, on the actions the env executes (arena_clip). The CEM
     is the plan config's sub_planner, with policy.cem's keys, its horizon in model steps
     (_score_cem). online_train.py calls observe after every chunk."""
@@ -119,12 +119,12 @@ class EmpowermentPolicy(_ChunkPolicy):
         arena_clip=False,
         max_action=None,
         cem=None,
-        execute_full_plan=False,
+        execute_steps=1,
         **kwargs,
     ):
-        super().__init__(preprocessor, frameskip, arena_clip, max_action, execute_full_plan)
+        super().__init__(preprocessor, frameskip, arena_clip, max_action, execute_steps)
         self.cem, self.reuse_actions = _score_cem(
-            _EmpowermentCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem
+            _EmpowermentCEM, wm, preprocessor, frameskip, action_dim, plan_cfg, cem, execute_steps
         )
         self.contact = hydra.utils.instantiate(contact, seed=seed)  # as a contact run builds it
         self.wm = wm
