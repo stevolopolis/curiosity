@@ -41,9 +41,10 @@ Per stage, in the stage's world (stage_world), from default_rng([seed, stage]):
    without it, NO_TELEPORT times, a CEM seed each: a pair's tag says teleport when none of them
    reaches it, and a teleport pair is kept only then. A part depends on the seed and its own
    indices alone, and a part whose file exists is read, not played again: --kind plays one
-   kind's parts and stops, so the kinds can run as
-   parallel jobs, a job that ends early is carried on by the next, and the run without --kind
-   plays what is missing and writes the files. A kind short after MAX_PARTS parts raises.
+   kind's parts and stops, so the kinds can run as parallel jobs, a job that ends early is
+   carried on by the next, and the run without --kind plays what is missing and writes the
+   files. --parts plays a span of a kind's parts, so a kind the oracle seldom reaches is
+   played by several jobs at once. A kind short after MAX_PARTS parts raises.
 
 Writes conf/online/environment/<name>.oracle.goals.json, {"stages": [{"eval": [{"start", "goal"},
 ...], "eval_tags": [{"moved": [the objects whose goal pose is not their start pose], "teleport":
@@ -61,7 +62,7 @@ steps to its goal, and the count of pairs tagged teleport.
 
 usage (repo root, ts env, CPU):
   python -m online.collect_oracle_goals <environment name> --ckpt-base-path <release model dir>
-      [--seed 0] [--workers 32] [--kind <index in _kinds' order>]
+      [--seed 0] [--workers 32] [--kind <index in _kinds' order> [--parts <first> <end>]]
 """
 
 import argparse
@@ -308,20 +309,26 @@ def _part(mpc, make, world, kind, rng, stage, path):
     save_success(path, success, rows, margin=margins, ckpt_stage=stage)  # last: the part is whole
 
 
+def _played(mpc, make, world, seed, s, j, kind, p, parts, log):
+    """The file of part p of stage s's kind j, parts/stage<s>-kind<j>-part<p>.npz, played and
+    written when missing. log(line) reports a part played."""
+    path = parts / f"stage{s}-kind{j}-part{p}.npz"
+    if not path.exists():
+        t0 = time.perf_counter()
+        _part(mpc, make, world, kind, np.random.default_rng([seed, s, j, p]), s, path)
+        log(f"{path.name}: played in {time.perf_counter() - t0:.0f} s")
+    return path
+
+
 def _kind(mpc, make, world, seed, s, j, kind, parts, log):
-    """Stage s's kind j out of its parts in order (parts/stage<s>-kind<j>-part<p>.npz: read, or
-    played and written when missing), until it has its share: the kept pairs' plays, each (its
-    rows, its log margin, its teleport tag), in part and draw order; and the kind's summary.
-    In a world with a teleport, a reached pair's tag is that none of the NO_TELEPORT plays
-    without the teleport reached it, and a teleport kind keeps the tagged pairs alone.
-    log(line) reports each part played."""
+    """Stage s's kind j out of its parts in order (_played), until it has its share: the kept
+    pairs' plays, each (its rows, its log margin, its teleport tag), in part and draw order; and
+    the kind's summary. In a world with a teleport, a reached pair's tag is that none of the
+    NO_TELEPORT plays without the teleport reached it, and a teleport kind keeps the tagged
+    pairs alone."""
     plays, tried, reached, without = [], 0, 0, np.zeros(NO_TELEPORT, int)
     for p in range(MAX_PARTS):
-        path = parts / f"stage{s}-kind{j}-part{p}.npz"
-        if not path.exists():
-            t0 = time.perf_counter()
-            _part(mpc, make, world, kind, np.random.default_rng([seed, s, j, p]), s, path)
-            log(f"{path.name}: played in {time.perf_counter() - t0:.0f} s")
+        path = _played(mpc, make, world, seed, s, j, kind, p, parts, log)
         table = load(path)
         hits = np.flatnonzero(table["success"])  # the part's reached pairs, in draw order
         tried, reached = tried + len(table["success"]), reached + len(hits)
@@ -345,6 +352,10 @@ def _kind(mpc, make, world, seed, s, j, kind, parts, log):
         summary["reached_without_teleport"] = without.tolist()
     log(f"stage {s} kind {j}: {summary}")
     return plays[: kind["n"]], summary
+
+
+def _log(line):
+    print(line, flush=True)
 
 
 def _tag(start, goal, n_objects, teleport):
@@ -383,6 +394,17 @@ def collect(env_cfg, mpc, make, seed, out_dir, log, only=None):
     return stages, plays, summaries
 
 
+def fill(env_cfg, mpc, make, seed, out_dir, log, j, span):
+    """Play kind j's missing parts span[0] .. span[1] - 1, per stage, whatever the parts before
+    them hold: a kind with a low reach takes many parts, and jobs over spans apart play them
+    at once."""
+    for s in range(len(env_cfg.curriculum) + 1):
+        world = stage_world(env_cfg, s)
+        kind = _kinds(len(world["objects"]), "teleport" in world)[j]
+        for p in range(*span):
+            _played(mpc, make, world, seed, s, j, kind, p, out_dir / "parts", log)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("environment", help="a conf/online/environment/ name")
@@ -390,6 +412,8 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--workers", type=int, default=32, help="simulator processes")
     parser.add_argument("--kind", type=int, help="play this kind's parts alone, write no file")
+    parser.add_argument("--parts", type=int, nargs=2, metavar=("FIRST", "END"),
+                        help="with --kind: play its missing parts FIRST .. END - 1 and stop")
     args = parser.parse_args()
     env_cfg = OmegaConf.load(ENV_DIR / f"{args.environment}.yaml")
     mpc, make, _ = _planner(args.ckpt_base_path, args.workers)  # build the eval's MPC, as oracle
@@ -407,8 +431,10 @@ def main():
     if any("teleport" in world for world in settings["world"].values()):
         settings["teleport"] = {**TELEPORT, "plays_without": NO_TELEPORT}  # add the recipe
     save_config(out_dir / "config.yaml", settings)  # save the settings, or check the dir's
-    stages, plays, summaries = collect(env_cfg, mpc, make, args.seed, out_dir,
-                                       lambda line: print(line, flush=True), args.kind)
+    if args.parts is not None:
+        fill(env_cfg, mpc, make, args.seed, out_dir, _log, args.kind, args.parts)
+        return
+    stages, plays, summaries = collect(env_cfg, mpc, make, args.seed, out_dir, _log, args.kind)
     if args.kind is not None:
         return
     for s, (rows, margins) in enumerate(plays):

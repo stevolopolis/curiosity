@@ -347,13 +347,14 @@ oracle_goals: square.oracle.goals.json  # per stage: eval pairs drawn at random,
   without the teleport, on 3 CEM seeds: the pair's tag is `teleport: true` when none reaches
   it, and a teleport pair is kept only then. A kind's pairs are tried in parts of 50, each from
   its own seed stream and kept on disk, so `--kind <k>` plays one kind as a job of its own (in
-  parallel, or carried on by a second job), and the run without it plays what is missing and
+  parallel, or carried on by a second job; `--parts <first> <end>` plays a span of its parts,
+  for a kind the oracle seldom reaches), and the run without it plays what is missing and
   writes the files:
 
   ```bash
   python -m online.collect_oracle_goals <name> --ckpt-base-path <release model dir> \
-      [--seed 0 --workers 32 --kind <k>]  # <name>.oracle.goals.json;
-                                          # eval_outputs/oracle_goals/<name>/
+      [--seed 0 --workers 32 --kind <k> --parts <first> <end>]
+  # writes <name>.oracle.goals.json and eval_outputs/oracle_goals/<name>/
   ```
 
 - Run the test: `python -m pytest tests`. It validates every environment with

@@ -295,17 +295,24 @@ def _replayed(*args):
 def test_a_kind_is_its_parts_alone(tmp_path, monkeypatch):
     """A kind's pairs depend on the seed and its own parts alone: filled alone into an empty dir
     (only=2) they are the whole run's; no two parts share a stream, of one kind or of two (the
-    150 kept pairs' objects start at 150 different poses); and a part on disk is read, not
-    played again."""
+    150 kept pairs' objects start at 150 different poses); a part on disk is read, not played
+    again; and a span of a kind's parts played first (fill) is that part alone, which the run
+    after it reads."""
     monkeypatch.setattr(C, "_attempt", _fake_attempt)
     cfg, _, _ = _world("square_circle")
     mpc, make, _ = C._planner(_model(tmp_path), 2)
     stages, _, _ = C.collect(cfg, mpc, make, 0, tmp_path / "all", lambda line: None)
     alone, _, _ = C.collect(cfg, mpc, make, 0, tmp_path / "alone", lambda line: None, only=2)
+    C.fill(cfg, mpc, make, 0, tmp_path / "span", lambda line: None, 2, (1, 2))
+    assert [f.name for f in (tmp_path / "span" / "parts").iterdir()] == ["stage0-kind2-part1.npz"]
+    lines = []
+    span, _, _ = C.collect(cfg, mpc, make, 0, tmp_path / "span", lines.append, only=2)
+    assert [l.split(":")[0] for l in lines if "played" in l] == ["stage0-kind2-part0.npz"]
     monkeypatch.setattr(C, "_attempt", _replayed)
     again, _, _ = C.collect(cfg, mpc, make, 0, tmp_path / "all", lambda line: None)
     pairs = stages[0]["eval"]
-    for mine, theirs in ((alone[0]["eval"], pairs[100:]), (again[0]["eval"], pairs)):
+    for mine, theirs in ((alone[0]["eval"], pairs[100:]), (span[0]["eval"], pairs[100:]),
+                         (again[0]["eval"], pairs)):
         assert len(mine) == len(theirs)
         for a, b in zip(mine, theirs):
             assert np.array_equal(a["start"], b["start"]) and np.array_equal(a["goal"], b["goal"])
