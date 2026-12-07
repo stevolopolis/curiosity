@@ -315,12 +315,15 @@ oracle_goals: square.oracle.goals.json  # per stage: eval pairs drawn at random,
   ```
 
 - Collect the oracle goals (CPU, many cores; the oracle needs no model, only the release's
-  `hydra.yaml`), then name the file under `oracle_goals`. Per stage, from seeded random rests,
-  each goal moves a set of objects by a uniform shift of at most 150 px and a turn of at most
-  45° (a circle's angle is free), the others kept at their start poses, the agent within
-  150 px; the 150 pairs split evenly over the sets of objects that move (square_circle: 50 the
-  square alone, 50 the circle alone, 50 both). A pair is kept when the eval's MPC with the
-  simulator as the model reaches it within 16 replans (80 env steps, 20 under the eval's 100):
+  `hydra.yaml`), then name the file under `oracle_goals`. Per stage, the objects start at
+  seeded random rests, and each goal moves a set of them by a uniform shift of at most 150 px
+  and a turn of at most 45° (a circle's angle is free), the others kept at their start poses.
+  The agent starts within 150 px of the centre of an object the pair moves, and its goal is
+  within 150 px of the goal centre of one (two move: the two picks are independent); the oracle
+  seldom reaches a pair whose agent is far from them. The 150 pairs split evenly over the sets
+  of objects that move (square_circle: 50 the square alone, 50 the circle alone, 50 both). A
+  pair is kept when the eval's MPC with the simulator as the model reaches it within 16 replans
+  (80 env steps, 20 under the eval's 100):
 
   ```bash
   python -m online.collect_oracle_goals <name> --ckpt-base-path <release model dir> \

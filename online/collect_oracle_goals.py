@@ -8,13 +8,19 @@ planning/oracle_hanqi.py's OracleMPC: the success eval's MPC over CEM with the s
 model.
 
 Per stage, in the stage's world (stage_world), from default_rng([seed, stage]):
-1. Start: collect.py's rest (_rest): each object at a uniform pose START_MARGIN px inside the
-   walls, clear of the others; the agent at rest, uniform in ARENA and clear of them all.
+1. Start: the objects as collect.py's rest (_rest): each at a uniform pose START_MARGIN px
+   inside the walls, clear of the others. The agent at rest, uniform within R_AGENT px of the
+   centre of an object the pair moves, in ARENA and clear of the objects (_fits).
 2. Goal, from the start: each object the pair moves shifted by a vector uniform in the disk of
    radius R px and, unless a circle (its angle is free), turned uniformly within THETA; every
-   other object at its start pose; the agent at rest, uniform within R_AGENT px of its start. A
-   goal is drawn again until its poses fit as a rest's do (_fits) and each object it moves lies
-   outside eval_state's tolerance of its start pose (_hard), so the pair needs that move.
+   other object at its start pose; the agent at rest, uniform within R_AGENT px of the goal
+   centre of an object the pair moves. When the pair moves two objects, the one the agent starts
+   near and the one it ends near are drawn independently. A goal is drawn again until its poses
+   fit as a rest's do (_fits) and each object it moves lies outside eval_state's tolerance of
+   its start pose (_hard), so the pair needs that move.
+   The agent is drawn near an object because the oracle seldom reaches a pair whose agent
+   starts or ends far from the objects it moves (PR #106): CEM parks the agent on its own goal
+   and leaves them behind.
 3. Kinds (_kinds): the pairs split evenly over the nonempty sets of objects they move: square, all
    150 move the block; square_circle, 50 the square alone, 50 the circle alone, 50 both.
 4. Keep: the pairs are tried in batches, each one OracleMPC loop (its _loop, run's loop, which
@@ -67,7 +73,7 @@ ROOT = Path(__file__).resolve().parents[1]
 N_PAIRS = MIN_EVAL  # pairs per stage
 REPLANS = 16  # the oracle's replans to reach a goal: 80 env steps, 20 under the eval's 100
 R, THETA = 150.0, np.pi / 4  # bound a moved object's goal: px shifted, rad turned
-R_AGENT = 150.0  # bound the agent's goal: px from its start
+R_AGENT = 150.0  # bound the agent: px from a moved object's centre, at the start and the goal
 MAX_BATCHES = 20  # batches before a stage gives up
 MAX_DRAWS = 500  # a kind's draws per batch at most: a poor early reach rate overdraws less
 
@@ -105,9 +111,20 @@ def _moves(start, goal, i, obj):
     return _hard([0, 0, *start[pose]], [0, 0, *goal[pose]], [obj])
 
 
+def _near(rng, centre):
+    """A point uniform in the disk of radius R_AGENT px about centre."""
+    r, phi = R_AGENT * np.sqrt(rng.uniform()), rng.uniform(0, 2 * np.pi)
+    return centre + np.array([r * np.cos(phi), r * np.sin(phi)], np.float32)
+
+
 def _pair(rng, bodies, objects, moved):
     """A (start, goal) pair that moves the objects `moved` (the module's steps 1 and 2)."""
     start = _rest(bodies, rng)
+    first, last = rng.choice(moved, 2)  # the moved objects the agent starts near and ends near
+    while True:  # draw the agent's start until it fits
+        start[:2] = _near(rng, start[2 + 3 * first : 4 + 3 * first])
+        if _fits(start, bodies):
+            break
     while True:  # draw the goal until it fits and needs each move
         goal = start.copy()
         for i in moved:
@@ -115,8 +132,7 @@ def _pair(rng, bodies, objects, moved):
             goal[2 + 3 * i : 4 + 3 * i] += r * np.cos(phi), r * np.sin(phi)
             if objects[i]["shape"] != "circle":
                 goal[4 + 3 * i] = (goal[4 + 3 * i] + rng.uniform(-THETA, THETA)) % (2 * np.pi)
-        r, phi = R_AGENT * np.sqrt(rng.uniform()), rng.uniform(0, 2 * np.pi)
-        goal[:2] += r * np.cos(phi), r * np.sin(phi)
+        goal[:2] = _near(rng, goal[2 + 3 * last : 4 + 3 * last])
         if _fits(goal, bodies) and all(_moves(start, goal, i, objects[i]) for i in moved):
             return start, goal
 

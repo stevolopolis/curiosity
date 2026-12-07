@@ -69,13 +69,15 @@ def test_the_kinds_split_150_pairs_evenly_over_the_moved_objects():
 def test_a_goal_keeps_its_bounds(name):
     """Each kind's goals: a moved object shifted at most R px, a square turned at most THETA, a
     circle not turned, and each outside eval_state's tolerance of its start pose; the agent at
-    rest within R_AGENT px; both states pass check_state, and no start meets its goal. The draws
-    fill the bounds (over 0.9 of each), so the bounds are not met by moving less."""
+    rest within R_AGENT px of a moved object's centre, at the start and at the goal; both states
+    pass check_state, and no start meets its goal. The draws fill the bounds (over 0.9 of each),
+    so the bounds are not met by moving less. When two objects move, the agent starts near
+    either and ends near either, all four ways."""
     cfg, world, bodies = _world(name)
     env = PushTWrapper(with_velocity=True)
     env.update_env(world)
     rng = np.random.default_rng(0)
-    shifts, turns, agents = [], [], []
+    shifts, turns, agents, picks = [], [], [], set()
     for kind in C._kinds(len(world["objects"])):
         for _ in range(DRAWS):
             start, goal = C._pair(rng, bodies, world["objects"], kind["moved"])
@@ -90,14 +92,20 @@ def test_a_goal_keeps_its_bounds(name):
                 alone = start.copy()  # the start, object i alone at its goal pose
                 alone[2 + 3 * i : 5 + 3 * i] = goal[2 + 3 * i : 5 + 3 * i]
                 assert not env.eval_state(alone, start)["success"]
-            agents.append(np.linalg.norm(goal[:2] - start[:2]))
+            gaps = np.array([[np.linalg.norm(s[:2] - s[2 + 3 * i : 4 + 3 * i])
+                              for i in kind["moved"]] for s in (start, goal)])
+            agents.append(gaps.min(1))  # the agent to its nearest moved object: start, goal
+            if len(kind["moved"]) == 2 and ((gaps <= C.R_AGENT + TOL).sum(1) == 1).all():
+                picks.add(tuple(gaps.argmin(1).tolist()))  # the one object near: start, goal
             assert np.array_equal(goal[-2:], [0, 0]) and np.array_equal(start[-2:], [0, 0])
             check_state(env, cfg, "start", start)
             check_state(env, cfg, "goal", goal)
             assert not env.eval_state(goal, start)["success"]
     assert C.R * 0.9 < max(shifts) <= C.R + TOL
     assert C.THETA * 0.9 < max(turns) <= C.THETA + TOL
-    assert C.R_AGENT * 0.9 < max(agents) <= C.R_AGENT + TOL
+    assert (C.R_AGENT * 0.9 < np.max(agents, 0)).all()
+    assert (np.max(agents, 0) <= C.R_AGENT + TOL).all()
+    assert picks == ({(0, 0), (0, 1), (1, 0), (1, 1)} if name == "square_circle" else set())
 
 
 def test_a_fixed_object_keeps_its_start_pose():
