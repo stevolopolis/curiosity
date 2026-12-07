@@ -197,7 +197,9 @@ def test_one_draw_per_chunk_feeds_every_score_of_the_chunk(cls):
     latents = []
     for i in range(3):
         read.clear()
-        policy._plan(_obs((100.0 + 100 * i, 256.0), (0.0, 0.0)))
+        start = _obs((100.0 + 100 * i, 256.0), (0.0, 0.0))
+        policy._start_chunk(start)  # as _next_step does: the frame joins the memory, one draw
+        policy._plan(start)
         assert len(memory.drawn) == i + 1  # one draw at this chunk start
         assert len(read) > policy.cem.opt_steps  # the map's batches, each CEM iteration
         assert all(r is memory.latents for r in read)  # all read the chunk's draw
@@ -360,7 +362,9 @@ def test_ngu_plans_novelty_urlbs_plan_where_alpha_is_at_most_one(cls):
         if arm is cls:  # alpha < 1 at any error the tiny model makes
             _modulated(policy._modulator, [1e6, 2e6])
         torch.manual_seed(1)  # CEM's draws
-        plans.append(policy._plan(_obs((100.0, 300.0), (0.0, 0.0))))
+        start = _obs((100.0, 300.0), (0.0, 0.0))
+        policy._start_chunk(start)  # as _next_step does: the frame joins the memory
+        plans.append(policy._plan(start))
     assert torch.equal(plans[0], plans[1])
 
 

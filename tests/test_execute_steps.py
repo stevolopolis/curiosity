@@ -110,7 +110,7 @@ def _chunks(policy, n, event=None, at=None, probe=None, env=None):
             if env is not None:
                 env.agent.position = tuple(pos)
             if e == 0:
-                memory = getattr(policy, "_frames", None)
+                memory = getattr(getattr(policy, "_memory", None), "frames", None)  # novelty's
                 seen.append({"frames": 0 if memory is None else len(memory),
                              "replay": policy._replay_len() if hasattr(policy, "_end") else 0})
         segment = model_segment(policy.preprocessor, aggregate_dct(frames + [_obs(pos)]),
