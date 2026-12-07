@@ -9,7 +9,8 @@
    colour, dashed; every curve and the legend draw 1-pt lines alone, save a stage's lone point,
    marked; the released and oracle levels draw at 0.75 and 0.6 pt; a policy's seeds draw their
    mean in a band from their min to their max (none for one seed), row 1's end label giving their
-   count;
+   count; with --split, rows 3-6 draw a half-height panel per split of its policies alone, the
+   y-label at the first, and a policy in no split fails;
 2. the video, one run's or one eval's: each frame from its row: a run's loop steps a frame per
    env step; an eval's goals back to back, each in a fixed slot of its max_iter's
    states, holding its last row's end past it, so two evals rendered apart align frame by
@@ -225,6 +226,30 @@ def test_seeds_draw_their_mean_in_a_min_max_band(tmp_path, monkeypatch):
     (seeds[2] / "success" / "step400.npz").unlink()  # a seed still scoring
     with pytest.raises(AssertionError, match="seeds with other steps: success"):
         R.figure(tmp_path / "seeds", args)
+
+
+def test_splits_draw_rows_3_to_6_a_panel_per_group(tmp_path, monkeypatch):
+    run = _run(tmp_path / "contact-square_growing_seed0")
+    args = [f"{p}:square_growing={run}" for p in POLICIES]
+    splits = ["--split", "contact,prederror_cap50,empowerment", "--split", "novelty_recent"]
+    figs = []
+    monkeypatch.setattr(R.plt, "close", figs.append)
+    R.figure(tmp_path / "split", args + splits)  # a split may name a policy the env lacks
+    axes = figs[-1].axes
+    assert len(axes) == 2 + 4 * 2  # rows 1-2, then rows 3-6 a panel per split
+    assert axes[0].get_subplotspec().get_gridspec().get_height_ratios() == [2, 2] + [1] * 8
+    assert [_drawn(ax) for ax in axes] == [set(POLICIES)] * 2 + [
+        {"contact", "prederror_cap50"}, {"novelty_recent"}] * 4
+    assert [bool(ax.get_ylabel()) for ax in axes] == [True] * 2 + [True, False] * 4
+    assert axes[2].yaxis.label.get_position()[1] < 0  # between the two panels
+    with pytest.raises(AssertionError, match="novelty_recent: in 0 --split groups"):
+        R.figure(tmp_path / "split", args + splits[:2])
+
+
+def _drawn(ax):
+    """The policies with a curve in a panel, by colour."""
+    colours = {_segment(p, 2)[0]: p for p in POLICIES}
+    return {colours[line.get_color()] for line in ax.get_lines() if line.get_color() in colours}
 
 
 def _means(ax):

@@ -46,6 +46,12 @@ load and load_steps. Two groups, a subcommand each.
    refinement. Columns and curves follow the arguments' order; one legend below the panels names
    them all, as lines.
 
+   --split <policy>,<policy>,... (repeatable) splits rows 3-6 into groups of policies: for k
+   splits, each of those rows draws as k panels, 1/k of its height each, a split's policies
+   alone in each, on the y-range of all; rows 1-2 keep every policy. Each policy drawn sits in
+   exactly one split; a split may name a policy an environment lacks. A row's y-label, and
+   the one-object note, span its panels.
+
 2. video: one run's or one eval's video (a policy in an environment), a frame per env step,
    --scale times the full size. The input is a run dir (its trajectory/) or an eval's success
    npz. Each video's frames sit on a fixed axis, so videos rendered apart play in sync:
@@ -92,6 +98,7 @@ load and load_steps. Two groups, a subcommand each.
 usage (repo root, ts env):
   python analysis/readout.py figure <out> [<policy>:<env>=<run dir> ...]
       [released:<env>=<dir> ...] [oracle:<env>=<dir> ...] [pending:<env>=<note> ...]
+      [--split <policy>,<policy>,... ...]
   python analysis/readout.py video <out .mp4> <run dir | success .npz>[=<title>]
       [--goal] [--cem] [--chart contact|distance] [--steps <first>-<last>]
       [--window <loop steps>] [--scale <x>] [--crf <n>] [--part <k>/<n>]
@@ -136,6 +143,7 @@ LEVELS = {"released": ("released model (step 0)", dict(color=MUTED_HEX, lw=0.75,
           "oracle": ("oracle: the eval's MPC with the simulator as the model",
                      dict(color=INK_HEX, lw=0.6, ls=(0, (5, 3))))}  # a level's label, style
 WINDOW = 100  # loop steps per point of the movement and contact rows
+SPLIT = ("movement_mean", "movement_std", "contact1", "contact2")  # the rows --split divides
 
 FPS, CRF = 25, 28  # frames a second; the MP4's default quality (--crf)
 SIZE = 320  # px, a panel's side and a chart's width
@@ -238,15 +246,18 @@ def _style(ax, steps):
         ax.spines[side].set_color(AXIS)
 
 
-def _panel(ax, metric, runs, levels, cfg):
+def _panel(ax, metric, runs, levels, cfg, group=None):
     """One environment's panel of one row: its policies' curves, (policy, _seeds' curve, seeds),
-    and the levels per stage ({"released"|"oracle": {stage: value}}), their values in a legend
-    above it. Returns each curve's end, (step, value, label, colour)."""
+    those in group alone if given (a --split), on the y-range of all, and the levels per stage
+    ({"released"|"oracle": {stage: value}}), their values in a legend above it. Returns each
+    drawn curve's end, (step, value, label, colour)."""
     steps = cfg.steps
     changes = [(c.at * steps, c.change) for c in cfg.environment.curriculum]
     bounds = [0] + [at for at, _ in changes] + [steps]
     ends = []
     for policy, points, n in runs:
+        if group is not None and policy not in group:  # another split's policy
+            continue
         color, child = CATEGORICAL[ORDER.index(_parent(policy))], policy not in ORDER
         segments = sorted(points[metric].items())
         for i, (s, (x, y, lo, hi)) in enumerate(segments):  # a line per stage
@@ -338,11 +349,23 @@ def _objects(cfg, k):
     return " → ".join(dict.fromkeys(shapes))
 
 
+def _figure_args(argv):
+    p = argparse.ArgumentParser(prog="readout.py figure <out>",
+                                description="The environment suite's figure; see the docstring.")
+    p.add_argument("args", nargs="*", metavar="<kind>:<env>=<value>",
+                   help="a policy's run dir, or released, oracle or pending")
+    p.add_argument("--split", action="append", type=lambda s: s.split(","),
+                   metavar="<policy>,<policy>,...",
+                   help="rows 3-6 draw a panel of these policies alone; one --split per group")
+    return p.parse_intermixed_args(argv)
+
+
 def figure(out, args):
-    """The suite figure of the arguments (<kind>:<env>=<value>, see the docstring) to
-    <out>.png."""
-    envs, ns = {}, set()
-    for arg in args:
+    """The suite figure of the arguments (<kind>:<env>=<value> and --split, see the docstring)
+    to <out>.png."""
+    a = _figure_args(args)
+    envs, ns, splits = {}, set(), a.split
+    for arg in a.args:
         key, _, value = arg.partition("=")
         kind, _, name = key.partition(":")
         entry = envs.setdefault(name, {"runs": {}, "levels": {"success": {}, "heldout": {}},
@@ -370,10 +393,16 @@ def figure(out, args):
         ns |= {len(t["success"]) for t in load_steps(Path(value) / "success").values()}
     assert len(ns) == 1, f"the success files and oracles score different numbers of goals: {ns}"
     (n,) = ns
-    fig, axes = plt.subplots(len(METRICS), len(envs), figsize=(4.6 * len(envs), 3 * len(METRICS)),
-                             squeeze=False, layout="constrained")
+    for policy in {p for entry in envs.values() for p in entry["runs"]} if splits else ():
+        k = sum(policy in group for group in splits)
+        assert k == 1, f"{policy}: in {k} --split groups; each policy drawn goes in one"
+    rows = [(m, group) for m in METRICS for group in (splits if splits and m in SPLIT else [None])]
+    heights = [1 if m in SPLIT else len(splits) for m, _ in rows] if splits else None
+    fig, axes = plt.subplots(len(rows), len(envs), figsize=(4.6 * len(envs), 3 * len(METRICS)),
+                             squeeze=False, layout="constrained",
+                             gridspec_kw={"height_ratios": heights})
     fig.set_facecolor(SURFACE)
-    ylabels, ends = {}, []  # each row's first drawn panel; each panel's curve ends
+    ylabels, ends, spans = {}, [], []  # a row's panels in its first column; curve ends; texts
     for col, (name, entry) in zip(axes.T, envs.items()):
         col[0].set_title(name, color=INK_HEX, fontsize=10, loc="left", pad=16)
         if entry["note"] is not None:  # nothing to draw yet
@@ -386,28 +415,33 @@ def figure(out, args):
         assert cfg is not None, f"{name}: no run or released dir to draw on"
         n_objects = len(cfg.environment.setup.objects)
         runs = [(p, _seeds(seeds), len(seeds)) for p, seeds in entry["runs"].items()]
-        for ax, metric in zip(col, METRICS):
+        panels = {m: [ax for ax, r in zip(col, rows) if r[0] == m] for m in METRICS}  # by row
+        for ax, (metric, group) in zip(col, rows):
+            first = ax is panels[metric][0]  # a row's first panel: its title, its note
             if metric == "contact2" and n_objects < 2:
                 ax.set_axis_off()
-                ax.text(0.5, 0.5, "one object: no object 2", transform=ax.transAxes,
-                        ha="center", va="center", fontsize=9, color=MUTED_HEX)
+                if first:
+                    note = ax.text(0.5, 0.5, "one object: no object 2", transform=ax.transAxes,
+                                   ha="center", va="center", fontsize=9, color=MUTED_HEX)
+                    spans.append((note, panels[metric]))
                 continue
             levels = {"released": entry["levels"][metric]} if metric in entry["levels"] else {}
             if metric == "success":
                 levels["oracle"] = entry["oracle"]
-            ends.append((ax, metric, _panel(ax, metric, runs, levels, cfg)))
+            ends.append((ax, metric, _panel(ax, metric, runs, levels, cfg, group)))
             if metric == "heldout" and cfg.environment.get("heldout"):
                 ax.set_title(f"on {cfg.environment.heldout}", color=MUTED_HEX, fontsize=7.5,
                              loc="left", pad=16)
-            elif metric.startswith("contact"):
+            elif metric.startswith("contact") and first:
                 k = int(metric[-1])  # the object's number
                 ax.set_title(f"object {k}: {_objects(cfg, k - 1)}", color=MUTED_HEX,
                              fontsize=7.5, loc="left", pad=4)
-            ylabels.setdefault(metric, ax)
+            ylabels.setdefault(metric, panels[metric])
             bottom = ax
         bottom.set_xlabel("step", color=MUTED_HEX, fontsize=9)
-    for metric, ax in ylabels.items():
-        ax.set_ylabel(METRICS[metric].format(n=n), color=INK_HEX, fontsize=9)
+    for metric, axs in ylabels.items():
+        axs[0].set_ylabel(METRICS[metric].format(n=n), color=INK_HEX, fontsize=9)
+        spans.append((axs[0].yaxis.label, axs))
     legend = {}  # one shared legend below the panels, each label once
     for ax in axes.flat:
         legend |= dict(zip(*ax.get_legend_handles_labels()[::-1]))
@@ -419,6 +453,10 @@ def figure(out, args):
     fig.draw_without_rendering()  # lay the panels out, then place the end labels in points
     for ax, metric, curve_ends in ends:
         _label_ends(ax, curve_ends)
+    for text, axs in spans:
+        if len(axs) > 1:  # a split row's y-label and note at the middle of its panels
+            top, low = axs[0].get_position(), axs[-1].get_position()
+            text.set_y(((top.y1 + low.y0) / 2 - top.y0) / top.height)
     fig.savefig(f"{out}.png", dpi=130, bbox_inches="tight")
     plt.close(fig)
     print(f"wrote {out}.png")
