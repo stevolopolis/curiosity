@@ -265,6 +265,15 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
   actions repeats its kicks; collect.py and the held-out replay prepare with `EPISODE_SEED`.
   The step's info and the trajectory's `kicks` log each kick: env step, object, direction (rad)
   and speed (px/s).
+- A world may carry a teleport, `setup.teleport: {marker: [x, y], to: [x, y]}` (px), e.g.
+  `square_teleport`'s. The marker is a 30 x 30 px square (the agent's diameter) centred at
+  `marker`, drawn on the floor under the bodies in a dark green, (0, 160, 60); nothing collides
+  with it. At the start of each env step, before the step's PD target, a block whose footprint
+  overlaps the marker moves to `to`, and the agent by the same vector; both are left at rest
+  and the block keeps its angle. So a block that ends a step on the marker starts the next at
+  `to`, and that step's relative action acts from there. `PushTEnv._clear_contacts` runs it,
+  which `PushTEnv.step` and the oracle's `sim_step` both call first. It is not a put-back: the
+  loop's `jumped` stays false, and the world model trains on the jump.
 - A state is the agent's xy, then x, y and angle per object, then the agent's velocity: 7
   numbers for one object, 10 for two, as the env's state. A grown object's pose is its body
   frame's, the setup object's own. The success check (`eval_state`) asks every object within
@@ -278,7 +287,9 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
 - `heldout`: `{"stages": [{"segments": [...]}]}`, each segment `{"start": <state>, "actions":
   [[x, y], ...]}` in env units; the held-out losses replay them.
 - `validate` asks each object for known fields (`shape`, `kick`) and a kick for p in (0, 1]
-  and distance > 0. Per stage, it asks for:
+  and distance > 0; a teleport for finite `marker` and `to`, the marker's square inside the
+  walls, and every object landing at `to`, at any angle, inside the walls and clear of the
+  marker. Per stage, it asks for:
   - at least one train pair in a stage with targets (one every `chunks_per_target` steps and
     at its change). A run with more targets than pairs repeats them, each pass in a new order
     (`stream_targets`); the policies that ignore targets play the same either way;
@@ -293,7 +304,8 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
 - Collect the goal pairs and held-out segments with the collector, then name the files under
   `goals` and `heldout`. The yaml's `recipe` sets the play, e.g. `{warmup: 50, pair_steps: 25}`.
   Per stage, from seeded random rests (every object at a random pose 20 px inside the walls,
-  clear of the others, and the agent at rest at a random spot clear of them all), the collector
+  clear of the others and of a teleport's marker, and the agent at rest at a random spot clear
+  of them all), the collector
   plays `warmup` env steps to the start, then `pair_steps` to a pair's goal, or 25 (the
   release's) for a held-out segment's actions. An episode is drawn again when its start or end
   fails the state check or its start already meets its end; each split draws from its own seed:

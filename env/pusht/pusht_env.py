@@ -52,6 +52,18 @@ When False::
 """
 
 
+MARKER_SIZE = 30  # px, a teleport marker's side: the agent's diameter
+MARKER_COLOR = (0, 160, 60)  # a teleport marker's green, darker than the LightGreen target
+
+
+def marker_box(marker):
+    """A teleport marker's square, axis-aligned, MARKER_SIZE px a side, centred at marker (x, y),
+    px: a shapely polygon."""
+    x, y = marker
+    half = MARKER_SIZE / 2
+    return sg.box(x - half, y - half, x + half, y + half)
+
+
 def farthest_point_sampling(points: np.ndarray, n_points: int, init_idx: int):
     """
     Naive O(N^2)
@@ -387,6 +399,7 @@ class PushTEnv(gym.Env):
         goal_color=None,  # None => default ("LightGreen" with target, else "White")
     ):
         self.objects = [{"shape": shape}]  # per block: {shape[, kick], grown (body frame)}
+        self.teleport = None  # {marker: [x, y], to: [x, y]} px (update_env), or None
         self.color = color
         self.agent_color = agent_color
         self.goal_color_override = goal_color
@@ -620,6 +633,10 @@ class PushTEnv(gym.Env):
             goal_points += [goal_points[0]]
             pygame.draw.polygon(canvas, self.goal_color, goal_points)
 
+        if self.teleport is not None:  # the marker, on the floor under the bodies
+            x, y = marker_box(self.teleport["marker"]).bounds[:2]
+            pygame.draw.rect(canvas, MARKER_COLOR, (round(x), round(y), MARKER_SIZE, MARKER_SIZE))
+
         # Draw agent and block.
         self.space.debug_draw(draw_options)
 
@@ -680,11 +697,36 @@ class PushTEnv(gym.Env):
         return self.blocks.index(body) + 1
 
     def _clear_contacts(self):
-        """Zero the contact record of the steps since the last call: per pair of entities (the
-        agent, the blocks in order, the walls), the contact points and their locations' sum."""
+        """Start an env step, as both step loops (_simulate; planning/oracle_hanqi.py's sim_step)
+        do before they set its PD target: teleport (_teleport), then zero the contact record of
+        the steps since the last call: per pair of entities (the agent, the blocks in order, the
+        walls), the contact points and their locations' sum."""
+        self._teleport()
         n = len(self.blocks) + 2
         self._n_points = np.zeros((n, n), np.int64)
         self._point_sum = np.zeros((n, n, 2))
+
+    def _teleport(self):
+        """In a world with a teleport ({marker, to}, px), move the first block whose footprint
+        overlaps the marker's square (marker_box) to `to`, and the agent by the same vector, both
+        at rest; the block keeps its angle. It runs at an env step's start, before the step's PD
+        target (the agent's position + the relative action), so the step acts from the moved
+        agent, and a block that ended the last step on the marker starts this one at `to`."""
+        if self.teleport is None:
+            return
+        (x, y), half = self.teleport["marker"], MARKER_SIZE / 2
+        bb = pymunk.BB(x - half, y - half, x + half, y + half)
+        for block in self.blocks:
+            near = any(shape.cache_bb().intersects(bb) for shape in block.shapes)  # cheap first
+            if near and pymunk_to_shapely(block, block.shapes).intersects(marker_box((x, y))):
+                shift = Vec2d(*self.teleport["to"]) - block.position
+                block.position = tuple(self.teleport["to"])
+                self.agent.position += shift
+                block.angular_velocity = 0
+                for body in (block, self.agent):
+                    body.velocity = 0, 0
+                    self.space.reindex_shapes_for_body(body)
+                return
 
     def _draw_kicks(self, n_steps):
         """At an env step's start, draw a kick for each block whose object has a kick, {p,
@@ -765,12 +807,13 @@ class PushTEnv(gym.Env):
 
     def _snapshot(self):
         """What a copy of this env (_restore) needs to run on from where it stands: its world
-        (the objects and colours), the goal pose it renders, each body's pose and
+        (the objects, the teleport and colours), the goal pose it renders, each body's pose and
         velocities (the agent's, then each block's), the kick RNG's state and the last step's
         contacts the next kick draws from. pymunk's contact cache is left out."""
         bodies = [self.agent, *self.blocks]
         return {
-            "world": {"objects": copy.deepcopy(self.objects), "color": self.color,
+            "world": {"objects": copy.deepcopy(self.objects),
+                      "teleport": copy.deepcopy(self.teleport), "color": self.color,
                       "agent_color": self.agent_color, "goal_color": self.goal_color_override},
             "goal_pose": np.array(self.goal_pose),
             "bodies": [(b.angle, tuple(b.position), tuple(b.velocity), b.angular_velocity)
@@ -784,6 +827,7 @@ class PushTEnv(gym.Env):
         then each body's angle, position and velocities set without a physics step."""
         world = snapshot["world"]
         self.objects = copy.deepcopy(world["objects"])
+        self.teleport = copy.deepcopy(world["teleport"])
         self.color, self.agent_color = world["color"], world["agent_color"]
         self.goal_color_override = world["goal_color"]
         self._build()
@@ -850,7 +894,7 @@ class PushTEnv(gym.Env):
         # Add collision handling
         self.collision_handeler = self.space.add_collision_handler(0, 0)
         self.collision_handeler.post_solve = self._handle_collision
-        self._clear_contacts()
+        self._clear_contacts()  # no teleport lasts from here: reset and _restore place the bodies
 
         self.max_score = 50 * 100
         self.success_threshold = 0.95  # 95% coverage.

@@ -120,6 +120,8 @@ held-out files sit beside it, in JSON. `AGENTS.md` has the file formats.
   `[{shape: square}, {shape: circle}]`. An object's `kick: {p, distance}` has the env move it
   distance px in a random direction over an env step, with probability p at each env step after
   one in which the agent touched it (`square_circle_kick`'s circle).
+  `teleport: {marker: [x, y], to: [x, y]}` (px) draws a green 30 px square at `marker`: a block
+  pushed onto it lands at `to`, and the agent moves by the same vector (`square_teleport`).
 - `curriculum`: changes to the world at fractions of `steps`, each `{at, change, object, ...}`;
   a stage is the world between two; `[]` gives one stage. `grow` (with a `seed`) attaches an
   equilateral triangle to its object on a seeded edge, as in `square_growing`; `reshape` (with a
