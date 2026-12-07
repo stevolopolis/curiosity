@@ -319,9 +319,11 @@ def test_a_teleport_tag_says_no_play_without_the_teleport_reached_the_pair(tmp_p
     kinds = [{k: v for k, v in kind.items() if k not in ("moved", "n")}
              for kind in summaries[0]["kinds"]]
     assert kinds == [
-        {"parts": 3, "tried": 150, "reached": 102, "reached_without_teleport": [27, 27, 24]},
+        {"parts": 3, "tried": 150, "reached": 102, "reached_without_teleport": [27, 27, 24],
+         "reached_without_teleport_within_replans": [27, 27, 24]},
         {"teleport": True, "parts": 7, "tried": 350, "reached": 238,
-         "reached_without_teleport": [63, 63, 56]}]
+         "reached_without_teleport": [63, 63, 56],
+         "reached_without_teleport_within_replans": [63, 63, 56]}]
     assert summaries[0]["teleport"] == 74 and len(plays[0][1]) == 150
     write(tmp_path / "oracle.json", {"stages": stages})
     cfg.oracle_long_goals = str(tmp_path / "oracle.json")  # absolute: read in place of one beside
