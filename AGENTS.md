@@ -354,7 +354,7 @@ oracle_goals: square.oracle.goals.json  # per stage: eval pairs drawn at random,
   ```bash
   python -m online.collect_oracle_goals <name> --ckpt-base-path <release model dir> \
       [--seed 0 --workers 32 --kind <k> --parts <first> <end>]
-  # writes <name>.oracle.goals.json and eval_outputs/oracle_goals/<name>/
+  # plays into eval_outputs/oracle_goals/<name>/; without --kind, writes <name>.oracle.goals.json
   ```
 
 - Run the test: `python -m pytest tests`. It validates every environment with

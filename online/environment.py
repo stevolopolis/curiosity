@@ -17,9 +17,10 @@ goal and held-out files beside it, in JSON. Its five parts, and a sixth, oracle_
 - heldout: per stage, segments, a start state and env actions (the held-out losses);
 - oracle_goals: per stage, eval (start, goal) pairs no policy collected, drawn at random and kept
   when the oracle reaches them (online/collect_oracle_goals.py), each with its tag, {moved: [the
-  objects whose goal pose is not their start pose], teleport: whether only the world's teleport
-  reaches it} (eval_tags); online_eval.py's goals under goal_set=oracle. Every world made from
-  2026-12-07 on has it; the older worlds may lack it.
+  objects whose goal pose is not their start pose], teleport: whether the oracle reached it
+  with the world's teleport and, on 3 CEM seeds, never without} (eval_tags); online_eval.py's
+  goals under goal_set=oracle. Every world made from 2026-12-07 on has it; the older worlds may
+  lack it.
 A stage is the world between two curriculum changes. A state is the agent's xy, then x, y and
 angle per object, then the agent's velocity, as the env's state; a grown object's pose is its
 body frame's, the setup object's own.

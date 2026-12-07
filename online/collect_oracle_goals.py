@@ -7,7 +7,8 @@ policy's, so they favour the contact arm. No policy draws these. The oracle is
 planning/oracle_hanqi.py's OracleMPC: the success eval's MPC over CEM with the simulator as the
 model.
 
-Per stage, in the stage's world (stage_world), from default_rng([seed, stage]):
+Per stage, in the stage's world (stage_world), a part of PART pairs at a time, each part from
+its own stream, default_rng([seed, stage, kind, part]):
 1. Start: the objects as collect.py's rest (_rest): each at a uniform pose START_MARGIN px
    inside the walls, clear of the others and of a teleport's marker. The agent at rest,
    uniform within R_AGENT px of the centre of an object the pair moves, in ARENA and clear of
@@ -71,6 +72,7 @@ import json
 import math
 import subprocess
 import time
+import uuid
 from pathlib import Path
 
 import numpy as np
@@ -101,7 +103,6 @@ TELEPORT = {  # the teleport pairs' recipe (PR #107's tight-behind), px and deg
     "cone": 60.0,  # the start agent: this near the ray from the marker through the block
     "goal_r": 10.0,  # the goal block's centre: uniform in this disk about `to`
     "turn": 10.0,  # the goal block's angle: the start's, turned uniformly within this
-    "tries": 1000,  # the agent's draws about one block pose, before the pair is drawn again
 }
 
 
@@ -162,7 +163,9 @@ def _pair(rng, bodies, objects, moved, keep_off):
     """A (start, goal) pair that moves the objects `moved` (the module's steps 1 and 2), every
     object clear of keep_off's polygons (a teleport's marker)."""
     start = _rest(bodies, rng, keep_off)
-    first, last = rng.choice(moved, 2)  # the moved objects the agent starts near and ends near
+    while not _fits(start, bodies, keep_off):  # draw the rest again when float32 moved it off
+        start = _rest(bodies, rng, keep_off)
+    first, last = rng.choice(moved, 2)  # pick the moved objects the agent starts and ends near
     while True:  # draw the agent's start until it fits
         start[:2] = _near(rng, start[2 + 3 * first : 4 + 3 * first])
         if _fits(start, bodies, keep_off):
@@ -197,18 +200,16 @@ def _block(rng, body, centre, radius, angle, keep_off):
 
 def _beside(rng, foot, centre, ray):
     """A point uniform in ARENA at TELEPORT's agent distance from the footprint and, with a ray
-    (a unit vector), within TELEPORT's cone of it as centre sees the point; None when
-    TELEPORT's tries find none."""
+    (a unit vector), within TELEPORT's cone of it as centre sees the point."""
     lo, hi = TELEPORT["agent"]
     x0, y0, x1, y1 = foot.bounds
     low, high = np.maximum([x0 - hi, y0 - hi], ARENA[0]), np.minimum([x1 + hi, y1 + hi], ARENA[1])
-    for _ in range(TELEPORT["tries"]):
+    while True:
         point = rng.uniform(low, high)
         v = point - centre
         near = ray is None or v @ ray >= np.cos(np.radians(TELEPORT["cone"])) * np.linalg.norm(v)
         if lo <= foot.distance(Point(point)) <= hi and near:
             return point
-    return None
 
 
 def _teleport_pair(rng, body, obj, teleport):
@@ -222,12 +223,10 @@ def _teleport_pair(rng, body, obj, teleport):
     while True:
         first, foot = _block(rng, body, marker, TELEPORT["start_r"],
                              lambda: rng.uniform(0, 2 * np.pi), keep_off)
-        ray = (first[:2] - marker) / np.linalg.norm(first[:2] - marker)  # the marker to the block
+        ray = (first[:2] - marker) / np.linalg.norm(first[:2] - marker)  # point to the block
         last, landed = _block(rng, body, to, TELEPORT["goal_r"],
                               lambda: (first[2] + rng.uniform(-turn, turn)) % (2 * np.pi), [])
         agents = _beside(rng, foot, first[:2], ray), _beside(rng, landed, last[:2], None)
-        if agents[0] is None or agents[1] is None:
-            continue
         start, goal = (np.array([*agent, *pose, 0, 0], np.float32)
                        for agent, pose in zip(agents, (first, last)))
         if _fits(start, [body], keep_off) and _fits(goal, [body], keep_off) \
@@ -284,6 +283,14 @@ def _plays(mpc, make, world, pairs, cem_seed, stage):
     return [hit is not None for hit in hits], rows, margins
 
 
+def _store(path, success, rows, margins, stage):
+    """save_success to path, written under a name of this call's own first: two jobs that play
+    one part write the same file, and neither reads or renames the other's half-written one."""
+    own = path.with_name(f"{path.stem}.{uuid.uuid4().hex}.npz")
+    save_success(own, success, rows, margin=margins, ckpt_stage=stage)
+    own.replace(path)
+
+
 def _part(mpc, make, world, kind, rng, stage, path):
     """One part: PART pairs of the kind, drawn from rng, and the oracle's plays of them as one
     batch, written to path in the eval's format: per pair its success and log margin, and a row
@@ -304,9 +311,8 @@ def _part(mpc, make, world, kind, rng, stage, path):
         bare = {k: v for k, v in world.items() if k != "teleport"}
         for k in range(NO_TELEPORT):
             again = _plays(mpc, make, bare, reached, int(rng.integers(2**31)), stage)
-            save_success(path.with_name(f"{path.stem}-no-teleport{k}.npz"), again[0], again[1],
-                         margin=again[2], ckpt_stage=stage)
-    save_success(path, success, rows, margin=margins, ckpt_stage=stage)  # last: the part is whole
+            _store(path.with_name(f"{path.stem}-no-teleport{k}.npz"), *again, stage)
+    _store(path, success, rows, margins, stage)  # write the part's own file last: it is whole
 
 
 def _played(mpc, make, world, seed, s, j, kind, p, parts, log):
@@ -330,7 +336,7 @@ def _kind(mpc, make, world, seed, s, j, kind, parts, log):
     for p in range(MAX_PARTS):
         path = _played(mpc, make, world, seed, s, j, kind, p, parts, log)
         table = load(path)
-        hits = np.flatnonzero(table["success"])  # the part's reached pairs, in draw order
+        hits = np.flatnonzero(table["success"])  # take the part's reached pairs, in draw order
         tried, reached = tried + len(table["success"]), reached + len(hits)
         needed = np.zeros(len(hits), bool)
         if "teleport" in world and len(hits):
@@ -348,7 +354,7 @@ def _kind(mpc, make, world, seed, s, j, kind, parts, log):
         raise ValueError(f"stage {s} kind {j}: {len(plays)} of {kind['n']} pairs after "
                          f"{MAX_PARTS} parts")
     summary = {**kind, "parts": p + 1, "tried": tried, "reached": reached}
-    if "teleport" in world:  # of the reached pairs, those each play without the teleport reached
+    if "teleport" in world:  # count the reached pairs each play without the teleport reached
         summary["reached_without_teleport"] = without.tolist()
     log(f"stage {s} kind {j}: {summary}")
     return plays[: kind["n"]], summary
@@ -388,7 +394,7 @@ def collect(env_cfg, mpc, make, seed, out_dir, log, only=None):
         stages.append({"eval": [{"start": start, "goal": goal} for start, goal in pairs],
                        "eval_tags": tags})
         plays.append((rows, margins))
-        steps = np.bincount([row["episode"] for row in rows]) * mpc.frameskip  # a row a replan
+        steps = np.bincount([row["episode"] for row in rows]) * mpc.frameskip  # count replans
         summaries.append({"stage": s, "kinds": kinds, "env_steps_to_goal": steps.tolist(),
                           "teleport": sum(tag["teleport"] for tag in tags)})
     return stages, plays, summaries
@@ -411,10 +417,14 @@ def main():
     parser.add_argument("--ckpt-base-path", required=True, help="the released model dir")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--workers", type=int, default=32, help="simulator processes")
-    parser.add_argument("--kind", type=int, help="play this kind's parts alone, write no file")
+    parser.add_argument("--kind", type=int,
+                        help="play this kind's parts alone: no goals file, kept plays or summary")
     parser.add_argument("--parts", type=int, nargs=2, metavar=("FIRST", "END"),
                         help="with --kind: play its missing parts FIRST .. END - 1 and stop")
     args = parser.parse_args()
+    if args.parts is not None and (args.kind is None
+                                   or not 0 <= args.parts[0] < args.parts[1] <= MAX_PARTS):
+        parser.error(f"--parts takes --kind and 0 <= FIRST < END <= {MAX_PARTS}")
     env_cfg = OmegaConf.load(ENV_DIR / f"{args.environment}.yaml")
     mpc, make, _ = _planner(args.ckpt_base_path, args.workers)  # build the eval's MPC, as oracle
     eval_cfg = OmegaConf.load(ROOT / "conf" / "online" / "eval.yaml")

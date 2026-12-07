@@ -108,6 +108,7 @@ def test_a_goal_keeps_its_bounds(name):
             check_state(env, cfg, "goal", goal)
             assert not env.eval_state(goal, start)["success"]
     assert C.R * 0.9 < max(shifts) <= C.R + TOL
+    assert 0.15 < np.mean(np.array(shifts) < C.R / 2) < 0.38  # a quarter, uniform in the disk
     assert C.THETA * 0.9 < max(turns) <= C.THETA + TOL
     assert (C.R_AGENT * 0.9 < np.max(agents, 0)).all()
     assert (np.max(agents, 0) <= C.R_AGENT + TOL).all()
@@ -126,6 +127,8 @@ def test_a_teleport_pair_follows_its_recipe():
     env.update_env(world)
     marker, to = np.array(world["teleport"]["marker"]), np.array(world["teleport"]["to"])
     rng, recipe = np.random.default_rng(0), C.TELEPORT
+    assert recipe == {"start_r": 100.0, "agent": [15.0, 40.0], "cone": 60.0, "goal_r": 10.0,
+                      "turn": 10.0}  # PR #107's tight-behind
     starts, ends, turns, gaps, cones, sides = [], [], [], [], [], []
     for _ in range(DRAWS):
         start, goal = C._teleport_pair(rng, body, world["objects"][0], world["teleport"])
@@ -146,6 +149,28 @@ def test_a_teleport_pair_follows_its_recipe():
                           (np.max(gaps, 1), recipe["agent"][1])):
         assert bound * 0.9 < max(values) <= bound + 0.01  # px, deg: float32 round-off
     assert np.min(gaps) >= recipe["agent"][0] - 0.01 and max(sides) > 150
+
+
+def test_a_rest_float32_moves_off_is_drawn_again(monkeypatch):
+    """A rest whose float32 poses no longer fit (round-off at a margin; here the block through
+    a wall) is drawn again: no agent is drawn about it."""
+    _, world, bodies = _world("square")
+    rest, near, rests = C._rest, C._near, []
+
+    def _off_first(bodies, rng, keep_off):
+        rests.append(rest(bodies, rng, keep_off))
+        if len(rests) == 1:
+            rests[0][2] = 0
+        return rests[-1]
+
+    def _near(rng, centre):
+        assert len(rests) == 2, "the agent drawn about a rest that does not fit"
+        return near(rng, centre)
+
+    monkeypatch.setattr(C, "_rest", _off_first)
+    monkeypatch.setattr(C, "_near", _near)
+    start, _ = C._pair(np.random.default_rng(0), bodies, world["objects"], [0], [])
+    assert np.array_equal(start[2:], rests[1][2:])
 
 
 def test_a_fixed_object_keeps_its_start_pose():
@@ -182,6 +207,7 @@ def test_a_pair_is_kept_when_eval_state_meets_it_within_16_replans(tmp_path):
 
 
 REACHED = []  # the starts of the pairs the faked oracle reached
+CEM = {}  # the CEM seed of each batch the faked oracle played, by its first pair's start
 
 
 BARE = []  # the CEM seeds of the faked oracle's calls in square_teleport without its teleport
@@ -197,7 +223,9 @@ def _at_rest(make, world, pairs):
 
 def _fake_attempt(mpc, make, world, pairs, cem_seed):
     """The oracle's batch, faked: two pairs of every three reached at their first replan (34 of a
-    part's 50), each play the agent at rest for one replan."""
+    part's 50), each play the agent at rest for one replan. A batch played again comes with
+    the CEM seed it came with before."""
+    assert CEM.setdefault(pairs[0][0].tobytes(), cem_seed) == cem_seed
     hits = [0 if k % 3 < 2 else None for k in range(len(pairs))]
     REACHED.extend(start.tobytes() for (start, _), hit in zip(pairs, hits) if hit is not None)
     return hits, *_at_rest(make, world, pairs)
@@ -217,7 +245,8 @@ def _fake_teleport_attempt(mpc, make, world, pairs, cem_seed):
 def test_the_tags_match_the_kept_pairs(tmp_path, monkeypatch):
     """collect, its oracle faked (34 of a part's 50 pairs reached): per stage 150 pairs, each one
     the oracle reached, in kind order (50 the square alone, 50 the circle alone, 50 both: the
-    first 50 of each kind's two parts, the second the last allowed), each tag the objects whose
+    first 50 reached of each kind's two parts, in part and draw order, the second part the last
+    allowed; a part's file holds all 50 of its plays), each tag the objects whose
     goal pose is not their start's, no teleport; the plays' rows a replan per kept pair; written
     as environment.write writes, the file reads back, its tags ints and bools, and passes
     validate."""
@@ -234,6 +263,13 @@ def test_the_tags_match_the_kept_pairs(tmp_path, monkeypatch):
         same = [np.array_equal(start[2 + 3 * i : 5 + 3 * i], goal[2 + 3 * i : 5 + 3 * i])
                 for i in (0, 1)]
         assert tag == {"moved": [i for i in (0, 1) if not same[i]], "teleport": False}
+    for j in range(3):  # a part holds each pair it drew; a kind keeps its first reached pairs
+        parts = [np.load(tmp_path / "out" / "parts" / f"stage0-kind{j}-part{p}.npz")
+                 for p in (0, 1)]
+        assert all(np.array_equal(t["episode"], np.arange(50)) for t in parts)  # a replan each
+        firsts = np.concatenate([t["start"][t["success"]] for t in parts])[:50]
+        kept = stages[0]["eval"][50 * j : 50 * j + 50]
+        assert np.array_equal(firsts, [pair["start"] for pair in kept])
     rows, margins = plays[0]
     assert [r["episode"] for r in rows] == list(range(150)) and len(margins) == 150
     assert [(k["parts"], k["tried"], k["reached"]) for k in summaries[0]["kinds"]] \
@@ -286,6 +322,35 @@ def test_a_teleport_tag_says_no_play_without_the_teleport_reached_the_pair(tmp_p
     write(tmp_path / "oracle.json", {"stages": stages})
     cfg.oracle_goals = str(tmp_path / "oracle.json")  # absolute: read in place of one beside it
     validate(cfg, RUN.steps, RUN.chunks_per_target)
+
+
+def test_a_part_cut_short_is_played_again(tmp_path, monkeypatch):
+    """A part's own file is written last, and each file under a name of its own first: a run cut
+    at a part's 4th write (after the three files of its plays without the teleport) leaves no
+    part file, and the run after it plays the part again and equals a run never cut."""
+    monkeypatch.setattr(C, "_attempt", _fake_teleport_attempt)
+    BARE.clear()
+    cfg, _, _ = _world("square_teleport")
+    mpc, make, _ = C._planner(_model(tmp_path), 2)
+    save, names = C.save_success, []
+
+    def _cut(path, *args, **kwargs):
+        names.append(path.name)
+        if len(names) == 4:
+            raise RuntimeError("cut")
+        save(path, *args, **kwargs)
+
+    monkeypatch.setattr(C, "save_success", _cut)
+    with pytest.raises(RuntimeError, match="cut"):
+        C.collect(cfg, mpc, make, 0, tmp_path / "cut", lambda line: None, only=0)
+    assert sorted(f.name for f in (tmp_path / "cut" / "parts").iterdir()) \
+        == [f"stage0-kind0-part0-no-teleport{k}.npz" for k in range(3)]
+    assert len(set(names)) == 4 and all(name.count(".") == 2 for name in names)
+    monkeypatch.setattr(C, "save_success", save)
+    stages = [C.collect(cfg, mpc, make, 0, tmp_path / d, lambda line: None, only=0)[0]
+              for d in ("cut", "clean")]
+    assert json.dumps(stages[0], default=np.ndarray.tolist) \
+        == json.dumps(stages[1], default=np.ndarray.tolist)
 
 
 def _replayed(*args):
