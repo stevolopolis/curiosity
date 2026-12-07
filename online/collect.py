@@ -104,8 +104,7 @@ def _rest(bodies, rng, keep_off):
     for body in bodies:
         while True:  # draw the pose until the object fits, clear of the others
             x, y, angle = rng.uniform(lo, hi), rng.uniform(lo, hi), rng.uniform(0, 2 * np.pi)
-            c, s = np.cos(angle), np.sin(angle)
-            xy = np.array(body.exterior.coords) @ np.array([[c, s], [-s, c]]) + (x, y)
+            xy = _pose_xy(body, x, y, angle)
             inside, polygon = xy.min() >= lo and xy.max() <= hi, Polygon(xy)
             if inside and not any(polygon.intersects(p) for p in [*keep_off, *placed]):
                 break
@@ -115,6 +114,12 @@ def _rest(bodies, rng, keep_off):
         agent = rng.uniform(*ARENA, 2)
         if min(p.distance(Point(agent)) for p in placed) >= AGENT_RADIUS:
             return np.array([*agent, *poses, 0, 0], np.float32)
+
+
+def _pose_xy(body, x, y, angle):
+    """The body's polygon (its body frame's, shapely) at the pose (x, y, angle): (n, 2) px."""
+    c, s = np.cos(angle), np.sin(angle)
+    return np.array(body.exterior.coords) @ np.array([[c, s], [-s, c]]) + (x, y)
 
 
 def main():

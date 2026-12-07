@@ -11,10 +11,18 @@ goal's up to its success; with record_trajectory the rows also hold CEM's candid
 file exists is skipped, so one SLURM array task per step can be requeued. An eval variant
 (`variant`: a name for settings other than the defaults, e.g. a CEM budget) writes under
 <run_dir>/success/<variant>/, beside its config.yaml, the settings it ran (seed, plan_cfg,
-planner, objective, record_trajectory); a variant whose config.yaml holds other settings fails
-(an objective that an older dir's config.yaml lacks reads as the default).
-Without a variant, seed, plan_cfg, planner and objective must be conf/online/eval.yaml's
-(record_trajectory alone may change: it adds cem_* and changes no result). A new result of
+planner, objective, record_trajectory, and goal_set unless contact, so a variant's config.yaml
+from before goal_set still matches); a variant whose config.yaml holds other settings fails (an
+objective that an older dir's config.yaml lacks reads as the default).
+Without a variant, seed, plan_cfg, planner, objective and goal_set must be conf/online/eval.yaml's
+(record_trajectory alone may change: it adds cem_* and changes no result). goal_set picks the
+eval pairs: contact (the default), the environment's goals file's; oracle_short and oracle_long,
+its oracle_short_goals and oracle_long_goals files' (online/collect_oracle_goals.py), under the
+variants oracle-short-goals and oracle-long-goals. A launch scores a checkpoint on the contact
+and the short oracle goals with two calls, step=<k>, then step=<k> goal_set=oracle_short
+variant=oracle-short-goals. A run saved before a goal set (its saved environment lacks the
+set's key) is scored on the file the checkout's yaml of its environment names; that key alone
+is read from the checkout. A new result of
 the default settings is also logged into the training's wandb run, while it trains or after: the
 success rate on the stage's goals (success/stage<k>), at its step, as one more writer in wandb's
 shared mode. Not when WANDB_MODE is disabled or offline, or the run did not log online. Then it
@@ -46,7 +54,7 @@ import wandb
 from omegaconf import OmegaConf
 
 from env.venv import SubprocVectorEnv
-from online.environment import load, stage, stage_world, validate
+from online.environment import ENV_DIR, load, stage, stage_world, validate
 from online.success_eval import (
     compare_to_step0, make_workspace, replay_goal_latent_dist, success_eval
 )
@@ -57,6 +65,8 @@ from plan import load_model, segments_dset
 log = logging.getLogger(__name__)
 POLL_S = 30  # watch: seconds between looks at the run dir
 VARIANT_KEYS = ("seed", "plan_cfg", "planner", "objective", "record_trajectory")  # config.yaml
+GOAL_SETS = {"contact": "goals", "oracle_long": "oracle_long_goals",  # goal_set: the env's part
+             "oracle_short": "oracle_short_goals"}
 
 
 def _plan_dict(settings):
@@ -71,11 +81,27 @@ def _plan_dict(settings):
     return plan_dict
 
 
+def _goals_file(env_cfg, part):
+    """The name of the environment's goals file of a part: the run's saved environment's, or,
+    when it lacks the part (a run saved before the oracle goals, PR #106), the one the
+    checkout's yaml of that environment names. That one key alone is read from the checkout:
+    the world and every other part stay the run's own."""
+    if env_cfg.get(part) is not None:
+        return env_cfg[part]
+    path = ENV_DIR / f"{env_cfg.name}.yaml"
+    name = OmegaConf.load(path).get(part) if path.exists() else None
+    if name is None:
+        raise ValueError(f"{env_cfg.name} has no {part}: neither the run's saved environment "
+                         f"nor {path} names one")
+    return name
+
+
 @contextmanager
 def _workspace(settings, run_dir, run_cfg, step):
     """The eval's workspace (online/success_eval.py's make_workspace) for checkpoint step of the
     run, with settings' seed, plan_cfg, planner and objective (_plan_dict), on the stage's eval
-    pairs; and the stage. Its env workers stop at exit."""
+    pairs of settings' goal_set (contact when a variant's config.yaml names none); and the stage.
+    Its env workers stop at exit."""
     ckpt = run_dir / "checkpoints" / f"model_step{step}.pth"
     if not ckpt.exists():
         raise FileNotFoundError(ckpt)
@@ -87,7 +113,8 @@ def _workspace(settings, run_dir, run_cfg, step):
     plan_dict = _plan_dict(settings)
     env_cfg = run_cfg.environment
     s = stage(env_cfg.curriculum, step, run_cfg.steps)
-    pairs = load(env_cfg, "goals")["stages"][s]["eval"]
+    part = GOAL_SETS[settings.get("goal_set", "contact")]
+    pairs = load({part: _goals_file(env_cfg, part)}, part)["stages"][s]["eval"]
     envs = SubprocVectorEnv(
         [
             lambda: gym.make(model_cfg.env.name, *model_cfg.env.args, **model_cfg.env.kwargs)
@@ -239,19 +266,23 @@ def _watch(cfg, run_dir, run_cfg):
 
 
 def _changed(cfg):
-    """The settings that change the result (seed, plan_cfg, planner, objective) set apart from
-    conf/online/eval.yaml's."""
+    """The settings that change the result (seed, plan_cfg, planner, objective, goal_set) set
+    apart from conf/online/eval.yaml's."""
     defaults = OmegaConf.load(Path(__file__).resolve().parent / "conf" / "online" / "eval.yaml")
-    return [k for k in ("seed", "plan_cfg", "planner", "objective") if cfg[k] != defaults[k]]
+    keys = ("seed", "plan_cfg", "planner", "objective", "goal_set")
+    return [k for k in keys if cfg[k] != defaults[k]]
 
 
 def _save_variant(cfg, out):
-    """Write the variant's settings to out's config.yaml, or check them against the one there. An
-    objective that file lacks (its dir is older than the setting) reads as conf/online/eval.yaml's;
-    no other setting is filled in."""
+    """Write the variant's settings to out's config.yaml, or check them against the one there:
+    VARIANT_KEYS, and goal_set unless contact, which leaves a contact variant's config as before
+    goal_set. An objective that file lacks (its dir is older than the setting) reads as
+    conf/online/eval.yaml's; no other setting is filled in."""
     defaults = OmegaConf.load(Path(__file__).resolve().parent / "conf" / "online" / "eval.yaml")
-    save_config(out / "config.yaml", {k: cfg[k] for k in VARIANT_KEYS},
-                {"objective": defaults.objective})
+    settings = {k: cfg[k] for k in VARIANT_KEYS}
+    if cfg.goal_set != "contact":
+        settings["goal_set"] = cfg.goal_set
+    save_config(out / "config.yaml", settings, {"objective": defaults.objective})
 
 
 @hydra.main(config_path="conf/online", config_name="eval")
