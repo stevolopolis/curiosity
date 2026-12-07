@@ -11,9 +11,10 @@ goal's up to its success; with record_trajectory the rows also hold CEM's candid
 file exists is skipped, so one SLURM array task per step can be requeued. An eval variant
 (`variant`: a name for settings other than the defaults, e.g. a CEM budget) writes under
 <run_dir>/success/<variant>/, beside its config.yaml, the settings it ran (seed, plan_cfg,
-planner, record_trajectory); a variant whose config.yaml holds other settings fails. Without a
-variant, seed, plan_cfg and planner must be conf/online/eval.yaml's (record_trajectory alone may
-change: it adds cem_* and changes no result). A new result of
+planner, objective, record_trajectory); a variant whose config.yaml holds other settings fails
+(an objective that an older dir's config.yaml lacks reads as the default).
+Without a variant, seed, plan_cfg, planner and objective must be conf/online/eval.yaml's
+(record_trajectory alone may change: it adds cem_* and changes no result). A new result of
 the default settings is also logged into the training's wandb run, while it trains or after: the
 success rate on the stage's goals (success/stage<k>), at its step, as one more writer in wandb's
 shared mode. Not when WANDB_MODE is disabled or offline, or the run did not log online. Then it
@@ -55,14 +56,26 @@ from plan import load_model, segments_dset
 
 log = logging.getLogger(__name__)
 POLL_S = 30  # watch: seconds between looks at the run dir
-VARIANT_KEYS = ("seed", "plan_cfg", "planner", "record_trajectory")  # a variant's config.yaml
+VARIANT_KEYS = ("seed", "plan_cfg", "planner", "objective", "record_trajectory")  # config.yaml
+
+
+def _plan_dict(settings):
+    """settings' plan_cfg (under conf/) with their planner and objective merged into its own, as
+    the plain dict make_workspace takes."""
+    plan_cfg = OmegaConf.load(Path(__file__).resolve().parent / "conf" / settings.plan_cfg)
+    plan_dict = OmegaConf.to_container(
+        OmegaConf.merge(plan_cfg, {"planner": settings.planner, "objective": settings.objective})
+    )
+    for key in ("defaults", "hydra"):
+        plan_dict.pop(key)
+    return plan_dict
 
 
 @contextmanager
 def _workspace(settings, run_dir, run_cfg, step):
     """The eval's workspace (online/success_eval.py's make_workspace) for checkpoint step of the
-    run, with settings' seed, plan_cfg and planner, on the stage's eval pairs; and the stage. Its
-    env workers stop at exit."""
+    run, with settings' seed, plan_cfg, planner and objective (_plan_dict), on the stage's eval
+    pairs; and the stage. Its env workers stop at exit."""
     ckpt = run_dir / "checkpoints" / f"model_step{step}.pth"
     if not ckpt.exists():
         raise FileNotFoundError(ckpt)
@@ -71,10 +84,7 @@ def _workspace(settings, run_dir, run_cfg, step):
     wm = load_model(ckpt, model_cfg, model_cfg.num_action_repeat, device=device)
     wm.eval()
     dset = segments_dset(model_cfg)
-    plan_cfg = OmegaConf.load(Path(__file__).resolve().parent / "conf" / settings.plan_cfg)
-    plan_dict = OmegaConf.to_container(OmegaConf.merge(plan_cfg, {"planner": settings.planner}))
-    for key in ("defaults", "hydra"):
-        plan_dict.pop(key)
+    plan_dict = _plan_dict(settings)
     env_cfg = run_cfg.environment
     s = stage(env_cfg.curriculum, step, run_cfg.steps)
     pairs = load(env_cfg, "goals")["stages"][s]["eval"]
@@ -111,15 +121,16 @@ def _evaluate(cfg, run_dir, run_cfg, step):
 def _backfill(run_dir, run_cfg):
     """Add goal_latent_dist to each of the run's eval files with rows that lacks it (success/ and
     each variant's dir), from a replay of its rows (online/success_eval.py's
-    replay_goal_latent_dist) with the file's settings (its variant's config.yaml, else
-    conf/online/eval.yaml's) and its checkpoint. A file without rows (converted from an old
+    replay_goal_latent_dist) with the file's settings (conf/online/eval.yaml's, under its
+    variant's config.yaml) and its checkpoint. A file without rows (converted from an old
     eval) is listed and skipped."""
     defaults = OmegaConf.load(Path(__file__).resolve().parent / "conf" / "online" / "eval.yaml")
     success = run_dir / "success"
     dirs = [success, *sorted(d for d in success.iterdir() if d.is_dir())] if success.is_dir() \
         else []
     for d in dirs:
-        settings = OmegaConf.load(d / "config.yaml") if d != success else defaults
+        settings = defaults if d == success else OmegaConf.merge(  # fill objective in old dirs
+            defaults, OmegaConf.load(d / "config.yaml"))
         found = (re.fullmatch(r"step(\d+)\.npz", f.name) for f in d.iterdir())
         for k in sorted(int(m[1]) for m in found if m):  # load_steps' files, one at a time
             path = d / f"step{k}.npz"
@@ -228,10 +239,19 @@ def _watch(cfg, run_dir, run_cfg):
 
 
 def _changed(cfg):
-    """The settings that change the result (seed, plan_cfg, planner) set apart from
+    """The settings that change the result (seed, plan_cfg, planner, objective) set apart from
     conf/online/eval.yaml's."""
     defaults = OmegaConf.load(Path(__file__).resolve().parent / "conf" / "online" / "eval.yaml")
-    return [k for k in ("seed", "plan_cfg", "planner") if cfg[k] != defaults[k]]
+    return [k for k in ("seed", "plan_cfg", "planner", "objective") if cfg[k] != defaults[k]]
+
+
+def _save_variant(cfg, out):
+    """Write the variant's settings to out's config.yaml, or check them against the one there. An
+    objective that file lacks (its dir is older than the setting) reads as conf/online/eval.yaml's;
+    no other setting is filled in."""
+    defaults = OmegaConf.load(Path(__file__).resolve().parent / "conf" / "online" / "eval.yaml")
+    save_config(out / "config.yaml", {k: cfg[k] for k in VARIANT_KEYS},
+                {"objective": defaults.objective})
 
 
 @hydra.main(config_path="conf/online", config_name="eval")
@@ -248,7 +268,7 @@ def main(cfg: OmegaConf):
                          "variant=<name> for them")
     out = success_path(run_dir, 0, cfg.variant).parent
     if cfg.variant is not None:  # its settings, or a check against those its dir holds
-        save_config(out / "config.yaml", {k: cfg[k] for k in VARIANT_KEYS})
+        _save_variant(cfg, out)
     if cfg.step == "watch":
         _watch(cfg, run_dir, run_cfg)
     elif cfg.step is not None:

@@ -34,6 +34,8 @@ bit.
 - The held-out file: each row holds its own window's terms; its per-stage means are the old
   heldout.jsonl's (each segment's mean, then the segments'), from its rows or, in a file
   converted without rows, from its stage_<term> fields; it takes no other file field.
+- An eval variant's objective and planner reach the eval: under alpha 0 and a 2-step CEM
+  horizon, CEM plans 2 model steps and goal_latent_dist is the visual term alone.
 The world model is a tiny VWorldModel on the CPU (a linear encoder of the frame pooled to 8 x 8,
 a frame-causal linear predictor, the release's straightening term), in eval mode as the loop
 runs it.
@@ -207,15 +209,13 @@ def runs(tmp_path_factory):
 
 
 @contextmanager
-def _workspace(pairs):
-    """The eval's workspace over the pairs in the square world, as online_eval.py builds it:
-    frozen MPC, MAX_ITER replans, CEM's draws from seed 100; the tiny model from seed 0."""
-    plan_ = OmegaConf.merge(OmegaConf.load(CONF / "adajepa_plan_cem_pushobj.yaml"),
-                            {"planner": OmegaConf.load(CONF / "online" / "eval.yaml").planner},
-                            {"planner": {"max_iter": MAX_ITER}})
-    plan_dict = OmegaConf.to_container(plan_)
-    for key in ("defaults", "hydra"):
-        plan_dict.pop(key)
+def _workspace(pairs, **settings):
+    """The eval's workspace over the pairs in the square world, as online_eval.py builds it
+    (_plan_dict; settings over eval.yaml's): frozen MPC, MAX_ITER replans, CEM's draws from seed
+    100; the tiny model from seed 0."""
+    plan_dict = online_eval._plan_dict(OmegaConf.merge(
+        OmegaConf.load(CONF / "online" / "eval.yaml"), {"planner": {"max_iter": MAX_ITER}},
+        settings))
     torch.manual_seed(0)  # the world model's init
     dset = SimpleNamespace(action_dim=2, action_mean=ACTION_MEAN, action_std=ACTION_STD,
                            state_mean=None, state_std=None, proprio_mean=PROPRIO_MEAN,
@@ -740,11 +740,40 @@ def test_the_default_dir_takes_the_default_settings_alone():
     adds cem_* and may change. A recorded eval needs skip_done: its rows end at each success."""
     defaults = OmegaConf.load(Path(online_eval.__file__).parent / "conf/online/eval.yaml")
     assert online_eval._changed(OmegaConf.merge(defaults, {"record_trajectory": True})) == []
-    for k, v in (("seed", 101), ("plan_cfg", "x.yaml"), ("planner", {"max_iter": 30})):
+    for k, v in (("seed", 101), ("plan_cfg", "x.yaml"), ("planner", {"max_iter": 30}),
+                 ("objective", {"alpha": 0})):
         assert online_eval._changed(OmegaConf.merge(defaults, {k: v})) == [k]
     ws = SimpleNamespace(planner=SimpleNamespace(n_taken_actions=1, skip_done=False))
     with pytest.raises(ValueError, match="skip_done"):
         success_eval(ws, 100, record=True)
+
+
+def test_a_variant_sets_the_objective_and_the_cem_horizon(evals):
+    """A variant's objective and planner, merged into plan_cfg's (online_eval.py's _plan_dict),
+    reach the eval: under objective {alpha: 0} and a horizon of 10 env steps, CEM plans 2 model
+    steps, the objective keeps plan_cfg's other keys, and CEM's objective of each start frame and
+    each goal's first goal_latent_dist (its start frame's) are the visual MSE alone, out of reach
+    of alpha 1's."""
+    pairs = evals[0]
+    objective = OmegaConf.to_container(
+        OmegaConf.load(CONF / "adajepa_plan_cem_pushobj.yaml").objective)
+    with _workspace(pairs, objective={"alpha": 0},
+                    planner={"sub_planner": {"horizon": 2 * FRAMESKIP}}) as ws:
+        assert ws.planner.sub_planner.horizon == 2
+        assert ws.cfg_dict["objective"] == {**objective, "alpha": 0}
+        pre = ws.data_preprocessor
+        z0, zg = (ws.wm.encode_obs(pre.transform_obs(o)) for o in (ws.obs_0, ws.obs_g))
+        cem = ws.planner.sub_planner.objective_fn(z0, zg, step=0).numpy()  # one frame: its MSE
+        _, rows = success_eval(ws, 100)
+    table = stack(rows)
+    first = table["step"] == 0
+    goals = table["episode"][first]
+    visual = ((z0["visual"] - zg["visual"]) ** 2).mean((1, 2, 3)).numpy()
+    proprio = ((z0["proprio"] - zg["proprio"]) ** 2).mean((1, 2)).numpy()
+    for got, want, other in ((cem, visual, proprio),
+                             (table["goal_latent_dist"][first, 0], visual[goals], proprio[goals])):
+        assert np.allclose(got, want, rtol=1e-3, atol=0)  # allow float32 round-off
+        assert not np.isclose(got, want + objective["alpha"] * other, rtol=1e-3, atol=0).any()
 
 
 def test_load_steps_reads_the_step_files_alone(tmp_path):
@@ -765,6 +794,28 @@ def test_a_dir_keeps_one_config(tmp_path):
     with pytest.raises(ValueError):
         save_config(tmp_path / "config.yaml", {**config, "seed": 101})
     assert OmegaConf.to_container(OmegaConf.load(tmp_path / "config.yaml")) == config
+
+
+def test_a_variant_dir_older_than_a_setting_takes_its_default(tmp_path):
+    """A variant dir written before `objective` was a setting: the eval adds to it under the
+    default objective, refuses another objective or seed, and leaves its config.yaml's bytes as
+    they were. The objective alone is filled in: a config.yaml that lacks a planner key or the
+    seed is refused."""
+    defaults = OmegaConf.load(Path(online_eval.__file__).parent / "conf/online/eval.yaml")
+    old = {k: defaults[k] for k in online_eval.VARIANT_KEYS if k != "objective"}
+    path = tmp_path / "config.yaml"
+    save_config(path, old)
+    stored = path.read_bytes()
+    online_eval._save_variant(defaults, tmp_path)
+    for k, v in (("objective", {"alpha": 0}), ("seed", 101)):
+        with pytest.raises(ValueError, match="other settings"):
+            online_eval._save_variant(OmegaConf.merge(defaults, {k: v}), tmp_path)
+    assert path.read_bytes() == stored
+    planner = {k: v for k, v in old["planner"].items() if k != "skip_done"}
+    for lacking in ({**old, "planner": planner}, {k: v for k, v in old.items() if k != "seed"}):
+        OmegaConf.save(OmegaConf.create(lacking), path)
+        with pytest.raises(ValueError, match="other settings"):
+            online_eval._save_variant(defaults, tmp_path)
 
 
 @pytest.mark.parametrize("name", ["kick", "kick_per_task", "growing", "prederror", "eval"])
