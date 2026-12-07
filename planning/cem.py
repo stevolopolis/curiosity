@@ -133,9 +133,9 @@ class CEMPlanner(BasePlanner):
         """Hand the recorder, if set, every goal's score map from obs_0 toward obs_g: the
         objective plan would give fixed plans of horizon model steps (_score), mapped by project
         and scored at step as plan maps and scores its samples; and real, the policy's score of
-        those plans run in the env (the recorder's true map, on a probe row). A policy calls it
-        at each chunk start, whether or not CEM plans there, with the objective's state (hist)
-        set as for plan; it draws from no RNG."""
+        those plans run in the env (the recorder's true map). A policy calls it at each chunk
+        start, whether or not CEM plans there, with the objective's state (hist) set as for plan;
+        the recorder scores the maps on a probe row alone. It draws from no RNG."""
         if self.recorder is None:
             return
         goals = torch.arange(obs_0["visual"].shape[0], device=self.device)

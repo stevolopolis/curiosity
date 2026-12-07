@@ -6,17 +6,18 @@ bit.
     50 px cap, recorded or not: the rows but cem_*, the held-out files and the checkpoints are
     equal; each planned row's plan path starts from its states[0], and its first model step is
     the path the agent took; the head's estimate of a transition sits on its own row, the
-    warm-up's too; wandb holds the SPEC's keys alone; each row after the warm-up holds its
-    score map (cem_score_map), the recorded run alone;
+    warm-up's too; wandb holds the SPEC's keys alone; no row holds a score map (cem_score_map),
+    none being a probe row;
   - contact play in square_circle_kick (kicks; never reset, where it puts the circle back once,
     and per task) and in square_growing (three grows): every column in its dtype and shape;
     put_backs are put_back's shifts;
   - prederror and novelty_urlb, each with probe rows at steps 4 and 8 (probe.every 4, rows 1)
     and without: every field of the run without them is the same, but mapped, and so are its
-    held-out files and checkpoints; a probe row holds its true map, NaN where its map is, and
-    its candidates extended to 20 model steps, whose first 5 steps' scores sum to cem_score
-    and whose positions are cem_pos; each planned row holds its first step's predicted and real
-    score; cem.yaml holds the CEM's settings.
+    held-out files and checkpoints; the probe rows after the warm-up alone hold a score map,
+    and with it the true map, NaN where the map is, and the candidates extended to 20 model
+    steps, whose first 5 steps' scores sum to cem_score and whose positions are cem_pos; each
+    planned row holds its first step's predicted and real score; cem.yaml holds the CEM's
+    settings.
 - The CEM log: the scores are minus the losses CEM ranked, the plan the one it returned, and each
   candidate's positions its own agent's, per goal, with the goals split over two rollout batches
   and one goal not planned, as the eval replans.
@@ -121,7 +122,8 @@ RUNS = {  # online_train.py's overrides, past ckpt_base_path and the run dir
     "kick_per_task": CONTACT + ["environment=square_circle_kick", "reset=per_task"],
     "growing": CONTACT + ["environment=square_growing"],
 }
-PROBED = ("cem_score_map_true", "cem_pos_long", "cem_step_score_long")  # a probe row's alone
+PROBED = ("cem_score_map", "cem_score_map_true", "cem_pos_long",
+          "cem_step_score_long")  # a probe row's alone
 TRAIN_KEYS = {"step", "train/loss", "train/z_loss", "train/z_visual_loss", "train/z_proprio_loss",
               "train/curvature_loss_used_for_training", "train/grad_norm/predictor",
               "train/grad_norm/encoder", "train/weight_drift"}  # the SPEC's, per update
@@ -300,16 +302,19 @@ def test_recording_leaves_training_alone(runs):
         assert np.abs(path[:FRAMESKIP] - log["states"][k, 1:, :2]).max() < TOL  # as executed
 
 
-def test_each_row_after_the_warm_up_holds_its_score_map(runs):
-    """The recorded run's rows after the warm-up each hold a score map, so the run it leaves alone
-    is the one with the map on: (40, 40) float16, NaN on the frame's outer cells, which the agent
-    cannot reach, finite on most, and a map of its own per row."""
-    log = load(runs["prederror"][0])
-    maps = log["cem_score_map"]
-    assert maps.shape == (5, 40, 40) and maps.dtype == np.float16
+@pytest.mark.parametrize("name", ["prederror", "novelty_urlb"])
+def test_the_probe_rows_alone_hold_score_maps(runs, name):
+    """A run without probe rows holds no score map; with them, its probe rows after the warm-up
+    (steps 4 and 8) each hold one, the last of its probe rows: (40, 40) float16, NaN on the
+    frame's outer cells, which the agent cannot reach, finite on most, a map of its own per row."""
+    assert "cem_score_map" not in load(runs[name][0])
+    log = load(runs[f"{name}_probe"][0])
+    maps, mapped = log["cem_score_map"], np.flatnonzero(log["mapped"])
+    assert maps.shape == (2, 40, 40) and maps.dtype == np.float16
+    assert mapped[len(mapped) - len(maps):].tolist() == [3, 7]
     assert np.isnan(maps[:, [0, -1]]).all() and np.isnan(maps[:, :, [0, -1]]).all()
     assert (np.isfinite(maps).sum(axis=(1, 2)) > 1000).all()
-    assert all(not np.array_equal(a, b, equal_nan=True) for a, b in zip(maps[:-1], maps[1:]))
+    assert not np.array_equal(maps[0], maps[1], equal_nan=True)
 
 
 @pytest.mark.parametrize("name", ["prederror", "novelty_urlb"])
@@ -332,8 +337,8 @@ def test_a_probe_row_holds_its_true_map_and_long_candidates(runs, name):
     planned = np.flatnonzero(log["planned"])
     assert planned.tolist() == list(range(3, 8))  # past the 3-step warm-up
     probe = log["mapped"][planned]  # the probe rows among the planned rows (steps 4 and 8)
-    true, maps = log["cem_score_map_true"], log["cem_score_map"][probe]
-    assert true.shape == (2, 40, 40) and true.dtype == np.float16
+    true, maps = log["cem_score_map_true"], log["cem_score_map"]  # both on the probe rows alone
+    assert true.shape == maps.shape == (2, 40, 40) and true.dtype == np.float16
     assert np.array_equal(np.isnan(true), np.isnan(maps))
     assert (np.isfinite(true).sum(axis=(1, 2)) > 1000).all()
     assert not np.array_equal(true, maps, equal_nan=True)  # the model is not perfect

@@ -17,10 +17,10 @@ The run's logs (online/trajectory.py's format):
 - trajectory/steps<first>-<last>.npz: a row per loop step, TRAJECTORY_STEPS_PER_FILE a file: the
   states, actions, contacts, kicks and put-backs, the goal check, whether the row is a probe row
   (probe) and, with record_trajectory (on by default), where CEM planned, its candidates, their
-  scores, the plan and the score map; an exploration CEM's (online/explorers/) also the plan's
-  first step's predicted and real score and, on a probe row, the true score map, from plans
-  run in copies of the env (online/env_copies.py, over the job's CPUs), and its candidates
-  extended to LONG_HORIZON model steps;
+  scores, the plan and, on a probe row, the score map; an exploration CEM's (online/explorers/)
+  also the plan's first step's predicted and real score and, on a probe row, the true score
+  map, from plans run in copies of the env (online/env_copies.py, over the job's CPUs), and its
+  candidates extended to LONG_HORIZON model steps;
 - cem.yaml: the settings an exploration CEM runs with (its horizon in model steps), also in the
   wandb config under cem;
 - at step 0, every eval.every steps and at the last: heldout/step<k>.npz, the loss terms on each
