@@ -37,9 +37,17 @@ objects; the shapes are a row's):
   exploration CEM also logs cem_score_map_true and the cem_*_long fields. Training, every policy;
 - goal_latent_dist (frameskip + 1,) float32: per state, the planner's last objective (plan_cfg's
   alpha) between the checkpoint's encoding of the state's frame and of the goal's: the mean
-  squared error over the visual latents + alpha x that over the proprio latents. The eval
-  (online/success_eval.py's goal_latent_dist; replay_goal_latent_dist back-fills an older eval's
-  rows);
+  squared error over the visual latents + alpha x that over the proprio latents, of the float32
+  encodings z_* round. The eval (online/success_eval.py's _latents; replay_goal_latent_dist
+  back-fills an older eval's rows);
+- z_visual (frameskip + 1, E) and z_proprio (frameskip + 1, P) float16 (E: the visual token's
+  width, P: the proprio embedding's; the release's 384 and 10): per state, the world model's
+  encoding of its frame (encode_obs, latent_columns), each frame alone, as CEM encodes its start
+  and goal frames: transform_obs, eval mode, no grad. Training: by the model the row ran under
+  (CEM planned it with), before the step's update (online_train.py); the eval: by the
+  checkpoint, the encodings goal_latent_dist scores. Training and eval; older files lack them;
+- z_goal_visual (E,) and z_goal_proprio (P,) float16: the checkpoint's encoding of the goal's
+  frame, as goal_latent_dist encodes it. The eval; older files lack them;
 - contacts (frameskip, N + 2, N + 2, 2) float32 px: per env step and pair of entities (the
   agent, the objects in env order, the walls), the mean location of the contact points pymunk
   reported for the pair in the step's physics substeps (PushTEnv's info); NaN where the pair did
@@ -136,7 +144,7 @@ from omegaconf import OmegaConf
 
 from online.explorers.base import _agent_path
 
-TRAJECTORY_STEPS_PER_FILE = 500  # loop steps per trajectory file, ~24 MB with CEM
+TRAJECTORY_STEPS_PER_FILE = 500  # loop steps per trajectory file, ~26 MB with CEM
 SCORE_MAP_CELLS = 40  # cem_score_map's cells per side of the frame
 LONG_HORIZON = 20  # model steps of a probe row's extended candidates (cem_*_long)
 LOG_Z_LOSS = "policy/prederror/log_z_loss"
@@ -147,7 +155,8 @@ CEM = {"cem_objective": str, "cem_pos": np.float16, "cem_score": np.float32,
 ROW = {"episode": np.int32, "step": np.int32, "stage": np.int32, "states": np.float32,
        "actions": np.float32}  # the columns of every file
 EPISODE = {"goal": np.float32, "start": np.float32, "seed": np.int64, "reached": np.bool_,
-           "planned": np.bool_}  # the columns of training and the eval
+           "planned": np.bool_, "z_visual": np.float16,
+           "z_proprio": np.float16}  # the columns of training and the eval
 COLUMNS = {  # each file's columns, by kind, and their dtypes
     "trajectory": {**ROW, **EPISODE, "pair": np.int32, "contacts": np.float32,
                    "kicks": np.float32, "put_backs": np.float32, LOG_Z_LOSS: np.float32, **CEM,
@@ -156,7 +165,8 @@ COLUMNS = {  # each file's columns, by kind, and their dtypes
                    "cem_score_first_true": np.float32, "cem_pos_long": np.float16,
                    "cem_step_score_long": np.float16},
     "heldout": {**ROW, **{t: np.float32 for t in HELDOUT_TERMS}},
-    "success": {**ROW, **EPISODE, "goal_latent_dist": np.float32, **CEM},
+    "success": {**ROW, **EPISODE, "goal_latent_dist": np.float32, "z_goal_visual": np.float16,
+                "z_goal_proprio": np.float16, **CEM},
 }
 HELDOUT = {"latent_std": np.float32, "latent_erank": np.float32, "segment_z_loss": np.float32,
            **{f"stage_{t}": np.float32 for t in HELDOUT_TERMS}}  # file fields
@@ -333,6 +343,14 @@ class CEMRecorder:
 def probe_row(step, every, rows):
     """Whether loop step `step` (from 1) is a probe row: one of the last `rows` of each `every`."""
     return (step - 1) % every >= every - rows
+
+
+def latent_columns(z, prefix="z"):
+    """The columns of frames encoded alone (encode_obs's z: visual (n, 1, 1, E), proprio (n, 1,
+    P)): <prefix>_visual (n, E) and <prefix>_proprio (n, P), float16. Raises unless each frame
+    is one visual token."""
+    return {f"{prefix}_visual": rearrange(z["visual"], "n 1 1 e -> n e").half().cpu().numpy(),
+            f"{prefix}_proprio": rearrange(z["proprio"], "n 1 p -> n p").half().cpu().numpy()}
 
 
 def stack(rows):

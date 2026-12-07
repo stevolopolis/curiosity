@@ -34,7 +34,8 @@ and merged like any other change.
   their per-stage means (`heldout/stage<s>/*`) and saves a checkpoint in the released format;
   `eval.every: null` keeps step 0's held-out terms alone. It writes its trajectory, a row per loop
   step, to `trajectory/steps<first>-<last>.npz`: about 0.5 GB per 10k steps of a CEM policy with
-  CEM's candidates (`record_trajectory`, on by default), a few MB for contact. The last
+  CEM's candidates (`record_trajectory`, on by default), about 55 MB for contact, 47 MB of it
+  each state's latents (`z_visual`, `z_proprio`, float16, every policy). The last
   `probe.rows` (100) of every `probe.every` (1,000) loop steps are probe rows (`mapped`): there an
   exploration CEM also logs the true score map, its score map's plans run in copies of the env
   over the job's CPUs (`online/env_copies.py`; give the job ~16), and its candidates extended to
@@ -55,7 +56,8 @@ and merged like any other change.
   one job per step, or with `step=watch` one job that scores each checkpoint as it is saved
   until the run is done (Hydra; `conf/online/eval.yaml`). The file keeps every goal's success
   and log margin, and the eval's rows, a row per replan, each state's latent distance to the
-  goal as the planner scores it (`goal_latent_dist`); CEM's candidates only with
+  goal as the planner scores it (`goal_latent_dist`) and the latents of each state and of the
+  goal (`z_*`, float16, 10-16 MB a file); CEM's candidates only with
   `record_trajectory=true`. `step=backfill` adds `goal_latent_dist` to the run's eval files
   written without it, from a replay of their rows with their checkpoints. `variant=<name>` scores settings other than the defaults (`seed`,
   `plan_cfg`, `planner`, `record_trajectory`) into `success/<name>/step<k>.npz`, beside those

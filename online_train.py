@@ -16,11 +16,13 @@ disagree_ensemble).
 The run's logs (online/trajectory.py's format):
 - trajectory/steps<first>-<last>.npz: a row per loop step, TRAJECTORY_STEPS_PER_FILE a file: the
   states, actions, contacts, kicks and put-backs, the goal check, whether the row is a probe row
-  (probe) and, with record_trajectory (on by default), where CEM planned, its candidates, their
-  scores, the plan and the score map; an exploration CEM's (online/explorers/) also the plan's
-  first step's predicted and real score and, on a probe row, the true score map, from plans
-  run in copies of the env (online/env_copies.py, over the job's CPUs), and its candidates
-  extended to LONG_HORIZON model steps;
+  (probe), the world model's latents of each state's frame, by the model the row ran under (CEM
+  planned it with), before the step's update (z_visual, z_proprio), and, with record_trajectory
+  (on by default), where CEM planned, its candidates, their scores, the plan and the score map;
+  an exploration CEM's (online/explorers/) also the plan's first step's predicted and real score
+  and, on a probe row, the true score map, from plans run in copies of the env
+  (online/env_copies.py, over the job's CPUs), and its candidates extended to LONG_HORIZON
+  model steps;
 - cem.yaml: the settings an exploration CEM runs with (its horizon in model steps), also in the
   wandb config under cem;
 - at step 0, every eval.every steps and at the last: heldout/step<k>.npz, the loss terms on each
@@ -73,6 +75,7 @@ from online.trajectory import (
     TRAJECTORY_STEPS_PER_FILE,
     CEMRecorder,
     heldout_means,
+    latent_columns,
     probe_row,
     save_heldout,
     save_trajectory,
@@ -80,7 +83,7 @@ from online.trajectory import (
 from online.trajectory import load as load_log
 from plan import ALL_MODEL_KEYS, load_model, segments_dset
 from preprocessor import Preprocessor
-from utils import aggregate_dct, seed
+from utils import aggregate_dct, move_to_device, seed
 
 log = logging.getLogger(__name__)
 
@@ -105,6 +108,15 @@ def _observe(env):
     state = env._get_obs()
     proprio = np.concatenate((state[:2], state[-2:])) if env.with_velocity else state[:2]
     return {"visual": env._render_frame("rgb_array"), "proprio": proprio}, state
+
+
+@torch.no_grad()
+def _encode(wm, preprocessor, obs, device):
+    """The world model's encoding of each frame of obs (the env's, stacked: visual (n, H, W, C),
+    proprio (n, P)), each frame alone, as CEM encodes its start and goal frames: transform_obs,
+    the model as it is (eval mode), without grad."""
+    frames = {k: obs[k][:, None] for k in ("visual", "proprio")}
+    return wm.encode_obs(move_to_device(preprocessor.transform_obs(frames), device))
 
 
 def _change(env, change, obj):
@@ -334,6 +346,8 @@ def main(cfg: OmegaConf):
                 states.append(state)
                 env_actions.append(env_action)
                 infos.append(info)
+            chunk_obs = aggregate_dct(frames)
+            latents = latent_columns(_encode(wm, preprocessor, chunk_obs, device))  # pre-update
             first_true = None  # the executed plan step's real score, before observe and the update
             if real:
                 first_true = policy.real_first(obs)  # None where CEM did not plan
@@ -343,9 +357,7 @@ def main(cfg: OmegaConf):
                 buffer.clear()
             else:
                 buffer.add(
-                    *model_segment(
-                        preprocessor, aggregate_dct(frames), np.stack(env_actions), frameskip
-                    )
+                    *model_segment(preprocessor, chunk_obs, np.stack(env_actions), frameskip)
                 )
             stats = {}
             if hasattr(policy, "observe"):  # takes the chunk just executed; may return stats
@@ -375,6 +387,7 @@ def main(cfg: OmegaConf):
                 "reached": bool(env.eval_state(goal, state)["success"]),
                 "planned": any(c["planned"] for c in calls),
                 "mapped": probe(step),
+                **latents,
                 **{k: v for c in calls for k, v in c.items() if k.startswith("cem_")},
             }
             if first_true is not None:
