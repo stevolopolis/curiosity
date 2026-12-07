@@ -88,8 +88,9 @@ objects; the shapes are a row's):
 - cem_pos_long (iters, samples, LONG_HORIZON, 2) float16 px and cem_step_score_long (iters,
   samples, LONG_HORIZON) float16: on a probe row, each candidate extended to LONG_HORIZON model
   steps (_ScoreCEM._extend: the steps past T drawn from the CEM's own generator, projected as
-  the candidates are), its agent position at the end of each model step, as cem_pos's, and each
-  step's score term. CEM ranks, refits and reports cem_score on the candidates' own T steps, so
+  the candidates are; a candidate of LONG_HORIZON steps or more: its first LONG_HORIZON), its
+  agent position at the end of each model step, as cem_pos's, and each step's score term. CEM
+  ranks, refits and reports cem_score on the candidates' own T steps, so
   cem_step_score_long[..., :T].sum(-1) is cem_score up to the rollout's batch shape, and the plan
   is a plain CEM's. Training, exploration CEM but empowerment.
 The other cem_* fields hold the planned rows alone, in order: cem_*[j] is row

@@ -3,12 +3,13 @@ stream: the true score map's real paths (online/trajectory.py's cem_score_map_tr
 
 Each worker holds an env of the stream env's settings (gym.make of the model's env). For a plan,
 it becomes a copy of the stream env as it stands (PushTEnv._snapshot, _restore: the world, the
-goal pose, each body's pose and velocities, the kick RNG's state; not pymunk's contact cache),
-runs the plan's env actions through the env's physics (PushTEnv._simulate; in a never-reset
-world each clipped into the arena first, as the loop clips it), and renders the frame and reads
-the proprio at each model step's end, as env.step returns them. The stream env is only read;
-the copies draw from no RNG of the stream's (the kicks from the copied kick RNG's state, the copy
-dropped after).
+goal pose, each body's pose and velocities, the kick RNG's state; not pymunk's contact cache,
+which pymunk's own Space.copy drops too: in an ongoing push a copy drifts from the stream env by
+up to ~0.1 px over 25 env steps), runs the plan's env actions through the env's physics
+(PushTEnv._simulate; in a never-reset world each clipped into the arena first, as the loop clips
+it), and renders the frame and reads the proprio at each model step's end, as env.step returns
+them. The stream env is only read; the copies draw from no RNG of the stream's (the kicks from
+the copied kick RNG's state, the copy dropped after).
 The frames go through a shared-memory block, a model step's frame per plan; the proprio comes
 back with each batch of plans. Plans run in batches of BATCH, spread over the workers, and come
 back in order as each finishes, so the caller encodes a batch while the workers render the next.
@@ -24,6 +25,7 @@ import numpy as np
 from online.explorers.base import clip_to_arena
 
 BATCH = 25  # plans per worker task
+TIMEOUT = 600  # s a batch may take: a worker that died lost its task, so fail, not wait
 
 _env, _blocks = None, {}  # a worker's env; the shared blocks it attached, by name
 
@@ -43,14 +45,17 @@ class EnvCopies:
         in a copy of it; yield, per batch of BATCH plans in order, its slice of the plans, their
         frames at each model step's end, (batch, T, h, w, 3) uint8, and their proprio there,
         (batch, T, proprio dim) float32, as env.step returns them. The frames are a view of the
-        shared block, valid until the next run; clip: clip each action into the arena first."""
+        shared block, valid until the next run; clip: clip each action into the arena first. A
+        batch not back within TIMEOUT s raises multiprocessing.TimeoutError."""
         plans, steps = env_actions.shape[:2]
         shape = (plans, steps // frameskip, env.render_size, env.render_size, 3)
         frames = self._frames(shape)
         snapshot = env._snapshot()
         tasks = [(snapshot, env_actions[i : i + BATCH], frameskip, clip, self._block.name,
                   shape, i) for i in range(0, plans, BATCH)]
-        for i, proprio in zip(range(0, plans, BATCH), self._start().imap(_run, tasks)):
+        results = self._start().imap(_run, tasks)
+        for i in range(0, plans, BATCH):
+            proprio = results.next(timeout=TIMEOUT)  # multiprocessing.TimeoutError past it
             batch = slice(i, i + len(proprio))
             yield batch, frames[batch], proprio
 

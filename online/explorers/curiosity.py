@@ -107,12 +107,15 @@ class _ScoreCEM(CEMPlanner):
         """Hand the recorder the samples of goals g, action (len(g), samples, T, action_dim),
         extended to LONG_HORIZON model steps, and each step's score: the steps past T are
         N(0, var_scale) draws of the CEM's own generator, the prior CEM samples a new step from,
-        projected as plan projects its samples; the samples' own steps are kept."""
+        projected as plan projects its samples; the samples' own steps are kept. A sample of
+        LONG_HORIZON steps or more keeps its first LONG_HORIZON."""
         b, n, t, d = action.shape
-        extra = torch.randn(b, n, LONG_HORIZON - t, d, generator=self._long_rng)
-        long = torch.cat([action, (extra * self.var_scale).to(action)], dim=2)
-        if self._project is not None:  # the tail projected from where the samples' steps end
-            long = torch.cat([action, self._project(long)[:, :, t:]], dim=2)
+        long = action[:, :, :LONG_HORIZON]
+        if t < LONG_HORIZON:  # draw the tail
+            extra = torch.randn(b, n, LONG_HORIZON - t, d, generator=self._long_rng)
+            long = torch.cat([action, (extra * self.var_scale).to(action)], dim=2)
+            if self._project is not None:  # the tail projected from where the samples' end
+                long = torch.cat([action, self._project(long)[:, :, t:]], dim=2)
         scores = self._step_scores(z_obs_0, long, g).view(b, n, -1)
         self.recorder.record_long(g, long, scores)
 
