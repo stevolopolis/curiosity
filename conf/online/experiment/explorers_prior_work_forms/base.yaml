@@ -1,0 +1,18 @@
+# @package _global_
+# The prior-work explorer scores' settings, which every arm includes: env_suite/adapting_10k
+# (updater=full's defaults, 10000 steps, the oracle-set held-out losses), with the capped and
+# horizon-grid sweeps' 50 px action cap and their checkpoint and held-out losses every 1000 steps,
+# not 500. A CEM arm plays its policy's 100 contact steps first (warmup) and logs probe rows, the
+# last 100 of every 1000 steps (train.yaml's probe). An arm adds its policy. The environment, seed
+# and start come from the command line: environment=<name> seed=<k>, and ckpt_base_path (and
+# model_epoch) per environment: square from the release (checkpoints/pushobj_shape_shift),
+# square_circle from contact's 10k run (online-explorers-10k-replay-default, model_epoch=step10000).
+defaults:
+  - /experiment/env_suite/adapting_10k  # absolute: resolves the same where included
+  - _self_
+
+max_action: 50                # px: about the p95 of the pretraining actions' norm (#57)
+eval:
+  every: 1000                 # steps: a checkpoint and the held-out losses at 0, every k, the last
+wandb:
+  group: online-explorers-prior-work-forms
