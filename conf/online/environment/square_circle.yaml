@@ -14,3 +14,5 @@ recipe:                       # online/collect.py's play; the held-out segments 
   pair_steps: 25              # env steps from a pair's start to its goal
 goals: square_circle.goals.json      # per stage: (start, goal) state pairs, split train / eval
 heldout: square_circle.heldout.json  # per stage: segments, a start state and env actions
+oracle_goals: square_circle.oracle.goals.json  # per stage: eval pairs drawn at random, kept when the
+                                      # oracle reaches them, and their tags
