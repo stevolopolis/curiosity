@@ -34,7 +34,7 @@ and merged like any other change.
   their per-stage means (`heldout/stage<s>/*`) and saves a checkpoint in the released format;
   `eval.every: null` keeps step 0's held-out terms alone. It writes its trajectory, a row per loop
   step, to `trajectory/steps<first>-<last>.npz`: about 0.5 GB per 10k steps of a CEM policy with
-  CEM's candidates (`record_trajectory`, on by default), about 50 MB for contact, 47 MB of it
+  CEM's candidates (`record_trajectory`, on by default), about 55 MB for contact, 47 MB of it
   each state's latents (`z_visual`, `z_proprio`, float16, every policy). The last
   `probe.rows` (100) of every `probe.every` (1,000) loop steps are probe rows (`mapped`): there an
   exploration CEM also logs the true score map, its score map's plans run in copies of the env
