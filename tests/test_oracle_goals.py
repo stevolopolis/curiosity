@@ -204,6 +204,8 @@ def test_a_pair_is_kept_when_eval_state_meets_it_within_16_replans(tmp_path):
     assert [r["reached"] for r in rows] == [False] * hits[0] + [True]
     assert margin < 0 and actions[0].shape == ((hits[0] + 1) * 5, 2)
     assert hits[1] is None and actions[1].shape == (C.REPLANS * 5, 2) == (80, 2)
+    hits, actions, _ = C._attempt(mpc, make, world, [(start, far)], 0, 5)  # the short set's
+    assert hits[0] is None and actions[0].shape == (25, 2)
 
 
 REACHED = []  # the starts of the pairs the faked oracle reached
@@ -211,6 +213,7 @@ CEM = {}  # the CEM seed of each batch the faked oracle played, by its first pai
 
 
 BARE = []  # the CEM seeds of the faked oracle's calls in square_teleport without its teleport
+BUDGETS = []  # the replans each batch of the faked oracle was given
 
 
 def _at_rest(make, world, pairs):
@@ -221,23 +224,25 @@ def _at_rest(make, world, pairs):
     return actions, [env.rollout(0, start, a)[1][-1] for (start, _), a in zip(pairs, actions)]
 
 
-def _fake_attempt(mpc, make, world, pairs, cem_seed):
+def _fake_attempt(mpc, make, world, pairs, cem_seed, replans):
     """The oracle's batch, faked: two pairs of every three reached at their first replan (34 of a
     part's 50), each play the agent at rest for one replan. A batch played again comes with
-    the CEM seed it came with before."""
+    the CEM seed it came with before. BUDGETS takes the replans each batch was given."""
     assert CEM.setdefault(pairs[0][0].tobytes(), cem_seed) == cem_seed
+    BUDGETS.append(replans)
     hits = [0 if k % 3 < 2 else None for k in range(len(pairs))]
     REACHED.extend(start.tobytes() for (start, _), hit in zip(pairs, hits) if hit is not None)
     return hits, *_at_rest(make, world, pairs)
 
 
-def _fake_teleport_attempt(mpc, make, world, pairs, cem_seed):
+def _fake_teleport_attempt(mpc, make, world, pairs, cem_seed, replans):
     """The oracle's batch in square_teleport, faked: with the teleport, _fake_attempt's; without
     it, the c-th such call reaches every fourth pair from pair c % 3, so a part's three calls
     leave its reached pairs 3, 7, 11, ... unreached."""
     if "teleport" in world:
-        return _fake_attempt(mpc, make, world, pairs, cem_seed)
+        return _fake_attempt(mpc, make, world, pairs, cem_seed, replans)
     BARE.append(cem_seed)
+    BUDGETS.append(replans)
     hits = [0 if k % 4 == (len(BARE) - 1) % 3 else None for k in range(len(pairs))]
     return hits, *_at_rest(make, world, pairs)
 
@@ -389,6 +394,84 @@ def _oracle_file(tmp_path, cfg, pairs):
             for p in pairs]
     write(tmp_path / "oracle.json", {"stages": [{"eval": pairs, "eval_tags": tags}]})
     return str(tmp_path / "oracle.json")
+
+
+def test_the_short_kinds_move_one_object_a_pair():
+    """oracle_short: square 150; square_circle 75 the square, 75 the circle, no pair moves both;
+    square_teleport 100 and 50 teleport pairs. Its oracle has 5 replans (25 env steps), the long
+    set's 16, and its parts' seed streams are its own."""
+    short, long = C.SETS["oracle_short"], C.SETS["oracle_long"]
+    assert (short["replans"], long["replans"]) == (5, 16)
+    assert (short["stream"], long["stream"]) == ([1], [])
+    assert (short["behind"], long["behind"]) == (True, False)
+    assert C._kinds(1, False, short["all_move"]) == [{"moved": [0], "n": 150}]
+    assert C._kinds(2, False, short["all_move"]) == [{"moved": [0], "n": 75},
+                                                     {"moved": [1], "n": 75}]
+    assert C._kinds(1, True, short["all_move"]) == [{"moved": [0], "n": 100},
+                                                    {"moved": [0], "n": 50, "teleport": True}]
+    assert C.oracle_split(3, 150, False) == [([0], 50), ([1], 50), ([2], 50)]
+
+
+@pytest.mark.parametrize("name", ["square", "square_circle"])
+def test_a_short_goal_has_its_agent_behind_the_push(name):
+    """oracle_short's pairs (_pair_behind), each kind: the moved object shifted at most R px, a
+    square turned at most THETA, and moved past eval_state's tolerance (20 px or 20 deg); the
+    other object at its start pose; the agent 15 to 40 px from the moved object's footprint and
+    within 60 deg of straight behind its push, at the start (the start footprint) and at the
+    goal (the goal footprint); both states pass check_state. The draws fill the bounds."""
+    cfg, world, bodies = _world(name)
+    env = PushTWrapper(with_velocity=True)
+    env.update_env(world)
+    rng = np.random.default_rng(0)
+    gaps, angles, shifts = [], [], []
+    for kind in C._kinds(len(world["objects"]), False, False):
+        (i,) = kind["moved"]
+        xy, pose = slice(2 + 3 * i, 4 + 3 * i), slice(2 + 3 * i, 5 + 3 * i)
+        for _ in range(DRAWS):
+            start, goal = C._pair_behind(rng, bodies, world["objects"], kind["moved"], [])
+            push = (goal[xy] - start[xy]).astype(np.float64)
+            shifts.append(np.linalg.norm(push))
+            turn = _turn(start[4 + 3 * i], goal[4 + 3 * i])
+            if world["objects"][i]["shape"] == "circle":
+                turn = 0.0
+            assert turn <= C.THETA + TOL and (shifts[-1] >= 20 or turn >= np.pi / 9)
+            for state in (start, goal):
+                check_state(env, cfg, name, state)
+                foot = Polygon(_pose_xy(bodies[i], *state[pose]))
+                gaps.append(foot.distance(Point(state[:2])))
+                back = (state[xy] - state[:2]).astype(np.float64)  # from the agent to the object
+                cos = back @ push / np.linalg.norm(back) / np.linalg.norm(push)
+                angles.append(np.degrees(np.arccos(np.clip(cos, -1, 1))))
+            assert all((start[2 + 3 * k : 5 + 3 * k] == goal[2 + 3 * k : 5 + 3 * k]).all()
+                       for k in range(len(bodies)) if k != i)
+    assert 15 - TOL <= min(gaps) and 36 < max(gaps) <= 40 + TOL
+    assert 54 < max(angles) <= 60.1
+    assert 0.9 * C.R < max(shifts) <= C.R + TOL
+
+
+def test_the_short_set_plays_5_replans_from_its_own_streams(tmp_path, monkeypatch):
+    """collect with goal_set=oracle_short in square_circle, its oracle faked: 150 pairs, 75 that
+    move the square then 75 the circle, none both; every batch is given 5 replans (the long
+    set's 16); the pairs are not the long set's of the same seed; the file passes validate as
+    oracle_short_goals and, named as oracle_long_goals, fails the long set's split."""
+    monkeypatch.setattr(C, "_attempt", _fake_attempt)
+    cfg, _, _ = _world("square_circle")
+    mpc, make, _ = C._planner(_model(tmp_path), 2)
+    BUDGETS.clear()
+    stages, _, _ = C.collect(cfg, mpc, make, 0, tmp_path / "short", lambda line: None,
+                             goal_set="oracle_short")
+    assert set(BUDGETS) == {5}
+    assert [t["moved"] for t in stages[0]["eval_tags"]] == [[0]] * 75 + [[1]] * 75
+    BUDGETS.clear()
+    long, _, _ = C.collect(cfg, mpc, make, 0, tmp_path / "long", lambda line: None, only=0)
+    assert set(BUDGETS) == {16}
+    assert not (stages[0]["eval"][0]["start"] == long[0]["eval"][0]["start"]).all()
+    write(tmp_path / "short.json", {"stages": stages})
+    cfg.oracle_short_goals = str(tmp_path / "short.json")  # absolute: read in place of one beside
+    validate(cfg, RUN.steps, RUN.chunks_per_target)
+    cfg.oracle_long_goals = str(tmp_path / "short.json")
+    with pytest.raises(ValueError, match="oracle_long_goals stage 0: its eval pairs move"):
+        validate(cfg, RUN.steps, RUN.chunks_per_target)
 
 
 def test_goal_set_picks_the_oracle_pairs(tmp_path, monkeypatch):
