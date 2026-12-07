@@ -4,14 +4,14 @@ At each chunk start the policy records its last transition (z_t, a_t, z_{t+1}): 
 latents of two chunk starts, encoded by the current world model, and the model action between
 them. Heads on (z, a) train on a FIFO replay of these transitions, and CEM maximizes their score
 summed over each imagined rollout from the current frame:
-- prederror: one head predicts the log of the world model's one-step prediction error. Its replay
-  keeps each transition's frames and actions instead, and each chunk re-encodes them, so z_t and
-  the error are the current model's as it adapts;
+- prederror: one head predicts the log of the world model's one-step prediction error on the
+  visual dims. Its replay keeps each transition's frames and actions instead, and each chunk
+  re-encodes them, so z_t and the error are the current model's as it adapts;
 - disagree_ensemble: Plan2Explore with full predictors. Members of the world model's predictor's
   architecture, each randomly initialized, predict the next token from a window of tokens; they
   train in the stream's update, after the world model, on its batch (update). CEM rolls out with
   the world model from the last num_hist real frames and maximizes the members' variance at each
-  imagined token.
+  imagined token's visual part.
 prederror's observe returns the loss of its head's training at the chunk's start
 (policy/prederror/head_loss, which online_train.py logs) and the head's estimate, before that
 training, of the log error of the transition recorded there, the last chunk's
@@ -48,9 +48,11 @@ _ENCODE_FRAMES = 128  # frames per encoder call in PredErrorPolicy: ~15 MB of ac
 
 
 class _ScoreCEM(CEMPlanner):
-    """CEMPlanner that maximizes score_fn(z, a), summed over each rollout's (latent, action)
-    pairs, instead of a goal objective: plan's obs_g is unused. Its rollouts, and its
-    subclasses', go through _rollout, which replays them from CUDA graphs on a GPU."""
+    """CEMPlanner that maximizes score_fn(z, a), summed over each rollout's steps, instead of a
+    goal objective: plan's obs_g is unused. score_fn reads the rollout's visual latents, the
+    current frame's then the predicted ones, (samples, T + 1, dim), and its actions, (samples, T,
+    action_dim), and scores each step: (samples, T). Its rollouts, and its subclasses', go
+    through _rollout, which replays them from CUDA graphs on a GPU."""
 
     def __init__(self, score_fn, **kwargs):
         super().__init__(objective_fn=None, **kwargs)
@@ -64,7 +66,7 @@ class _ScoreCEM(CEMPlanner):
         act = action.flatten(0, 1)
         with torch.no_grad():
             i_z_obses, _ = self.wm.separate_emb(self._rollout(act, z_0))
-            score = self.score_fn(i_z_obses["visual"][:, :-1].flatten(2), act)  # frame t, act t
+            score = self.score_fn(i_z_obses["visual"].flatten(2), act)
         return -score.sum(dim=1).view(len(g), n)
 
     @torch.no_grad()
@@ -287,22 +289,22 @@ class _CuriosityPolicy(_ChunkPolicy):
         return torch.stack(losses).mean() if losses else None
 
     def _predict(self, z, n):
-        """z_hat: visual_prop of the prediction at the last real frame of each window z,
+        """z_hat: the visual part of the prediction at the last real frame of each window z,
         right-padded to num_hist frames, of n frames, as wm.predict makes it; exact under the
         frame-causal mask: (b, dim)."""
         z_pred = self.wm.predictor(z.flatten(1, 2)).unflatten(1, z.shape[1:3])  # as wm.predict
-        z_pred = self.wm.visual_prop(z_pred)
+        z_pred = self.wm.visual_only(z_pred)
         return z_pred[torch.arange(len(z), device=self.device), n - 1].flatten(1)
 
 
 class PredErrorPolicy(_CuriosityPolicy):
     """One head e(z, a) regresses the log of the world model's one-step prediction error on
-    the transition; CEM maximizes e summed over the rollout. Both z_t and the error are the
-    current model's: the replay keeps each transition's window as indices into a store of the
-    chunk-start frames (images as uint8, each stored once for every window that holds it) and
-    the actions executed from them. Each chunk's training encodes the store under the current
-    model, which changes between chunks only, and each batch predicts from its windows'
-    tokens.
+    the transition, over the visual dims; CEM maximizes e summed over the rollout. Both z_t and
+    the error are the current model's: the replay keeps each transition's window as indices into
+    a store of the chunk-start frames (images as uint8, each stored once for every window that
+    holds it) and the actions executed from them. Each chunk's training encodes the store under
+    the current model, which changes between chunks only, and each batch predicts from its
+    windows' tokens.
     observe returns the stats of the training at the chunk's start: the mean loss of its steps
     (policy/prederror/head_loss; none without steps), and the head's estimate before the steps,
     held out from the head, of the log error of the transition it recorded, the last chunk's
@@ -363,9 +365,10 @@ class PredErrorPolicy(_CuriosityPolicy):
     def _train(self):
         """Encode the store once for the chunk's batches; take the head's estimate of the newest
         transition's log error; then train as the parent does. Keeps it, and the mean loss if
-        any step ran, for observe."""
+        any step ran, for observe. Returns the newest transition's log error, its target: a
+        tensor on the heads' device (no sync)."""
         self._tokens = self._encode_store()
-        x, _ = self._batch(self._end.new_tensor([len(self._end) - 1]))  # the newest
+        x, y = self._batch(self._end.new_tensor([len(self._end) - 1]))  # the newest
         with torch.no_grad():
             estimate = self.heads[0](x)  # before this call's steps: held out from the head
         loss = super()._train()
@@ -373,6 +376,7 @@ class PredErrorPolicy(_CuriosityPolicy):
         self._stats = {"policy/prederror/log_z_loss": estimate[0, 0]}
         if loss is not None:  # none without steps (train_steps 0)
             self._stats["policy/prederror/head_loss"] = loss
+        return y[0, 0]
 
     @torch.no_grad()
     def _encode_store(self):
@@ -393,13 +397,14 @@ class PredErrorPolicy(_CuriosityPolicy):
     def _batch(self, idx):
         """The transitions idx under the current world model: the head's inputs (z_t, a_t) and
         targets, the log one-step prediction error of z_{t+1} from the window's frames before it,
-        as AdaJEPA's prediction loss computes it: on the visual and proprio tokens."""
+        as AdaJEPA's prediction loss computes it, on the visual dims alone: the proprio is the
+        agent's own position."""
         n = self.wm.num_hist
         end, c = self._end[idx], self._len[idx]
         frames = (end - c)[:, None] + torch.arange(n + 1, device=self.device)  # right-padded
         z = self._tokens[frames.clamp_max(len(self._tokens) - 1)]  # padding past the newest
         rows = torch.arange(len(idx), device=self.device)
-        z_next = self.wm.visual_prop(z)[rows, c].flatten(1)
+        z_next = self.wm.visual_only(z)[rows, c].flatten(1)
         err = F.mse_loss(self._predict(z[:, :n], c), z_next, reduction="none").mean(dim=1)
         z_t = self.wm.visual_only(z)[rows, c - 1].flatten(1)
         x = torch.cat([z_t, self._store["action"][end - 1]], dim=1)
@@ -409,21 +414,22 @@ class PredErrorPolicy(_CuriosityPolicy):
         return F.mse_loss(self.heads[0](x), y)
 
     def _score(self, z, a):
-        return self.heads[0](torch.cat([z, a], dim=-1))[..., 0]
+        """e(z_t, a_t) at each step t: z (samples, T + 1, dim), a (samples, T, action_dim)."""
+        return self.heads[0](torch.cat([z[:, :-1], a], dim=-1))[..., 0]  # frame t, action t
 
 
 class EnsembleDisagreePolicy(_ChunkPolicy):
     """Plan2Explore with full predictors. n_members predictors of the world model's predictor's
     architecture, each randomly initialized (_random_init) from the policy's seeded RNG, predict
-    the next token's visual and proprio parts from a window of up to num_hist tokens.
+    the next token from a window of up to num_hist tokens.
     - Training (update): after each stream update that trains the world model, on its batch: as
       many steps (trainer.steps) of its prediction loss (AdaJEPA's sliding window, which under
       updater=full is z_loss on the same windows), on the latents of the world model's current
       encoder, detached. Each member has its own optimizer, of the class and lr the update gives
       the predictor, kept for the run. A frozen model (updater.steps=0) trains no member.
     - Score: CEM rolls out with the world model's predictor from the last num_hist real frames;
-      at each imagined token, the members' variance (mean over dims) of their predictions of it
-      from the window before it, summed over the rollout.
+      at each imagined token, the members' variance (mean over its visual dims) of their
+      predictions of it from the window before it, summed over the rollout.
     observe keeps the newest real frames, which start the next plan's rollout. For the first
     `warmup` steps the policy plays contact (contact.yaml's ContactPolicy, the same seed), whose
     chunks the members train on as on any; then CEM, on untrained members if no update has
@@ -539,9 +545,9 @@ class EnsembleDisagreePolicy(_ChunkPolicy):
 
     def _disagreement(self, window):
         """The members' variance (mean over dims) of their predictions of the token after window,
-        (b, c, p, d), its visual and proprio parts: (b,)."""
+        (b, c, p, d), its visual part: (b,). The proprio is the agent's own position."""
         preds = [self.wm.predict(window, m)[:, -1:] for m in self.members]
-        return torch.stack([self.wm.visual_prop(p).flatten(1) for p in preds]).var(dim=0).mean(-1)
+        return torch.stack([self.wm.visual_only(p).flatten(1) for p in preds]).var(dim=0).mean(-1)
 
 
 def _score_cem(cem_class, wm, preprocessor, frameskip, action_dim, plan_cfg, cem, **kwargs):

@@ -185,7 +185,7 @@ def _policy(name, cem=None):
         policy.cem.noise = 1e-2  # sigma^2, as the warm-up's end fixes it
     else:
         policy = NoveltyPolicy(k=2, **common)
-        policy._start_chunk(_obs((100.0, 400.0), (0.0, 0.0)))  # a frame before: k frames
+        policy._memory.add(_obs((100.0, 400.0), (0.0, 0.0)))  # a frame before: k frames
         return policy
     policy._hist = _hist()
     return policy

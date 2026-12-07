@@ -68,10 +68,11 @@ and merged like any other change.
     - `goal.py`: `GoalPolicy`, CEM toward the target's goal frame. `random.py`:
       `RandomPolicy`. `contact.py`: `ContactPolicy`, scripted contact play: pick an object, go
       behind it, push it, repeat.
-    - `curiosity.py`: exploration policies, CEM on a learned intrinsic score (`PredErrorPolicy`),
-      after the contact-play warm-up (`warmup`). `EnsembleDisagreePolicy`
-      (Plan2Explore) scores the variance of randomly initialized copies of the predictor's
-      architecture, which train after each update on its batch, with its loss and optimizer.
+    - `curiosity.py`: exploration policies, CEM on a learned intrinsic score, after the
+      contact-play warm-up (`warmup`). `PredErrorPolicy` regresses the log one-step error on the
+      visual dims. `EnsembleDisagreePolicy` (Plan2Explore) scores the variance, on the visual
+      dims, of randomly initialized copies of the predictor's architecture, which train after
+      each update on its batch, with its loss and optimizer.
       `online_train.py` passes each chunk to a policy's `observe`, and each update's batch to its
       `update`, and logs what they return (the members' loss; prederror's head loss, and the log
       error of the transition recorded at the chunk's start beside the head's estimate of it
@@ -85,9 +86,15 @@ and merged like any other change.
       token, by water-filling on its exact Jacobian, under the warm-up's one-step error as
       noise; after contact play. `observe` returns the empowerment of the newest real
       transition.
-    - `novelty.py`: `NoveltyPolicy`, CEM maximizing episodic novelty: each predicted token's
-      visual distance to its k-th nearest latent of the stream's chunk-start frames, re-encoded
-      under the current encoder each chunk. `observe` returns the newest real frame's novelty.
+    - `novelty.py`: CEM maximizing episodic novelty, each predicted token's visual distance to
+      the stream's chunk-start frames, re-encoded under the current encoder each chunk.
+      `NoveltyPolicy` (`novelty`): the distance to the k-th nearest of them all (Proto-RL's form).
+      `NoveltyURLBPolicy` (`novelty_urlb`): APT's bonus as URLB implements it, log(1 + the mean
+      distance to the k nearest of a batch of `knn_batch` frames drawn each chunk.
+    - `ngu.py`: NGU's bonus, novelty_urlb's times min(max(alpha, 1), 5), alpha = 1 + (err -
+      mean) / std over the run's real transitions: `NoveltyPredErrorPolicy`
+      (`novelty_prederror`; err: prederror's raw error) and `NoveltyDisagreePolicy`
+      (`novelty_disagree`; err: the ensemble's variance).
   - `buffer.py`: the update buffer, AdaJEPA's merged recent-N chunks (`buffer.replay_buffer`).
   - `updaters.py`: what each updater trains. `adajepa`: AdaJEPA's update (`AdaJEPATrainer`);
     `full` (`FullFinetuner`, the default): every module pretraining trained, on the world

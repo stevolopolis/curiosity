@@ -45,7 +45,8 @@ objects; the shapes are a row's):
 - put_backs (frameskip, N, 2) float32 px: per env step, the shift put_back gave each object;
   (0, 0) for none. Training;
 - policy/prederror/log_z_loss () float32: prederror's head estimate of the log one-step
-  prediction error of the row's transition; NaN where it made none. Training, prederror only;
+  prediction error of the row's transition; NaN where it made none. Training, prederror and
+  novelty_prederror only;
 - z_loss, z_visual_loss, z_proprio_loss, curvature_loss_used_for_training, loss () float32: the
   world model's loss terms (online/prediction_eval.py's wm_losses, in eval mode) on the window of
   num_hist + num_pred frames that ends at the row's end frame; NaN for the segment's first rows,

@@ -57,8 +57,8 @@ def _warm_up(cls, **kwargs):
 
 def test_the_warm_up_fills_novelty_memory():
     policy, starts, _ = _warm_up(NoveltyPolicy, k=10)
-    assert len(policy._frames) == N + 1  # holds the warm-up's chunk starts, then the current one
-    assert torch.equal(policy._frames[:N], torch.as_tensor(starts))
+    assert len(policy._memory.frames) == N + 1  # holds the warm-up's chunk starts, then the current one
+    assert torch.equal(policy._memory.frames[:N], torch.as_tensor(starts))
 
 
 def test_the_warm_up_fills_prederror_replay():
