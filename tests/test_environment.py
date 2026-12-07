@@ -170,6 +170,96 @@ def test_broken_kick_fails(tmp_path, break_it, error):
     _fails(tmp_path, SQUARE_CIRCLE_KICK, break_it, error)
 
 
+def _tag(pair):
+    """The tag of a square_circle pair: the objects whose goal pose is not their start's."""
+    moved = [i for i in (0, 1) if pair["start"][2 + 3 * i : 5 + 3 * i]
+             != pair["goal"][2 + 3 * i : 5 + 3 * i]]
+    return {"moved": moved, "teleport": False}
+
+
+def _untagged_object(oracle, goals):
+    oracle["stages"][0]["eval_tags"][0]["moved"] = []
+
+
+def _teleport_tag(oracle, goals):
+    oracle["stages"][0]["eval_tags"][0]["teleport"] = True
+
+
+def _tag_unknown_field(oracle, goals):
+    oracle["stages"][0]["eval_tags"][0]["kind"] = "both"
+
+
+def _tag_missing(oracle, goals):
+    oracle["stages"][0]["eval_tags"].pop()
+
+
+def _no_eval_tags(oracle, goals):
+    del oracle["stages"][0]["eval_tags"]
+
+
+def _two_stage_oracle(oracle, goals):
+    oracle["stages"].append(oracle["stages"][0])
+
+
+def _too_few_oracle(oracle, goals):
+    for split in ("eval", "eval_tags"):
+        oracle["stages"][0][split].pop()
+
+
+def _oracle_shares_train(oracle, goals):
+    pair = goals["stages"][0]["train"][0]
+    oracle["stages"][0]["eval"].append(pair)
+    oracle["stages"][0]["eval_tags"].append(_tag(pair))
+
+
+def _oracle_outside(oracle, goals):
+    pair = oracle["stages"][0]["eval"][0]
+    pair["goal"][2] = 600.0  # the square's x, past the right wall
+    oracle["stages"][0]["eval_tags"][0] = _tag(pair)
+
+
+def _oracle_trivial(oracle, goals):
+    pair = oracle["stages"][0]["eval"][0]
+    pair["goal"] = list(pair["start"])
+    oracle["stages"][0]["eval_tags"][0] = _tag(pair)
+
+
+@pytest.mark.parametrize(
+    "break_it, error",
+    [
+        (_untagged_object, r"oracle_goals stage 0 eval_tags 0: .* the pair moves objects \[0"),
+        (_teleport_tag, "oracle_goals stage 0 eval_tags 0: .* a teleport tag needs a teleport"),
+        (_tag_unknown_field, "oracle_goals stage 0 eval_tags 0: "),
+        (_tag_missing, "oracle_goals stage 0: 149 eval_tags for 150 eval pairs"),
+        (_no_eval_tags, "oracle_goals stage 0: needs eval, eval_tags"),
+        (_two_stage_oracle, "oracle_goals: 2 stages; the curriculum gives 1"),
+        (_too_few_oracle, "oracle_goals stage 0: 149 eval, fewer than 150"),
+        (_oracle_shares_train, "oracle_goals stage 0: eval 150 shares a state with train"),
+        (_oracle_outside, "oracle_goals stage 0 eval 0 goal: object 0 lies .* outside the walls"),
+        (_oracle_trivial, "oracle_goals stage 0 eval 0: the start already meets the goal"),
+        (None, None),  # the part whole passes
+    ],
+    ids=lambda x: x.__name__.lstrip("_") if callable(x) else None,
+)
+def test_broken_oracle_goals_fail(tmp_path, break_it, error):
+    """validate checks an oracle_goals part, here square_circle's contact eval pairs tagged, broken
+    in one way each."""
+    cfg = OmegaConf.load(SQUARE_CIRCLE)
+    goals = load(cfg, "goals")
+    pairs = goals["stages"][0]["eval"]
+    oracle = {"stages": [{"eval": pairs, "eval_tags": [_tag(p) for p in pairs]}]}
+    path = tmp_path / "oracle.json"
+    cfg.oracle_goals = str(path)  # absolute: read in place of a file beside the yaml
+    if break_it is None:
+        path.write_text(json.dumps(oracle))
+        validate(cfg, RUN.steps, RUN.chunks_per_target)
+        return
+    break_it(oracle, goals)
+    path.write_text(json.dumps(oracle))
+    with pytest.raises(ValueError, match=error):
+        validate(cfg, RUN.steps, RUN.chunks_per_target)
+
+
 def _fails(tmp_path, yaml, break_it, error):
     """validate fails with `error` on a copy of the environment broken by break_it."""
     cfg = OmegaConf.load(yaml)
