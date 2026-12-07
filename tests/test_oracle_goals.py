@@ -131,8 +131,7 @@ def test_a_pair_is_kept_when_eval_state_meets_it_within_16_replans(tmp_path):
     start = np.array([100, 100, 350, 350, 0, 0, 0], np.float32)
     near = np.array([250, 100, 350, 350, 0, 0, 0], np.float32)  # the agent 150 px on
     far = np.array([150, 300, 200, 300, np.pi / 4, 0, 0], np.float32)  # the block moved, turned
-    hits, actions, finals, gap = C._attempt(mpc, make, world, [(start, near), (start, far)], 0)
-    assert gap == 0  # the simulator's copies are exact
+    hits, actions, finals = C._attempt(mpc, make, world, [(start, near), (start, far)], 0)
     env = make()
     env.update_env(world)
     rows, margin = C._rows(env, start, near, actions[0], finals[0], 5, 0, 0)
@@ -146,27 +145,29 @@ REACHED = []  # the starts of the pairs the faked oracle reached
 
 
 def _fake_attempt(mpc, make, world, pairs, cem_seed):
-    """The oracle's batch, faked: every other pair reached at its first replan, each play the
-    agent at rest for one replan."""
+    """The oracle's batch, faked: two pairs of every three reached at their first replan (34 of a
+    part's 50), each play the agent at rest for one replan."""
     env = make()
     env.update_env(world)
     actions = [np.zeros((5, 2), np.float32) for _ in pairs]  # relative: the agent stays
     finals = [env.rollout(0, start, a)[1][-1] for (start, _), a in zip(pairs, actions)]
-    REACHED.extend(start.tobytes() for start, _ in pairs[::2])
-    return [0 if k % 2 == 0 else None for k in range(len(pairs))], actions, finals, 0.0
+    hits = [0 if k % 3 < 2 else None for k in range(len(pairs))]
+    REACHED.extend(start.tobytes() for (start, _), hit in zip(pairs, hits) if hit is not None)
+    return hits, actions, finals
 
 
 def test_the_tags_match_the_kept_pairs(tmp_path, monkeypatch):
-    """collect, its oracle faked (half the pairs reached): per stage 150 pairs, each one the
-    oracle reached, in kind order (50 the square alone, 50 the circle alone, 50 both), each tag
-    the objects whose goal pose is not their start's, no teleport; the plays' rows a replan per
-    kept pair; written as environment.write writes, the file reads back, its tags ints and bools,
-    and passes validate."""
+    """collect, its oracle faked (34 of a part's 50 pairs reached): per stage 150 pairs, each one
+    the oracle reached, in kind order (50 the square alone, 50 the circle alone, 50 both: the
+    first 50 of each kind's two parts, the second the last allowed), each tag the objects whose
+    goal pose is not their start's, no teleport; the plays' rows a replan per kept pair; written
+    as environment.write writes, the file reads back, its tags ints and bools, and passes
+    validate."""
     monkeypatch.setattr(C, "_attempt", _fake_attempt)
-    monkeypatch.setattr(C, "MAX_BATCHES", 1)  # the one batch that fills the shares is the last
+    monkeypatch.setattr(C, "MAX_PARTS", 2)  # the part that fills a kind's share is the last
     cfg, _, _ = _world("square_circle")
     mpc, make, _ = C._planner(_model(tmp_path), 2)
-    stages, plays, summaries = C.collect(cfg, mpc, make, 0, lambda line: None)
+    stages, plays, summaries = C.collect(cfg, mpc, make, 0, tmp_path / "out", lambda line: None)
     tags = stages[0]["eval_tags"]
     assert all(pair["start"].tobytes() in REACHED for pair in stages[0]["eval"])
     assert [t["moved"] for t in tags] == [[0]] * 50 + [[1]] * 50 + [[0, 1]] * 50
@@ -177,7 +178,9 @@ def test_the_tags_match_the_kept_pairs(tmp_path, monkeypatch):
         assert tag == {"moved": [i for i in (0, 1) if not same[i]], "teleport": False}
     rows, margins = plays[0]
     assert [r["episode"] for r in rows] == list(range(150)) and len(margins) == 150
-    assert [k["tried"] for k in summaries[0]["kinds"]] == [100, 100, 100]
+    assert [(k["parts"], k["tried"], k["reached"]) for k in summaries[0]["kinds"]] \
+        == [(2, 100, 68)] * 3
+    assert summaries[0]["env_steps_to_goal"] == [5] * 150
     write(tmp_path / "oracle.json", {"stages": stages})
     back = json.loads((tmp_path / "oracle.json").read_text())["stages"][0]
     assert back["eval_tags"] == tags
@@ -185,6 +188,30 @@ def test_the_tags_match_the_kept_pairs(tmp_path, monkeypatch):
                for t in back["eval_tags"])
     cfg.oracle_goals = str(tmp_path / "oracle.json")  # absolute: read in place of one beside it
     validate(cfg, RUN.steps, RUN.chunks_per_target)
+
+
+def _replayed(*args):
+    raise AssertionError("a part on disk was played again")
+
+
+def test_a_kind_is_its_parts_alone(tmp_path, monkeypatch):
+    """A kind's pairs depend on the seed and its own parts alone: filled alone into an empty dir
+    (only=2) they are the whole run's; no two parts share a stream, of one kind or of two (the
+    150 kept pairs' objects start at 150 different poses); and a part on disk is read, not
+    played again."""
+    monkeypatch.setattr(C, "_attempt", _fake_attempt)
+    cfg, _, _ = _world("square_circle")
+    mpc, make, _ = C._planner(_model(tmp_path), 2)
+    stages, _, _ = C.collect(cfg, mpc, make, 0, tmp_path / "all", lambda line: None)
+    alone, _, _ = C.collect(cfg, mpc, make, 0, tmp_path / "alone", lambda line: None, only=2)
+    monkeypatch.setattr(C, "_attempt", _replayed)
+    again, _, _ = C.collect(cfg, mpc, make, 0, tmp_path / "all", lambda line: None)
+    pairs = stages[0]["eval"]
+    for mine, theirs in ((alone[0]["eval"], pairs[100:]), (again[0]["eval"], pairs)):
+        assert len(mine) == len(theirs)
+        for a, b in zip(mine, theirs):
+            assert np.array_equal(a["start"], b["start"]) and np.array_equal(a["goal"], b["goal"])
+    assert len({pair["start"][2:8].tobytes() for pair in pairs}) == 150
 
 
 def _oracle_file(tmp_path, cfg, pairs):

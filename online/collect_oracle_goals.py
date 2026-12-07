@@ -23,29 +23,33 @@ Per stage, in the stage's world (stage_world), from default_rng([seed, stage]):
    and leaves them behind.
 3. Kinds (_kinds): the pairs split evenly over the nonempty sets of objects they move: square, all
    150 move the block; square_circle, 50 the square alone, 50 the circle alone, 50 both.
-4. Keep: the pairs are tried in batches, each one OracleMPC loop (its _loop, run's loop, which
-   also returns the executed actions) over the batch, with the success eval's settings
-   (conf/online/eval.yaml over its plan_cfg: CEM 200 samples, 10 iterations, top 30, horizon 25
-   env steps, 5 env steps a replan, the staged objective) but REPLANS replans, each env prepared
-   with EPISODE_SEED (as collect.py's; the env seed draws kicks alone, and these worlds have
-   none) and CEM's draws seeded from the stage's generator. A pair is kept when a replan ends
-   within eval_state's tolerance of its goal, in draw order until its kind has its share; a batch
-   draws, per kind short of its share, its shortfall over the kind's reach rate so far (Laplace:
-   (reached + 1) / (tried + 2)), MAX_DRAWS at most; a stage short after MAX_BATCHES raises.
+4. Keep: a kind's pairs are drawn and tried in parts, in order, until the kind has its share:
+   part p draws PART pairs from default_rng([seed, stage, kind, p]) and plays them as one
+   OracleMPC loop (its _loop, run's loop, which also returns the executed actions), with the
+   success eval's settings (conf/online/eval.yaml over its plan_cfg: CEM 200 samples, 10
+   iterations, top 30, horizon 25 env steps, 5 env steps a replan, the staged objective) but
+   REPLANS replans, each env prepared with EPISODE_SEED (as collect.py's; the env seed draws
+   kicks alone, and these worlds have none) and CEM's draws seeded from the part's generator. A
+   pair is kept when a replan ends within eval_state's tolerance of its goal, in part and draw
+   order. A part depends on the seed and its own indices alone, and a part whose file exists is
+   read, not played again: --kind plays one kind's parts and stops, so the kinds can run as
+   parallel jobs, a job that ends early is carried on by the next, and the run without --kind
+   plays what is missing and writes the files. A kind short after MAX_PARTS parts raises.
 
 Writes conf/online/environment/<name>.oracle.goals.json, {"stages": [{"eval": [{"start", "goal"},
 ...], "eval_tags": [{"moved": [the objects whose goal pose is not their start pose], "teleport":
 false}, ...]}]} (environment.write's format; the yaml names it under oracle_goals), the pairs in
 kind order; and, as oracle_eval_hanqi.py writes its own (run outputs, not committed), in
-eval_outputs/oracle_goals/<name>/: config.yaml, the settings; per stage success/stage<k>.npz, the
-oracle's plays of the kept pairs in the eval's format (online/trajectory.py: per goal success and
-log margin; a row per goal and replan, up to its success, the executed actions replayed from the
-start); summary.json, per stage and kind the pairs tried, reached and kept, each kept pair's env
-steps to its goal, and the batches' CEM seeds and times.
+eval_outputs/oracle_goals/<name>/: config.yaml, the settings; parts/stage<s>-kind<j>-part<p>.npz,
+the oracle's plays of a part's PART pairs, reached or not, in the eval's format
+(online/trajectory.py: per pair success and log margin; a row per pair and replan, up to its
+success, the executed actions replayed from the start); per stage success/stage<k>.npz, the
+kept pairs' plays out of the parts, in the same format; summary.json, per stage and kind the
+parts read and their pairs tried and reached, and each kept pair's env steps to its goal.
 
 usage (repo root, ts env, CPU):
   python -m online.collect_oracle_goals <environment name> --ckpt-base-path <release model dir>
-      [--seed 0] [--workers 32]
+      [--seed 0] [--workers 32] [--kind <index in _kinds' order>]
 """
 
 import argparse
@@ -67,15 +71,15 @@ from online.environment import (
     AGENT_RADIUS, ARENA, ENV_DIR, EPISODE_SEED, MIN_EVAL, WALLS, block_polygons, stage_world,
     write,
 )
-from online.trajectory import save_config, save_success
+from online.trajectory import COLUMNS, load, save_config, save_success
 
 ROOT = Path(__file__).resolve().parents[1]
 N_PAIRS = MIN_EVAL  # pairs per stage
 REPLANS = 16  # the oracle's replans to reach a goal: 80 env steps, 20 under the eval's 100
 R, THETA = 150.0, np.pi / 4  # bound a moved object's goal: px shifted, rad turned
 R_AGENT = 150.0  # bound the agent: px from a moved object's centre, at the start and the goal
-MAX_BATCHES = 20  # batches before a stage gives up
-MAX_DRAWS = 500  # a kind's draws per batch at most: a poor early reach rate overdraws less
+PART = 50  # pairs a part draws and plays as one batch
+MAX_PARTS = 100  # parts before a kind gives up
 
 
 def _kinds(n_objects):
@@ -150,7 +154,7 @@ def _attempt(mpc, make, world, pairs, cem_seed):
         env.prepare(EPISODE_SEED, g["init_state"])
         envs.append(env)
     out = mpc._loop(goals, envs, cem_seed, REPLANS, stop_at_goal=True)
-    return out["reached"], out["actions"], out["final_state"], float(out["pred_gap"].max())
+    return out["reached"], out["actions"], out["final_state"]
 
 
 def _rows(env, start, goal, actions, final, frameskip, episode, stage):
@@ -172,41 +176,49 @@ def _rows(env, start, goal, actions, final, frameskip, episode, stage):
     return rows, float(env.eval_state(goal, states[-1])["margin"])
 
 
-def _stage(mpc, make, world, seed, s, log):
-    """Stage s's kept pairs in kind order, as (start, goal, reached replan, actions, final state),
-    and its summary: per kind the pairs tried and reached, and per batch its attempts, reached
-    pairs, CEM seed, largest simulated-vs-real chunk-end gap (px) and time."""
+def _part(mpc, make, world, moved, rng, stage, path):
+    """One part: PART pairs that move `moved`, drawn from rng, and the oracle's plays of them as
+    one batch, written to path in the eval's format: per pair its success and log margin, and a
+    row per replan of its play."""
     objects = world["objects"]
     bodies = [unary_union([Polygon(p) for p in block_polygons(o)]) for o in objects]
-    kinds = _kinds(len(objects))
-    rng = np.random.default_rng([seed, s])
-    kept = [[] for _ in kinds]
-    tried, reached = [0] * len(kinds), [0] * len(kinds)
-    batches, short = [], [k["n"] for k in kinds]
-    while any(short):
-        if len(batches) == MAX_BATCHES:
-            raise ValueError(f"stage {s}: kept {[len(m) for m in kept]} of {kinds} after "
-                             f"{MAX_BATCHES} batches")
-        draws = [j for j, n in enumerate(short)
-                 for _ in range(min(math.ceil(n * (tried[j] + 2) / (reached[j] + 1)), MAX_DRAWS))]
-        pairs = [_pair(rng, bodies, objects, kinds[j]["moved"]) for j in draws]
-        cem_seed = int(rng.integers(2**31))
-        t0 = time.perf_counter()
-        hits, actions, finals, gap = _attempt(mpc, make, world, pairs, cem_seed)
-        for j, pair, hit, a, final in zip(draws, pairs, hits, actions, finals):
-            tried[j] += 1
-            reached[j] += hit is not None
-            if hit is not None and len(kept[j]) < kinds[j]["n"]:
-                kept[j].append((*pair, hit, a, final))
-        batches.append({"attempts": len(pairs), "reached": sum(h is not None for h in hits),
-                        "cem_seed": cem_seed, "max_pred_gap_px": gap,
-                        "t_s": round(time.perf_counter() - t0, 1)})
-        log(f"stage {s} batch {len(batches)}: {batches[-1]}; kept {[len(m) for m in kept]}")
-        short = [k["n"] - len(mine) for k, mine in zip(kinds, kept)]
-    summary = {"stage": s, "kinds": [{**k, "tried": t, "reached": r}
-                                     for k, t, r in zip(kinds, tried, reached)],
-               "batches": batches}
-    return [p for mine in kept for p in mine], summary
+    pairs = [_pair(rng, bodies, objects, moved) for _ in range(PART)]
+    hits, actions, finals = _attempt(mpc, make, world, pairs, int(rng.integers(2**31)))
+    env = make()
+    env.update_env(world)
+    rows, margins = [], []
+    for g, ((start, goal), a, final) in enumerate(zip(pairs, actions, finals)):
+        mine, margin = _rows(env, start, goal, a, final, mpc.frameskip, g, stage)
+        rows += mine
+        margins.append(margin)
+    save_success(path, [hit is not None for hit in hits], rows, margin=margins, ckpt_stage=stage)
+
+
+def _kind(mpc, make, world, seed, s, j, kind, parts, log):
+    """Stage s's kind j out of its parts in order (parts/stage<s>-kind<j>-part<p>.npz: read, or
+    played and written when missing), until it has its share: the kept pairs' plays, each (its
+    rows, its log margin), in part and draw order; and the kind's summary. log(line) reports each
+    part played."""
+    plays, tried, reached = [], 0, 0
+    for p in range(MAX_PARTS):
+        path = parts / f"stage{s}-kind{j}-part{p}.npz"
+        if not path.exists():
+            t0 = time.perf_counter()
+            _part(mpc, make, world, kind["moved"], np.random.default_rng([seed, s, j, p]), s, path)
+            log(f"{path.name}: played in {time.perf_counter() - t0:.0f} s")
+        table = load(path)
+        tried, reached = tried + len(table["success"]), reached + int(table["success"].sum())
+        for e in np.flatnonzero(table["success"]):  # the part's reached pairs, in draw order
+            rows = [{k: v[i] for k, v in table.items() if k in COLUMNS["success"]}
+                    for i in np.flatnonzero(table["episode"] == e)]
+            plays.append((rows, float(table["margin"][e])))
+        if len(plays) >= kind["n"]:
+            break
+    else:
+        raise ValueError(f"stage {s} kind {j}: {len(plays)} of {kind['n']} pairs after "
+                         f"{MAX_PARTS} parts")
+    log(f"stage {s} kind {j} {kind['moved']}: {reached} of {tried} reached, {p + 1} parts")
+    return plays[: kind["n"]], {**kind, "parts": p + 1, "tried": tried, "reached": reached}
 
 
 def _tag(start, goal, n_objects):
@@ -216,28 +228,29 @@ def _tag(start, goal, n_objects):
     return {"moved": moved, "teleport": False}
 
 
-def collect(env_cfg, mpc, make, seed, log):
+def collect(env_cfg, mpc, make, seed, out_dir, log, only=None):
     """Per stage: its part of the oracle goals file, {"eval": [{"start", "goal"}], "eval_tags":
     [{"moved", "teleport"}]}, the kept pairs in kind order; the oracle's plays of them, (the
-    eval's rows, each pair's log margin); and its summary. log(line) reports each batch."""
-    stages, plays, summaries, replay = [], [], [], make()
+    eval's rows, each pair's log margin); and its summary. The parts are read from out_dir/parts,
+    or played into it. only: the one kind to fill (the lists then hold that kind alone)."""
+    stages, plays, summaries = [], [], []
     for s in range(len(env_cfg.curriculum) + 1):
-        t0 = time.perf_counter()
         world = stage_world(env_cfg, s)
-        kept, summary = _stage(mpc, make, world, seed, s, log)
-        replay.update_env(world)
-        rows, margins = [], []
-        for g, (start, goal, _, actions, final) in enumerate(kept):
-            mine, margin = _rows(replay, start, goal, actions, final, mpc.frameskip, g, s)
-            rows += mine
-            margins.append(margin)
-        stages.append({"eval": [{"start": start, "goal": goal} for start, goal, *_ in kept],
+        rows, margins, kinds = [], [], []
+        for j, kind in enumerate(_kinds(len(world["objects"]))):
+            if only in (None, j):
+                mine, summary = _kind(mpc, make, world, seed, s, j, kind, out_dir / "parts", log)
+                for play, margin in mine:
+                    rows += [{**row, "episode": len(margins)} for row in play]
+                    margins.append(margin)
+                kinds.append(summary)
+        pairs = [(row["start"], row["goal"]) for row in rows if row["step"] == 0]
+        stages.append({"eval": [{"start": start, "goal": goal} for start, goal in pairs],
                        "eval_tags": [_tag(start, goal, len(world["objects"]))
-                                     for start, goal, *_ in kept]})
+                                     for start, goal in pairs]})
         plays.append((rows, margins))
-        steps = [(hit + 1) * mpc.n_taken * mpc.frameskip for _, _, hit, *_ in kept]
-        summaries.append({**summary, "env_steps_to_goal": steps,
-                          "t_s": round(time.perf_counter() - t0, 1)})
+        steps = np.bincount([row["episode"] for row in rows]) * mpc.frameskip  # a row a replan
+        summaries.append({"stage": s, "kinds": kinds, "env_steps_to_goal": steps.tolist()})
     return stages, plays, summaries
 
 
@@ -247,6 +260,7 @@ def main():
     parser.add_argument("--ckpt-base-path", required=True, help="the released model dir")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--workers", type=int, default=32, help="simulator processes")
+    parser.add_argument("--kind", type=int, help="play this kind's parts alone, write no file")
     args = parser.parse_args()
     env_cfg = OmegaConf.load(ENV_DIR / f"{args.environment}.yaml")
     mpc, make, _ = _planner(args.ckpt_base_path, args.workers)  # build the eval's MPC, as oracle
@@ -257,12 +271,14 @@ def main():
     out_dir = ROOT / "eval_outputs" / "oracle_goals" / args.environment
     save_config(out_dir / "config.yaml", {  # save the settings, or check the dir's
         "planner": {**plan["planner"], "max_iter": REPLANS}, "objective": plan["objective"],
-        "seed": args.seed, "env_seed": EPISODE_SEED,
+        "seed": args.seed, "env_seed": EPISODE_SEED, "part": PART,
         "bounds": {"R": R, "R_AGENT": R_AGENT, "THETA_deg": math.degrees(THETA)},
         "world": {s: stage_world(env_cfg, s) for s in range(len(env_cfg.curriculum) + 1)},
     })
-    stages, plays, summaries = collect(env_cfg, mpc, make, args.seed,
-                                       lambda line: print(line, flush=True))
+    stages, plays, summaries = collect(env_cfg, mpc, make, args.seed, out_dir,
+                                       lambda line: print(line, flush=True), args.kind)
+    if args.kind is not None:
+        return
     for s, (rows, margins) in enumerate(plays):
         save_success(out_dir / "success" / f"stage{s}.npz", [True] * len(margins), rows,
                      margin=margins, ckpt_stage=s)
@@ -270,7 +286,7 @@ def main():
                             capture_output=True, text=True).stdout.strip()
     (out_dir / "summary.json").write_text(json.dumps(
         {"environment": args.environment, "commit": commit, "seed": args.seed,
-         "workers": args.workers, "stages": summaries}, indent=1) + "\n")
+         "stages": summaries}, indent=1) + "\n")
     write(ENV_DIR / f"{args.environment}.oracle.goals.json", {"stages": stages})
 
 

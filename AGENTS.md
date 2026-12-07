@@ -119,8 +119,9 @@ and merged like any other change.
   - `collect.py`: writes an environment's goal and held-out files from its collector's play.
   - `collect_oracle_goals.py`: writes an environment's oracle goals: per stage, 150 eval pairs
     drawn at random and kept when the oracle (`OracleMPC`) reaches them within 80 env steps, with
-    their tags; and the oracle's plays of them, in the eval's success format, to
-    `eval_outputs/oracle_goals/<env>/`.
+    their tags; and the oracle's plays, in the eval's success format, to
+    `eval_outputs/oracle_goals/<env>/`: `parts/`, every pair it tried, 50 a file, and
+    `success/stage<k>.npz`, the kept pairs.
   - `stream.py`: the stream's targets, drawn from the environment's train goals, and the
     held-out segments' replay.
   - `prediction_eval.py`: the world model's loss terms on the update buffer (without the frozen
@@ -323,11 +324,15 @@ oracle_goals: square.oracle.goals.json  # per stage: eval pairs drawn at random,
   seldom reaches a pair whose agent is far from them. The 150 pairs split evenly over the sets
   of objects that move (square_circle: 50 the square alone, 50 the circle alone, 50 both). A
   pair is kept when the eval's MPC with the simulator as the model reaches it within 16 replans
-  (80 env steps, 20 under the eval's 100):
+  (80 env steps, 20 under the eval's 100). A kind's pairs are tried in parts of 50, each from
+  its own seed stream and kept on disk, so `--kind <k>` plays one kind as a job of its own (in
+  parallel, or carried on by a second job), and the run without it plays what is missing and
+  writes the files:
 
   ```bash
   python -m online.collect_oracle_goals <name> --ckpt-base-path <release model dir> \
-      [--seed 0 --workers 32]  # <name>.oracle.goals.json; eval_outputs/oracle_goals/<name>/
+      [--seed 0 --workers 32 --kind <k>]  # <name>.oracle.goals.json;
+                                          # eval_outputs/oracle_goals/<name>/
   ```
 
 - Run the test: `python -m pytest tests`. It validates every environment with
