@@ -8,10 +8,16 @@ usage (repo root, ts env, CPU): python -m pytest tests
 
 import json
 
+import numpy as np
 import pytest
 from omegaconf import OmegaConf
+from shapely.geometry import Polygon
+from shapely.ops import unary_union
 
-from online.environment import ENV_DIR, load, validate
+from online import collect_oracle_goals
+from online.environment import (
+    ENV_DIR, MIN_EVAL, block_polygons, load, oracle_split, stage_world, validate,
+)
 
 RUN = OmegaConf.load(ENV_DIR.parent / "train.yaml")
 SQUARE = ENV_DIR / "square.yaml"
@@ -225,6 +231,12 @@ def _oracle_trivial(oracle, goals):
     oracle["stages"][0]["eval_tags"][0] = _tag(pair)
 
 
+def _oracle_off_split(oracle, goals):
+    stage = oracle["stages"][0]
+    for split in ("eval", "eval_tags"):  # put a both-move pair in a square-alone pair's place
+        stage[split][0] = stage[split][-1]
+
+
 @pytest.mark.parametrize(
     "break_it, error",
     [
@@ -238,16 +250,22 @@ def _oracle_trivial(oracle, goals):
         (_oracle_shares_train, "oracle_goals stage 0: eval 150 shares a state with train"),
         (_oracle_outside, "oracle_goals stage 0 eval 0 goal: object 0 lies .* outside the walls"),
         (_oracle_trivial, "oracle_goals stage 0 eval 0: the start already meets the goal"),
+        (_oracle_off_split, r"oracle_goals stage 0: its eval pairs move .*\(0, 1\): 26.* split"),
         (None, None),  # the part whole passes
     ],
     ids=lambda x: x.__name__.lstrip("_") if callable(x) else None,
 )
 def test_broken_oracle_goals_fail(tmp_path, break_it, error):
-    """validate checks an oracle_goals part, here square_circle's contact eval pairs tagged, broken
-    in one way each."""
+    """validate checks an oracle_goals part, here pairs the sampler draws in square_circle by
+    the standard's split (63 the square alone, 62 the circle alone, 25 both; no oracle plays
+    them: validate asks none), tagged, broken in one way each."""
     cfg = OmegaConf.load(SQUARE_CIRCLE)
     goals = load(cfg, "goals")
-    pairs = goals["stages"][0]["eval"]
+    world, rng = stage_world(cfg, 0), np.random.default_rng(0)
+    bodies = [unary_union([Polygon(p) for p in block_polygons(o)]) for o in world["objects"]]
+    pairs = [collect_oracle_goals._pair(rng, bodies, world["objects"], moved, [])
+             for moved, n in oracle_split(len(bodies), MIN_EVAL) for _ in range(n)]
+    pairs = [{"start": start.tolist(), "goal": goal.tolist()} for start, goal in pairs]
     oracle = {"stages": [{"eval": pairs, "eval_tags": [_tag(p) for p in pairs]}]}
     path = tmp_path / "oracle.json"
     cfg.oracle_goals = str(path)  # absolute: read in place of a file beside the yaml

@@ -313,8 +313,10 @@ oracle_goals: square.oracle.goals.json  # per stage: eval pairs drawn at random,
   - no pair whose start already meets its goal by the env's success check (`eval_state`): such
     a goal is trivial and inflates success;
   - with `oracle_goals`, the same of its eval pairs (>= 150, states, no train state, none
-    trivial), and a tag per pair: `moved` the objects whose goal pose differs from their start
-    pose, `teleport` a bool, true only in a world with a teleport.
+    trivial), a tag per pair: `moved` the objects whose goal pose differs from their start
+    pose, `teleport` a bool, true only in a world with a teleport; and the split over the sets
+    of objects the pairs move (`oracle_split`: of two or more objects' pairs, 25 move every
+    object and the others split evenly over the other sets).
 - Collect the goal pairs and held-out segments with the collector, then name the files under
   `goals` and `heldout`. The yaml's `recipe` sets the play, e.g. `{warmup: 50, pair_steps: 25}`.
   Per stage, from seeded random rests (every object at a random pose 20 px inside the walls,
@@ -335,8 +337,11 @@ oracle_goals: square.oracle.goals.json  # per stage: eval pairs drawn at random,
   and a turn of at most 45° (a circle's angle is free), the others kept at their start poses.
   The agent starts within 150 px of the centre of an object the pair moves, and its goal is
   within 150 px of the goal centre of one (two move: the two picks are independent); the oracle
-  seldom reaches a pair whose agent is far from them. The 150 pairs split evenly over the sets
-  of objects that move (square_circle: 50 the square alone, 50 the circle alone, 50 both). A
+  seldom reaches a pair whose agent is far from them. One object: all 150 pairs move it. Two
+  or more: 25 pairs move every object and the other 125 split evenly over the other sets of
+  objects, the earlier sets taking the remainder (square_circle: 63 the square alone, 62 the
+  circle alone, 25 both; the oracle reaches about 1.5% of its both-move pairs, so 50 of them
+  would cost about 320 CPU-h and keep the easiest 1.5%). A
   pair is kept when the eval's MPC with the simulator as the model reaches it within 16 replans
   (80 env steps, 20 under the eval's 100). In a world with a teleport (square_teleport), no
   object starts or ends on the marker, and 50 of the 150 are teleport pairs, the last kind,

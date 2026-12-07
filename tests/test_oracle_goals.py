@@ -60,15 +60,15 @@ def _model(tmp_path):
     return tmp_path / "model"
 
 
-def test_the_kinds_split_150_pairs_evenly_over_the_moved_objects():
-    """square: 150 pairs move the block; square_circle: 50 the square alone, 50 the circle alone
-    (100 with one object fixed), 50 both; square_teleport: 100 move the block, 50 are teleport
+def test_the_kinds_split_150_pairs_over_the_moved_objects():
+    """square: 150 pairs move the block; square_circle: 63 the square alone, 62 the circle alone
+    (125 with one object fixed), 25 both; square_teleport: 100 move the block, 50 are teleport
     pairs."""
     assert C._kinds(1) == [{"moved": [0], "n": 150}]
     assert C._kinds(1, True) == [{"moved": [0], "n": 100},
                                  {"moved": [0], "n": 50, "teleport": True}]
-    assert C._kinds(2) == [{"moved": [0], "n": 50}, {"moved": [1], "n": 50},
-                           {"moved": [0, 1], "n": 50}]
+    assert C._kinds(2) == [{"moved": [0], "n": 63}, {"moved": [1], "n": 62},
+                           {"moved": [0, 1], "n": 25}]
 
 
 @pytest.mark.parametrize("name", ["square", "square_circle"])
@@ -244,9 +244,9 @@ def _fake_teleport_attempt(mpc, make, world, pairs, cem_seed):
 
 def test_the_tags_match_the_kept_pairs(tmp_path, monkeypatch):
     """collect, its oracle faked (34 of a part's 50 pairs reached): per stage 150 pairs, each one
-    the oracle reached, in kind order (50 the square alone, 50 the circle alone, 50 both: the
-    first 50 reached of each kind's two parts, in part and draw order, the second part the last
-    allowed; a part's file holds all 50 of its plays), each tag the objects whose
+    the oracle reached, in kind order (63 the square alone, 62 the circle alone, 25 both: a
+    kind's first reached pairs, in part and draw order, out of two parts, the second the last
+    allowed, or one; a part's file holds all 50 of its plays), each tag the objects whose
     goal pose is not their start's, no teleport; the plays' rows a replan per kept pair; written
     as environment.write writes, the file reads back, its tags ints and bools, and passes
     validate."""
@@ -257,23 +257,22 @@ def test_the_tags_match_the_kept_pairs(tmp_path, monkeypatch):
     stages, plays, summaries = C.collect(cfg, mpc, make, 0, tmp_path / "out", lambda line: None)
     tags = stages[0]["eval_tags"]
     assert all(pair["start"].tobytes() in REACHED for pair in stages[0]["eval"])
-    assert [t["moved"] for t in tags] == [[0]] * 50 + [[1]] * 50 + [[0, 1]] * 50
+    assert [t["moved"] for t in tags] == [[0]] * 63 + [[1]] * 62 + [[0, 1]] * 25
     for pair, tag in zip(stages[0]["eval"], tags):
         start, goal = pair["start"], pair["goal"]
         same = [np.array_equal(start[2 + 3 * i : 5 + 3 * i], goal[2 + 3 * i : 5 + 3 * i])
                 for i in (0, 1)]
         assert tag == {"moved": [i for i in (0, 1) if not same[i]], "teleport": False}
-    for j in range(3):  # a part holds each pair it drew; a kind keeps its first reached pairs
+    kinds = [(k["parts"], k["tried"], k["reached"]) for k in summaries[0]["kinds"]]
+    assert kinds == [(2, 100, 68), (2, 100, 68), (1, 50, 34)]
+    for j, (n, at) in enumerate(((63, 0), (62, 63), (25, 125))):  # a kind's share, its first goal
         parts = [np.load(tmp_path / "out" / "parts" / f"stage0-kind{j}-part{p}.npz")
-                 for p in (0, 1)]
+                 for p in range(kinds[j][0])]
         assert all(np.array_equal(t["episode"], np.arange(50)) for t in parts)  # a replan each
-        firsts = np.concatenate([t["start"][t["success"]] for t in parts])[:50]
-        kept = stages[0]["eval"][50 * j : 50 * j + 50]
-        assert np.array_equal(firsts, [pair["start"] for pair in kept])
+        firsts = np.concatenate([t["start"][t["success"]] for t in parts])[:n]
+        assert np.array_equal(firsts, [pair["start"] for pair in stages[0]["eval"][at : at + n]])
     rows, margins = plays[0]
     assert [r["episode"] for r in rows] == list(range(150)) and len(margins) == 150
-    assert [(k["parts"], k["tried"], k["reached"]) for k in summaries[0]["kinds"]] \
-        == [(2, 100, 68)] * 3
     assert summaries[0]["env_steps_to_goal"] == [5] * 150
     write(tmp_path / "oracle.json", {"stages": stages})
     back = json.loads((tmp_path / "oracle.json").read_text())["stages"][0]
@@ -368,15 +367,15 @@ def test_a_kind_is_its_parts_alone(tmp_path, monkeypatch):
     mpc, make, _ = C._planner(_model(tmp_path), 2)
     stages, _, _ = C.collect(cfg, mpc, make, 0, tmp_path / "all", lambda line: None)
     alone, _, _ = C.collect(cfg, mpc, make, 0, tmp_path / "alone", lambda line: None, only=2)
-    C.fill(cfg, mpc, make, 0, tmp_path / "span", lambda line: None, 2, (1, 2))
-    assert [f.name for f in (tmp_path / "span" / "parts").iterdir()] == ["stage0-kind2-part1.npz"]
+    C.fill(cfg, mpc, make, 0, tmp_path / "span", lambda line: None, 0, (1, 2))
+    assert [f.name for f in (tmp_path / "span" / "parts").iterdir()] == ["stage0-kind0-part1.npz"]
     lines = []
-    span, _, _ = C.collect(cfg, mpc, make, 0, tmp_path / "span", lines.append, only=2)
-    assert [l.split(":")[0] for l in lines if "played" in l] == ["stage0-kind2-part0.npz"]
+    span, _, _ = C.collect(cfg, mpc, make, 0, tmp_path / "span", lines.append, only=0)
+    assert [l.split(":")[0] for l in lines if "played" in l] == ["stage0-kind0-part0.npz"]
     monkeypatch.setattr(C, "_attempt", _replayed)
     again, _, _ = C.collect(cfg, mpc, make, 0, tmp_path / "all", lambda line: None)
     pairs = stages[0]["eval"]
-    for mine, theirs in ((alone[0]["eval"], pairs[100:]), (span[0]["eval"], pairs[100:]),
+    for mine, theirs in ((alone[0]["eval"], pairs[125:]), (span[0]["eval"], pairs[:63]),
                          (again[0]["eval"], pairs)):
         assert len(mine) == len(theirs)
         for a, b in zip(mine, theirs):

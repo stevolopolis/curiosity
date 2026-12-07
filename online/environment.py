@@ -18,8 +18,9 @@ goal and held-out files beside it, in JSON. Its five parts, and a sixth, oracle_
 - oracle_goals: per stage, eval (start, goal) pairs no policy collected, drawn at random and kept
   when the oracle reaches them (online/collect_oracle_goals.py), each with its tag, {moved: [the
   objects whose goal pose is not their start pose], teleport: whether the oracle reached it
-  with the world's teleport and, on 3 CEM seeds, never without} (eval_tags); online_eval.py's
-  goals under goal_set=oracle. Every world made from 2026-12-07 on has it; the older worlds may
+  with the world's teleport and, on 3 CEM seeds, never without} (eval_tags), the pairs split
+  over the sets of objects they move as oracle_split says; online_eval.py's goals under
+  goal_set=oracle. Every world made from 2026-12-07 on has it; the older worlds may
   lack it.
 A stage is the world between two curriculum changes. A state is the agent's xy, then x, y and
 angle per object, then the agent's velocity, as the env's state; a grown object's pose is its
@@ -33,6 +34,7 @@ import itertools
 import json
 import math
 import random
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -52,6 +54,7 @@ PARTS = ("name", "setup", "curriculum", "collector", "goals", "heldout")
 CHANGES = ("grow", "reshape")  # the curriculum's change types
 MIN_EVAL = 150  # eval pairs per stage: the n that separated arms in the October noise study
 MIN_HELDOUT = 100  # held-out segments per stage
+ALL_MOVE = 25  # oracle eval pairs per stage that move every object, of two or more objects
 CONTACT_PX = 5.0  # px the agent, or an object, may sink into an object: contact under pushes
 AGENT_RADIUS = 15  # px, as PushTEnv._setup builds the agent
 EPISODE_SEED = 0  # the env seed collect.py plays each episode with, and its replays: kicks replay
@@ -333,6 +336,33 @@ def validate(env_cfg, steps, chunks_per_target):
                 if world.eval_state(goal, start)["success"]:  # the success eval's own check
                     raise ValueError(f"{name} {part} stage {s} {split} {i}: the start already "
                                      f"meets the goal (eval_state), a trivial goal")
+        if "oracle_goals" in files:
+            _check_split(name, env_cfg, s, files["oracle_goals"])
+
+
+def oracle_split(n_objects, n):
+    """The oracle goals' split of n eval pairs over the sets of objects a pair moves, [(moved,
+    count)]. One object: every pair moves it. Two or more: ALL_MOVE pairs move every object (the
+    oracle reaches about 1.5% of square_circle's such pairs within its 80 env steps) and the
+    others split evenly over the other nonempty sets, the earlier sets taking the remainder:
+    square_circle's 150 are 63 the square alone, 62 the circle alone, 25 both."""
+    sets = [list(c) for k in range(1, n_objects + 1)
+            for c in itertools.combinations(range(n_objects), k)]
+    if n_objects == 1:
+        return [(sets[0], n)]
+    some, rest = sets[:-1], n - ALL_MOVE
+    return [(m, rest // len(some) + (j < rest % len(some))) for j, m in enumerate(some)] \
+        + [(sets[-1], ALL_MOVE)]
+
+
+def _check_split(name, env_cfg, s, oracle):
+    """An oracle goals stage's eval pairs move the sets of objects the standard's split names
+    (oracle_split), each set as many pairs."""
+    have = Counter(tuple(tag["moved"]) for tag in oracle["eval_tags"])
+    want = {tuple(m): n for m, n in oracle_split(len(env_cfg.setup.objects), len(oracle["eval"]))}
+    if have != want:
+        raise ValueError(f"{name} oracle_goals stage {s}: its eval pairs move {dict(have)}; the "
+                         f"standard's split is {want}")
 
 
 def _check_tags(name, env_cfg, s, oracle):

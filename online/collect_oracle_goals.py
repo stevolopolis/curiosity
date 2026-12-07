@@ -23,8 +23,10 @@ its own stream, default_rng([seed, stage, kind, part]):
    The agent is drawn near an object because the oracle seldom reaches a pair whose agent
    starts or ends far from the objects it moves (PR #106): CEM parks the agent on its own goal
    and leaves them behind.
-3. Kinds (_kinds): the pairs split evenly over the nonempty sets of objects they move: square, all
-   150 move the block; square_circle, 50 the square alone, 50 the circle alone, 50 both. In a
+3. Kinds (_kinds): the pairs split over the nonempty sets of objects they move, as the standard
+   says (environment.oracle_split): square, all 150 move the block; square_circle, 63 the
+   square alone, 62 the circle alone, 25 both (the oracle reaches about 1.5% of the both-move
+   pairs, so 50 of them would take about 3,300 draws and keep the easiest 1.5%). In a
    world with a teleport (square_teleport) a third of the pairs, 50, are teleport pairs, a kind
    of their own drawn by TELEPORT's recipe (_teleport_pair, PR #107's): the block starts within
    100 px of the marker, the agent beside it (15-40 px from its footprint) and behind it as the
@@ -67,7 +69,6 @@ usage (repo root, ts env, CPU):
 """
 
 import argparse
-import itertools
 import json
 import math
 import subprocess
@@ -84,8 +85,8 @@ from env.pusht.pusht_env import marker_box
 from online.collect import START_MARGIN, _pose_xy, _rest
 from online.collect_oracle_hanqi import _hard, _planner
 from online.environment import (
-    AGENT_RADIUS, ARENA, ENV_DIR, EPISODE_SEED, MIN_EVAL, WALLS, block_polygons, stage_world,
-    write,
+    AGENT_RADIUS, ARENA, ENV_DIR, EPISODE_SEED, MIN_EVAL, WALLS, block_polygons, oracle_split,
+    stage_world, write,
 )
 from online.trajectory import COLUMNS, load, save_config, save_success
 
@@ -107,15 +108,12 @@ TELEPORT = {  # the teleport pairs' recipe (PR #107's tight-behind), px and deg
 
 
 def _kinds(n_objects, teleport=False):
-    """The kinds of pair, each the objects it moves, the pairs split evenly over the nonempty sets
-    of objects (the first kinds take the remainder): [{"moved", "n"}]. In a world with a
-    teleport, a third of N_PAIRS are the teleport recipe's, a last kind of their own
-    ({"teleport": True}), and the other kinds split the rest."""
-    sets = [list(c) for k in range(1, n_objects + 1)
-            for c in itertools.combinations(range(n_objects), k)]
+    """The kinds of pair, each the objects it moves and its share of the pairs, [{"moved", "n"}]:
+    the standard's split (environment.oracle_split). In a world with a teleport, a third of
+    N_PAIRS are the teleport recipe's, a last kind of their own ({"teleport": True}), and the
+    other kinds split the rest."""
     third = N_PAIRS // 3 if teleport else 0
-    kinds = [{"moved": m, "n": (N_PAIRS - third) // len(sets) + (j < (N_PAIRS - third) % len(sets))}
-             for j, m in enumerate(sets)]
+    kinds = [{"moved": m, "n": n} for m, n in oracle_split(n_objects, N_PAIRS - third)]
     return kinds + [{"moved": [0], "n": third, "teleport": True}] * teleport
 
 
