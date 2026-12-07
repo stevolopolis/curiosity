@@ -264,9 +264,13 @@ heldout: square.heldout.json  # per stage: segments, a start state and env actio
   numbers for one object, 10 for two, as the env's state. A grown object's pose is its body
   frame's, the setup object's own. The success check (`eval_state`) asks every object within
   20 px of its goal xy (the agent's xy counted with it) and 20° of its goal angle; a circle's
-  angle is free, a triangle's counts. Beside success it returns the log margin,
-  log max(joint / 20 px, angle / 20°), maxed over the objects (a circle's angle left out):
-  < 0 iff success, a continuous score of how far the goal is missed.
+  angle is free, a triangle's counts. An object whose outline turns into itself is checked up
+  to that turn (`block_symmetry`, from its polygons, its growths included): its angle modulo the
+  period (a square or + 90°, a triangle 120°, an I, a Z or a square grown on two opposite sides
+  180°), its xy at the centre it turns about (a Z's centre of mass, 20 px from its origin).
+  Beside success it returns the log margin, log max(joint / 20 px, angle / 20°), maxed over the
+  objects (a circle's angle left out): < 0 iff success, a continuous score of how far the goal
+  is missed.
 - `goals`: `{"stages": [{"train": [...], "eval": [...]}]}`, each pair `{"start": <state>,
   "goal": <state>}`. Train pairs are the stream's targets; eval pairs are `online_eval.py`'s
   goals. No episode gives pairs to both.
