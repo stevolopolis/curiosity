@@ -128,7 +128,7 @@ def _backfill(run_dir, run_cfg):
     dirs = [success, *sorted(d for d in success.iterdir() if d.is_dir())] if success.is_dir() \
         else []
     for d in dirs:
-        settings = defaults if d == success else OmegaConf.merge(  # fill objective: older ones lack it
+        settings = defaults if d == success else OmegaConf.merge(  # fill objective in old dirs
             defaults, OmegaConf.load(d / "config.yaml"))
         found = (re.fullmatch(r"step(\d+)\.npz", f.name) for f in d.iterdir())
         for k in sorted(int(m[1]) for m in found if m):  # load_steps' files, one at a time
