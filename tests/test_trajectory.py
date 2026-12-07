@@ -26,8 +26,9 @@ bit.
 - The eval: a recorded eval scores every goal as the unrecorded one does, bit for bit, with the
   same rows but cem_*; each goal's rows stop at its success replan, where reached agrees with its
   success; each row's plan path starts from its states[0], the first replan's after prepare's
-  physics step (the starts move); the success file holds it all. Each state's and the goal's
-  latents (z_*, float16) recompute goal_latent_dist within their round-off.
+  physics step (the starts move); the success file holds it all. Over three goals, each state's
+  and the goal's latents (z_*) are the replayed frame's and the goal frame's encodings rounded
+  to float16, and recompute goal_latent_dist within their round-off.
 - Each training run and the eval replay from their starts, prepare(seed, start), bit for bit:
   states, contacts, kicks and put_backs.
 - The held-out file: each row holds its own window's terms; its per-stage means are the old
@@ -445,17 +446,21 @@ def test_put_backs_are_the_shifts_put_back_gave(runs):
     assert np.array_equal(put_backs, shifts)
 
 
-def _encoded(run, step, preprocessor, frames):
-    """The frames (the env's observations) encoded alone, as CEM encodes its start frame, by the
-    run's checkpoint at step, in float16: z_visual (frames, EMB), z_proprio (frames, 10)."""
-    modules = torch.load(run / "checkpoints" / f"model_step{step}.pth", weights_only=False)
-    wm = _wm()
-    wm.encoder, wm.proprio_encoder = modules["encoder"], modules["proprio_encoder"]
+def _encode(wm, preprocessor, frames):
+    """The frames (the env's observations) encoded alone by wm, as CEM encodes its start frame:
+    z_visual (frames, EMB) and z_proprio (frames, 10) float32."""
     obs = {k: np.stack([f[k] for f in frames])[:, None] for k in ("visual", "proprio")}
     with torch.no_grad():
         z = wm.encode_obs(preprocessor.transform_obs(obs))
-    return {"z_visual": z["visual"][:, 0, 0].numpy().astype(np.float16),
-            "z_proprio": z["proprio"][:, 0].numpy().astype(np.float16)}
+    return {"z_visual": z["visual"][:, 0, 0].numpy(), "z_proprio": z["proprio"][:, 0].numpy()}
+
+
+def _encoded(run, step, preprocessor, frames):
+    """_encode's latents of the frames by the run's checkpoint at step, in float16."""
+    modules = torch.load(run / "checkpoints" / f"model_step{step}.pth", weights_only=False)
+    wm = _wm()
+    wm.encoder, wm.proprio_encoder = modules["encoder"], modules["proprio_encoder"]
+    return {k: v.astype(np.float16) for k, v in _encode(wm, preprocessor, frames).items()}
 
 
 def test_a_training_row_holds_its_frames_latents_before_its_update(runs):
@@ -684,20 +689,39 @@ def test_each_state_holds_its_latent_distance_to_the_goal(evals, tmp_path):
     assert all(np.array_equal(back[k], v) for k, v in before.items())
 
 
-def test_each_state_and_the_goal_hold_their_latents(evals, tmp_path):
-    """z_visual and z_proprio, per state, and z_goal_visual and z_goal_proprio, the goal's
-    frame's, float16 as saved: the planner's last objective recomputed from them (the visual MSE
-    + alpha x the proprio MSE) is each state's goal_latent_dist within their round-off, each
-    latent off by at most 2^-11 of itself."""
-    _, (result, rows), _ = evals
-    path = save_success(tmp_path / "step0.npz", result["success"],
-                        [{**row, "stage": 0} for row in rows], margin=result["margin"],
-                        ckpt_step=0, ckpt_stage=0)
-    table = load(path)
+def _rounds(stored, value):
+    """Where stored (float16) is value (float32) rounded to float16: within 2^-11 of it."""
+    return np.abs(stored - value) <= (2**-11 + 1e-5) * np.abs(value) + 2**-24
+
+
+def test_each_state_and_the_goal_hold_their_latents(tmp_path):
+    """An eval of three goals of their own (the agent's goal at three spots), saved: z_visual and
+    z_proprio, per state, are its frame (the replay's) encoded alone by the eval's model, and
+    z_goal_visual and z_goal_proprio its goal's frame, each rounded to float16 (_rounds), which
+    tells the goals apart. The planner's last objective recomputed from them (the visual MSE +
+    alpha x the proprio MSE) is each state's goal_latent_dist within their round-off, each latent
+    off by at most 2^-11 of itself."""
+    pairs = [{"start": [x + 21, y, 256, 256, 0, 60, -40], "goal": [x, y, 256, 256, 0, 0, 0]}
+             for x, y in ((120.0, 120.0), (400.0, 120.0), (120.0, 400.0))]
+    with _workspace(pairs) as ws:
+        result, rows = success_eval(ws, 100)
+        path = save_success(tmp_path / "step0.npz", result["success"],
+                            [{**row, "stage": 0} for row in rows], margin=result["margin"],
+                            ckpt_step=0, ckpt_stage=0)
+        table = load(path)
+        frames = _replay(table, PushTWrapper(with_velocity=True), [WORLD], per_task=True)
+        goals = _encode(ws.wm, ws.data_preprocessor,
+                        [{k: v[g, 0] for k, v in ws.obs_g.items()} for g in range(len(pairs))])
+        states = [_encode(ws.wm, ws.data_preprocessor, f) for f in frames]
     shapes = {"z_visual": (FRAMESKIP + 1, EMB), "z_proprio": (FRAMESKIP + 1, 10),
               "z_goal_visual": (EMB,), "z_goal_proprio": (10,)}
     for key, shape in shapes.items():
         assert table[key].shape == (len(rows), *shape) and table[key].dtype == np.float16, key
+    for k, g in enumerate(table["episode"].tolist()):
+        for key in ("z_visual", "z_proprio"):
+            assert _rounds(table[key][k], states[k][key]).all(), (k, key)
+            own = [_rounds(table[f"z_goal_{key[2:]}"][k], z).all() for z in goals[key]]
+            assert own == [h == g for h in range(len(pairs))], (k, key)
     alpha = OmegaConf.load(CONF / "adajepa_plan_cem_pushobj.yaml").objective.alpha
     want = bound = 0
     for part, weight in (("visual", 1), ("proprio", alpha)):
