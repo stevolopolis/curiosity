@@ -1,9 +1,10 @@
 # the new shape with a teleport: one square block, and near the bottom-right corner a green
 # marker; a block pushed onto the marker lands at `to`, across the arena, with the agent moved by
 # the same vector (PushTEnv._teleport). Both spots were calibrated (PR #107):
-# - marker: the corner and the 10 px jitter off its diagonal are default_rng(0)'s draws; its
-#   inset along the diagonal, 110 px from the walls' corner, is the farthest (5 px steps) at
-#   which at most 5% of contact's 100-env-step plays teleport (43 of 1000 seeded plays);
+# - marker: the corner and the jitter off its diagonal (-4.6 px, of +-10) are default_rng(0)'s
+#   draws; its inset along the diagonal, 110 px from the walls' corner, is the farthest (5 px
+#   steps) at which at most 5% of contact's 100-env-step plays teleport (43 of 1000 seeded
+#   plays);
 # - to: of 8 spots on the diagonal through the centre, the one where the oracle (80 env steps)
 #   needs the teleport on the most trial pairs: 31 of 40 reached with it and on none of
 #   3 CEM seeds without it.
