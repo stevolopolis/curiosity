@@ -60,7 +60,8 @@ from plan import load_model, segments_dset
 log = logging.getLogger(__name__)
 POLL_S = 30  # watch: seconds between looks at the run dir
 VARIANT_KEYS = ("seed", "plan_cfg", "planner", "record_trajectory")  # a variant's config.yaml
-GOAL_SETS = {"contact": "goals", "oracle_long": "oracle_long_goals"}  # goal_set: the env's part
+GOAL_SETS = {"contact": "goals", "oracle_long": "oracle_long_goals",  # goal_set: the env's part
+             "oracle_short": "oracle_short_goals"}
 
 
 @contextmanager

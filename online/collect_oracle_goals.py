@@ -70,6 +70,7 @@ usage (repo root, ts env, CPU):
 """
 
 import argparse
+import itertools
 import json
 import math
 import subprocess
@@ -93,12 +94,20 @@ from online.trajectory import COLUMNS, load, save_config, save_success
 
 ROOT = Path(__file__).resolve().parents[1]
 N_PAIRS = MIN_EVAL  # pairs per stage
-REPLANS = 16  # the oracle's replans to reach a goal: 80 env steps, 20 under the eval's 100
+REPLANS = 16  # the long set's replans to reach a goal: 80 env steps, 20 under the eval's 100
 R, THETA = 150.0, np.pi / 4  # bound a moved object's goal: px shifted, rad turned
 R_AGENT = 150.0  # bound the agent: px from a moved object's centre, at the start and the goal
 PART = 50  # pairs a part draws and plays as one batch
 MAX_PARTS = 100  # parts before a kind gives up
 NO_TELEPORT = 3  # the oracle's plays without the teleport, a CEM seed each, behind a pair's tag
+SETS = {  # a goal set's recipe: the oracle's replans to reach a pair; whether the agent sits
+    # behind the push (_pair_behind) or near the object (_pair); whether a kind moves every
+    # object of several; and what ends its parts' seed streams
+    "oracle_long": {"replans": REPLANS, "behind": False, "all_move": True, "stream": []},
+    "oracle_short": {"replans": 5, "behind": True, "all_move": False, "stream": [1]},  # 25 env
+    # steps, the CEM horizon: a goal one planning horizon away, as the contact goals'
+}
+TRIES = 500  # draws of an agent behind a push before the pair is drawn again
 TELEPORT = {  # the teleport pairs' recipe (PR #107's tight-behind), px and deg
     "start_r": 100.0,  # the start block's centre: uniform in this disk about the marker
     "agent": [float(AGENT_RADIUS), 40.0],  # the agent's distance from the block's footprint
@@ -108,13 +117,14 @@ TELEPORT = {  # the teleport pairs' recipe (PR #107's tight-behind), px and deg
 }
 
 
-def _kinds(n_objects, teleport=False):
+def _kinds(n_objects, teleport=False, all_move=True):
     """The kinds of pair, each the objects it moves and its share of the pairs, [{"moved", "n"}]:
-    the standard's split (environment.oracle_split). In a world with a teleport, a third of
-    N_PAIRS are the teleport recipe's, a last kind of their own ({"teleport": True}), and the
-    other kinds split the rest."""
+    the standard's split (environment.oracle_split; all_move: the set has the kind that moves
+    every object). In a world with a teleport, a third of N_PAIRS are the teleport recipe's, a
+    last kind of their own ({"teleport": True}), and the other kinds split the rest."""
     third = N_PAIRS // 3 if teleport else 0
-    kinds = [{"moved": m, "n": n} for m, n in oracle_split(n_objects, N_PAIRS - third)]
+    kinds = [{"moved": m, "n": n}
+             for m, n in oracle_split(n_objects, N_PAIRS - third, all_move)]
     return kinds + [{"moved": [0], "n": third, "teleport": True}] * teleport
 
 
@@ -197,18 +207,56 @@ def _block(rng, body, centre, radius, angle, keep_off):
             return pose, foot
 
 
-def _beside(rng, foot, centre, ray):
+def _beside(rng, foot, centre, ray, tries=None):
     """A point uniform in ARENA at TELEPORT's agent distance from the footprint and, with a ray
-    (a unit vector), within TELEPORT's cone of it as centre sees the point."""
+    (a unit vector), within TELEPORT's cone of it as centre sees the point. With tries: None
+    when that many draws find no such point (a block against a wall may have none)."""
     lo, hi = TELEPORT["agent"]
     x0, y0, x1, y1 = foot.bounds
     low, high = np.maximum([x0 - hi, y0 - hi], ARENA[0]), np.minimum([x1 + hi, y1 + hi], ARENA[1])
-    while True:
+    for _ in itertools.count() if tries is None else range(tries):
         point = rng.uniform(low, high)
         v = point - centre
         near = ray is None or v @ ray >= np.cos(np.radians(TELEPORT["cone"])) * np.linalg.norm(v)
         if lo <= foot.distance(Point(point)) <= hi and near:
             return point
+    return None
+
+
+def _pair_behind(rng, bodies, objects, moved, keep_off):
+    """The short set's (start, goal) pair: _pair's rest, shifts and turns, with the agent behind
+    the push at both ends. At the start it sits at TELEPORT's agent distance from the footprint
+    of a moved object and within TELEPORT's cone of straight behind its push (the ray from its
+    start centre away from its goal centre); at the goal, the same of a moved object's goal
+    footprint and its push. The goal's blocks are drawn first: the push places both agents."""
+    start = _rest(bodies, rng, keep_off)
+    while not _fits(start, bodies, keep_off):  # draw the rest again when float32 moved it off
+        start = _rest(bodies, rng, keep_off)
+    first, last = rng.choice(moved, 2)  # pick the moved objects the agent starts and ends near
+    foot = _foot(bodies[first], start[2 + 3 * first : 5 + 3 * first], [])
+    while True:  # draw the goal and both agents until they fit and the goal needs each move
+        goal = start.copy()
+        for i in moved:
+            r, phi = R * np.sqrt(rng.uniform()), rng.uniform(0, 2 * np.pi)  # uniform in the disk
+            goal[2 + 3 * i : 4 + 3 * i] += r * np.cos(phi), r * np.sin(phi)
+            if objects[i]["shape"] != "circle":
+                goal[4 + 3 * i] = (goal[4 + 3 * i] + rng.uniform(-THETA, THETA)) % (2 * np.pi)
+        foot_goal = _foot(bodies[last], goal[2 + 3 * last : 5 + 3 * last], keep_off)
+        pushes = [(goal[2 + 3 * i : 4 + 3 * i] - start[2 + 3 * i : 4 + 3 * i]).astype(np.float64)
+                  for i in (first, last)]
+        if foot_goal is None or min(np.linalg.norm(push) for push in pushes) == 0:
+            continue
+        rays = [-push / np.linalg.norm(push) for push in pushes]  # point back along each push
+        centres = (start[2 + 3 * first : 4 + 3 * first], goal[2 + 3 * last : 4 + 3 * last])
+        agents = [_beside(rng, f, c.astype(np.float64), ray, TRIES)
+                  for f, c, ray in zip((foot, foot_goal), centres, rays)]
+        if agents[0] is None or agents[1] is None:
+            continue
+        begin = start.copy()
+        begin[:2], goal[:2] = agents
+        if (_fits(begin, bodies, keep_off) and _fits(goal, bodies, keep_off)
+                and all(_moves(begin, goal, i, objects[i]) for i in moved)):
+            return begin, goal
 
 
 def _teleport_pair(rng, body, obj, teleport):
@@ -233,10 +281,10 @@ def _teleport_pair(rng, body, obj, teleport):
             return start, goal
 
 
-def _attempt(mpc, make, world, pairs, cem_seed):
+def _attempt(mpc, make, world, pairs, cem_seed, replans=REPLANS):
     """The oracle's plays toward each pair's goal, the pairs as one batch of OracleMPC's loop for
-    REPLANS replans, a goal's play stopping at its success: per pair, the replan it was reached
-    at (None if never), its executed env actions (T, 2) and its final env state."""
+    `replans` replans (the set's), a goal's play stopping at its success: per pair, the replan it
+    was reached at (None if never), its executed env actions (T, 2) and its final env state."""
     goals = [{"world": world, "seed": EPISODE_SEED, "init_state": start, "goal_state": goal}
              for start, goal in pairs]
     envs = []
@@ -245,7 +293,7 @@ def _attempt(mpc, make, world, pairs, cem_seed):
         env.update_env(world)
         env.prepare(EPISODE_SEED, g["init_state"])
         envs.append(env)
-    out = mpc._loop(goals, envs, cem_seed, REPLANS, stop_at_goal=True)
+    out = mpc._loop(goals, envs, cem_seed, replans, stop_at_goal=True)
     return out["reached"], out["actions"], out["final_state"]
 
 
@@ -268,10 +316,10 @@ def _rows(env, start, goal, actions, final, frameskip, episode, stage):
     return rows, float(env.eval_state(goal, states[-1])["margin"])
 
 
-def _plays(mpc, make, world, pairs, cem_seed, stage):
+def _plays(mpc, make, world, pairs, cem_seed, stage, replans=REPLANS):
     """The oracle's plays of the pairs in the world, as one batch, as save_success takes them:
     per pair its success, the rows of all (a row per replan of a play) and the log margins."""
-    hits, actions, finals = _attempt(mpc, make, world, pairs, cem_seed)
+    hits, actions, finals = _attempt(mpc, make, world, pairs, cem_seed, replans)
     env = make()
     env.update_env(world)
     rows, margins = [], []
@@ -290,7 +338,7 @@ def _store(path, success, rows, margins, stage):
     own.replace(path)
 
 
-def _part(mpc, make, world, kind, rng, stage, path):
+def _part(mpc, make, world, kind, rng, stage, path, recipe=SETS["oracle_long"]):
     """One part: PART pairs of the kind, drawn from rng, and the oracle's plays of them as one
     batch, written to path in the eval's format: per pair its success and log margin, and a row
     per replan of its play. In a world with a teleport, first the plays of the part's reached
@@ -303,29 +351,34 @@ def _part(mpc, make, world, kind, rng, stage, path):
         pairs = [_teleport_pair(rng, bodies[0], objects[0], world["teleport"])
                  for _ in range(PART)]
     else:
-        pairs = [_pair(rng, bodies, objects, kind["moved"], keep_off) for _ in range(PART)]
-    success, rows, margins = _plays(mpc, make, world, pairs, int(rng.integers(2**31)), stage)
+        draw = _pair_behind if recipe["behind"] else _pair
+        pairs = [draw(rng, bodies, objects, kind["moved"], keep_off) for _ in range(PART)]
+    replans = recipe["replans"]
+    success, rows, margins = _plays(mpc, make, world, pairs, int(rng.integers(2**31)), stage,
+                                    replans)
     reached = [pair for pair, ok in zip(pairs, success) if ok]
     if "teleport" in world and reached:
         bare = {k: v for k, v in world.items() if k != "teleport"}
         for k in range(NO_TELEPORT):
-            again = _plays(mpc, make, bare, reached, int(rng.integers(2**31)), stage)
+            again = _plays(mpc, make, bare, reached, int(rng.integers(2**31)), stage, replans)
             _store(path.with_name(f"{path.stem}-no-teleport{k}.npz"), *again, stage)
     _store(path, success, rows, margins, stage)  # write the part's own file last: it is whole
 
 
-def _played(mpc, make, world, seed, s, j, kind, p, parts, log):
+def _played(mpc, make, world, seed, s, j, kind, p, parts, log,
+            recipe=SETS["oracle_long"]):
     """The file of part p of stage s's kind j, parts/stage<s>-kind<j>-part<p>.npz, played and
     written when missing. log(line) reports a part played."""
     path = parts / f"stage{s}-kind{j}-part{p}.npz"
     if not path.exists():
         t0 = time.perf_counter()
-        _part(mpc, make, world, kind, np.random.default_rng([seed, s, j, p]), s, path)
+        rng = np.random.default_rng([seed, s, j, p, *recipe["stream"]])
+        _part(mpc, make, world, kind, rng, s, path, recipe)
         log(f"{path.name}: played in {time.perf_counter() - t0:.0f} s")
     return path
 
 
-def _kind(mpc, make, world, seed, s, j, kind, parts, log):
+def _kind(mpc, make, world, seed, s, j, kind, parts, log, recipe=SETS["oracle_long"]):
     """Stage s's kind j out of its parts in order (_played), until it has its share: the kept
     pairs' plays, each (its rows, its log margin, its teleport tag), in part and draw order; and
     the kind's summary. In a world with a teleport, a reached pair's tag is that none of the
@@ -333,7 +386,7 @@ def _kind(mpc, make, world, seed, s, j, kind, parts, log):
     pairs alone."""
     plays, tried, reached, without = [], 0, 0, np.zeros(NO_TELEPORT, int)
     for p in range(MAX_PARTS):
-        path = _played(mpc, make, world, seed, s, j, kind, p, parts, log)
+        path = _played(mpc, make, world, seed, s, j, kind, p, parts, log, recipe)
         table = load(path)
         hits = np.flatnonzero(table["success"])  # take the part's reached pairs, in draw order
         tried, reached = tried + len(table["success"]), reached + len(hits)
@@ -371,7 +424,7 @@ def _tag(start, goal, n_objects, teleport):
     return {"moved": moved, "teleport": teleport}
 
 
-def collect(env_cfg, mpc, make, seed, out_dir, log, only=None):
+def collect(env_cfg, mpc, make, seed, out_dir, log, only=None, goal_set="oracle_long"):
     """Per stage: its part of the oracle goals file, {"eval": [{"start", "goal"}], "eval_tags":
     [{"moved", "teleport"}]}, the kept pairs in kind order; the oracle's plays of them, (the
     eval's rows, each pair's log margin); and its summary. The parts are read from out_dir/parts,
@@ -380,9 +433,11 @@ def collect(env_cfg, mpc, make, seed, out_dir, log, only=None):
     for s in range(len(env_cfg.curriculum) + 1):
         world = stage_world(env_cfg, s)
         rows, margins, tags, kinds = [], [], [], []
-        for j, kind in enumerate(_kinds(len(world["objects"]), "teleport" in world)):
+        kinds_ = _kinds(len(world["objects"]), "teleport" in world, SETS[goal_set]["all_move"])
+        for j, kind in enumerate(kinds_):
             if only in (None, j):
-                mine, summary = _kind(mpc, make, world, seed, s, j, kind, out_dir / "parts", log)
+                mine, summary = _kind(mpc, make, world, seed, s, j, kind, out_dir / "parts", log,
+                                      SETS[goal_set])
                 for play, margin, teleport in mine:
                     rows += [{**row, "episode": len(margins)} for row in play]
                     margins.append(margin)
@@ -399,20 +454,22 @@ def collect(env_cfg, mpc, make, seed, out_dir, log, only=None):
     return stages, plays, summaries
 
 
-def fill(env_cfg, mpc, make, seed, out_dir, log, j, span):
+def fill(env_cfg, mpc, make, seed, out_dir, log, j, span, goal_set="oracle_long"):
     """Play kind j's missing parts span[0] .. span[1] - 1, per stage, whatever the parts before
     them hold: a kind with a low reach takes many parts, and jobs over spans apart play them
     at once."""
     for s in range(len(env_cfg.curriculum) + 1):
         world = stage_world(env_cfg, s)
-        kind = _kinds(len(world["objects"]), "teleport" in world)[j]
+        kind = _kinds(len(world["objects"]), "teleport" in world, SETS[goal_set]["all_move"])[j]
         for p in range(*span):
-            _played(mpc, make, world, seed, s, j, kind, p, out_dir / "parts", log)
+            _played(mpc, make, world, seed, s, j, kind, p, out_dir / "parts", log, SETS[goal_set])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("environment", help="a conf/online/environment/ name")
+    parser.add_argument("--set", required=True, choices=list(SETS), dest="goal_set",
+                        help="the goal set: oracle_long (80 env steps), oracle_short (25)")
     parser.add_argument("--ckpt-base-path", required=True, help="the released model dir")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--workers", type=int, default=32, help="simulator processes")
@@ -430,20 +487,28 @@ def main():
     plan = OmegaConf.to_container(OmegaConf.merge(
         OmegaConf.load(ROOT / "conf" / eval_cfg.plan_cfg), {"planner": eval_cfg.planner}
     ))
-    out_dir = ROOT / "eval_outputs" / "oracle_goals" / args.environment
+    recipe, short = SETS[args.goal_set], args.goal_set != "oracle_long"
+    out_dir = ROOT / "eval_outputs" / (f"{args.goal_set}_goals" if short else "oracle_goals") \
+        / args.environment  # the long set's dir keeps its name from before the sets
     settings = {
-        "planner": {**plan["planner"], "max_iter": REPLANS}, "objective": plan["objective"],
+        "planner": {**plan["planner"], "max_iter": recipe["replans"]},
+        "objective": plan["objective"],
         "seed": args.seed, "env_seed": EPISODE_SEED, "part": PART,
         "bounds": {"R": R, "R_AGENT": R_AGENT, "THETA_deg": math.degrees(THETA)},
         "world": {s: stage_world(env_cfg, s) for s in range(len(env_cfg.curriculum) + 1)},
     }
+    if short:  # name the set and its agent's rule; the long set's settings stay as its dirs hold
+        settings["goal_set"] = args.goal_set
+        settings["bounds"] = {"R": R, "THETA_deg": math.degrees(THETA),
+                              "agent_px": TELEPORT["agent"], "agent_cone_deg": TELEPORT["cone"]}
     if any("teleport" in world for world in settings["world"].values()):
         settings["teleport"] = {**TELEPORT, "plays_without": NO_TELEPORT}  # add the recipe
     save_config(out_dir / "config.yaml", settings)  # save the settings, or check the dir's
     if args.parts is not None:
-        fill(env_cfg, mpc, make, args.seed, out_dir, _log, args.kind, args.parts)
+        fill(env_cfg, mpc, make, args.seed, out_dir, _log, args.kind, args.parts, args.goal_set)
         return
-    stages, plays, summaries = collect(env_cfg, mpc, make, args.seed, out_dir, _log, args.kind)
+    stages, plays, summaries = collect(env_cfg, mpc, make, args.seed, out_dir, _log, args.kind,
+                                       args.goal_set)
     if args.kind is not None:
         return
     for s, (rows, margins) in enumerate(plays):
@@ -454,7 +519,7 @@ def main():
     (out_dir / "summary.json").write_text(json.dumps(
         {"environment": args.environment, "commit": commit, "seed": args.seed,
          "stages": summaries}, indent=1) + "\n")
-    write(ENV_DIR / f"{args.environment}.oracle_long.goals.json", {"stages": stages})
+    write(ENV_DIR / f"{args.environment}.{args.goal_set}.goals.json", {"stages": stages})
 
 
 if __name__ == "__main__":

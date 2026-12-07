@@ -55,6 +55,8 @@ CHANGES = ("grow", "reshape")  # the curriculum's change types
 MIN_EVAL = 150  # eval pairs per stage: the n that separated arms in the October noise study
 MIN_HELDOUT = 100  # held-out segments per stage
 ALL_MOVE = 25  # oracle eval pairs per stage that move every object, of two or more objects
+ORACLE_PARTS = {"oracle_long_goals": True, "oracle_short_goals": False}  # an oracle goals part:
+# whether its pairs include the kind that moves every object (oracle_split's all_move)
 CONTACT_PX = 5.0  # px the agent, or an object, may sink into an object: contact under pushes
 AGENT_RADIUS = 15  # px, as PushTEnv._setup builds the agent
 EPISODE_SEED = 0  # the env seed collect.py plays each episode with, and its replays: kicks replay
@@ -282,9 +284,9 @@ def validate(env_cfg, steps, chunks_per_target):
         _check_teleport(name, env_cfg)
     goals, heldout = load(env_cfg, "goals"), load(env_cfg, "heldout")
     parts = [("goals", goals, ("train", "eval")), ("heldout", heldout, ("segments",))]
-    if env_cfg.get("oracle_long_goals") is not None:  # the optional sixth part
-        oracle = load(env_cfg, "oracle_long_goals")
-        parts.append(("oracle_long_goals", oracle, ("eval", "eval_tags")))
+    for part in ORACLE_PARTS:  # the optional sixth and seventh parts
+        if env_cfg.get(part) is not None:
+            parts.append((part, load(env_cfg, part), ("eval", "eval_tags")))
     for part, data, splits in parts:
         if len(data["stages"]) != len(at):
             raise ValueError(f"{name} {part}: {len(data['stages'])} stages; the curriculum "
@@ -297,7 +299,7 @@ def validate(env_cfg, steps, chunks_per_target):
     for s, (g, h) in enumerate(zip(goals["stages"], heldout["stages"])):
         world.update_env(stage_world(env_cfg, s))
         files = {part: data["stages"][s] for part, data, _ in parts}
-        pairs = [(part, split) for part in ("goals", "oracle_long_goals") if part in files
+        pairs = [(part, split) for part in ("goals", *ORACLE_PARTS) if part in files
                  for split in ("eval", "train") if split in files[part]]
         train = {tuple(pair[key]) for pair in g["train"] for key in ("start", "goal")}
         for part in (p for p, split in pairs if split == "eval"):
@@ -305,8 +307,9 @@ def validate(env_cfg, steps, chunks_per_target):
                 if tuple(pair["start"]) in train or tuple(pair["goal"]) in train:
                     raise ValueError(f"{name} {part} stage {s}: eval {i} shares a state with "
                                      f"train")
-        if "oracle_long_goals" in files:
-            _check_tags(name, env_cfg, s, files["oracle_long_goals"])
+        for part in ORACLE_PARTS:
+            if part in files:
+                _check_tags(name, env_cfg, s, part, files[part])
         for i, segment in enumerate(h["segments"]):
             actions = np.asarray(segment["actions"], np.float64)
             shaped = actions.ndim == 2 and actions.size and actions.shape[1] == 2
@@ -319,6 +322,7 @@ def validate(env_cfg, steps, chunks_per_target):
             ("goals", "eval"): MIN_EVAL,
             ("heldout", "segments"): MIN_HELDOUT,
             ("oracle_long_goals", "eval"): MIN_EVAL,
+            ("oracle_short_goals", "eval"): MIN_EVAL,
         }
         for (part, split), n in least.items():
             have = len(files[part][split]) if part in files else n
@@ -337,13 +341,16 @@ def validate(env_cfg, steps, chunks_per_target):
                 if world.eval_state(goal, start)["success"]:  # the success eval's own check
                     raise ValueError(f"{name} {part} stage {s} {split} {i}: the start already "
                                      f"meets the goal (eval_state), a trivial goal")
-        if "oracle_long_goals" in files:
-            _check_split(name, env_cfg, s, files["oracle_long_goals"])
+        for part in ORACLE_PARTS:
+            if part in files:
+                _check_split(name, env_cfg, s, part, files[part])
 
 
-def oracle_split(n_objects, n):
+def oracle_split(n_objects, n, all_move=True):
     """The oracle goals' split of n eval pairs over the sets of objects a pair moves, [(moved,
-    count)]. One object: every pair moves it. Two or more: ALL_MOVE pairs move every object (the
+    count)]. all_move False (the short set): each pair moves one object, the pairs split evenly
+    over the objects (square_circle's 150: 75 the square, 75 the circle), no pair moves two.
+    Else: One object: every pair moves it. Two or more: ALL_MOVE pairs move every object (the
     oracle reaches about 2% of square_circle's such pairs within its 80 env steps) and the
     others split evenly over the other nonempty sets, the earlier sets taking the remainder:
     square_circle's 150 are 63 the square alone, 62 the circle alone, 25 both."""
@@ -351,27 +358,31 @@ def oracle_split(n_objects, n):
             for c in itertools.combinations(range(n_objects), k)]
     if n_objects == 1:
         return [(sets[0], n)]
+    if not all_move:  # the short set: one object a pair, no pair moves two or more
+        some = sets[:n_objects]
+        return [(m, n // len(some) + (j < n % len(some))) for j, m in enumerate(some)]
     some, rest = sets[:-1], n - ALL_MOVE
     return [(m, rest // len(some) + (j < rest % len(some))) for j, m in enumerate(some)] \
         + [(sets[-1], ALL_MOVE)]
 
 
-def _check_split(name, env_cfg, s, oracle):
-    """An oracle goals stage's eval pairs move the sets of objects the standard's split names
-    (oracle_split), each set as many pairs."""
+def _check_split(name, env_cfg, s, part, oracle):
+    """An oracle goals stage's eval pairs move the sets of objects the standard's split of its
+    part names (oracle_split), each set as many pairs."""
     have = Counter(tuple(tag["moved"]) for tag in oracle["eval_tags"])
-    want = {tuple(m): n for m, n in oracle_split(len(env_cfg.setup.objects), len(oracle["eval"]))}
+    split = oracle_split(len(env_cfg.setup.objects), len(oracle["eval"]), ORACLE_PARTS[part])
+    want = {tuple(m): n for m, n in split}
     if have != want:
-        raise ValueError(f"{name} oracle_long_goals stage {s}: its eval pairs move {dict(have)}; "
+        raise ValueError(f"{name} {part} stage {s}: its eval pairs move {dict(have)}; "
                          f"the standard's split is {want}")
 
 
-def _check_tags(name, env_cfg, s, oracle):
+def _check_tags(name, env_cfg, s, part, oracle):
     """An oracle goals stage's tags match its eval pairs: one each, {moved: the objects whose goal
     pose is not their start pose, in index order; teleport: a bool, true only in a world with a
     teleport}."""
     if len(oracle["eval_tags"]) != len(oracle["eval"]):
-        raise ValueError(f"{name} oracle_long_goals stage {s}: {len(oracle['eval_tags'])} "
+        raise ValueError(f"{name} {part} stage {s}: {len(oracle['eval_tags'])} "
                          f"eval_tags for {len(oracle['eval'])} eval pairs")
     n = len(env_cfg.setup.objects)
     for i, (pair, tag) in enumerate(zip(oracle["eval"], oracle["eval_tags"])):
@@ -381,7 +392,7 @@ def _check_tags(name, env_cfg, s, oracle):
         ok = set(tag) == {"moved", "teleport"} and tag["moved"] == moved
         if not (ok and isinstance(teleport, bool)
                 and (not teleport or env_cfg.setup.get("teleport") is not None)):
-            raise ValueError(f"{name} oracle_long_goals stage {s} eval_tags {i}: {tag}; the pair "
+            raise ValueError(f"{name} {part} stage {s} eval_tags {i}: {tag}; the pair "
                              f"moves objects {moved}, and a teleport tag needs a teleport")
 
 
