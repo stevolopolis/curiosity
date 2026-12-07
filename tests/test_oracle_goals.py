@@ -132,6 +132,9 @@ def test_a_pair_is_kept_when_eval_state_meets_it_within_16_replans(tmp_path):
     assert hits[1] is None and actions[1].shape == (C.REPLANS * 5, 2) == (80, 2)
 
 
+REACHED = []  # the starts of the pairs the faked oracle reached
+
+
 def _fake_attempt(mpc, make, world, pairs, cem_seed):
     """The oracle's batch, faked: every other pair reached at its first replan, each play the
     agent at rest for one replan."""
@@ -139,19 +142,22 @@ def _fake_attempt(mpc, make, world, pairs, cem_seed):
     env.update_env(world)
     actions = [np.zeros((5, 2), np.float32) for _ in pairs]  # relative: the agent stays
     finals = [env.rollout(0, start, a)[1][-1] for (start, _), a in zip(pairs, actions)]
+    REACHED.extend(start.tobytes() for start, _ in pairs[::2])
     return [0 if k % 2 == 0 else None for k in range(len(pairs))], actions, finals, 0.0
 
 
 def test_the_tags_match_the_kept_pairs(tmp_path, monkeypatch):
-    """collect, its oracle faked (half the pairs reached): per stage 150 pairs in kind order (50
-    the square alone, 50 the circle alone, 50 both), each tag the objects whose goal pose is not
-    their start's, no teleport; the plays' rows a replan per kept pair; written as
-    environment.write writes, the file reads back and passes validate."""
+    """collect, its oracle faked (half the pairs reached): per stage 150 pairs, each one the
+    oracle reached, in kind order (50 the square alone, 50 the circle alone, 50 both), each tag
+    the objects whose goal pose is not their start's, no teleport; the plays' rows a replan per
+    kept pair; written as environment.write writes, the file reads back, its tags ints and bools,
+    and passes validate."""
     monkeypatch.setattr(C, "_attempt", _fake_attempt)
     cfg, _, _ = _world("square_circle")
     mpc, make, _ = C._planner(_model(tmp_path), 2)
     stages, plays, summaries = C.collect(cfg, mpc, make, 0, lambda line: None)
     tags = stages[0]["eval_tags"]
+    assert all(pair["start"].tobytes() in REACHED for pair in stages[0]["eval"])
     assert [t["moved"] for t in tags] == [[0]] * 50 + [[1]] * 50 + [[0, 1]] * 50
     for pair, tag in zip(stages[0]["eval"], tags):
         start, goal = pair["start"], pair["goal"]
@@ -164,6 +170,8 @@ def test_the_tags_match_the_kept_pairs(tmp_path, monkeypatch):
     write(tmp_path / "oracle.json", {"stages": stages})
     back = json.loads((tmp_path / "oracle.json").read_text())["stages"][0]
     assert back["eval_tags"] == tags
+    assert all(type(t["teleport"]) is bool and all(type(i) is int for i in t["moved"])
+               for t in back["eval_tags"])
     cfg.oracle_goals = str(tmp_path / "oracle.json")  # absolute: read in place of one beside it
     validate(cfg, RUN.steps, RUN.chunks_per_target)
 
