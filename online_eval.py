@@ -20,10 +20,11 @@ shared mode. Not when WANDB_MODE is disabled or offline, or the run did not log 
 prints the run's table: per step, successes, the mean margin and the paired sign test against
 step 0. With step=null it prints the table alone. With step=watch it scores each checkpoint as
 it appears, polling the run dir, until <run_dir>/done marks the run's end and every checkpoint
-is scored. The rows hold each state's goal_latent_dist (online/trajectory.py). With
-step=backfill it adds goal_latent_dist to each of the run's eval files with rows written without
-it (success/ and every variant's dir): a replay of the file's rows in the eval's envs, encoded
-with its checkpoint, under the file's settings; the other fields stay as they were.
+is scored. The rows hold each state's goal_latent_dist, and the latents of each state and of
+the goal (z_*; online/trajectory.py). With step=backfill it adds goal_latent_dist alone to each
+of the run's eval files with rows written without it (success/ and every variant's dir): a
+replay of the file's rows in the eval's envs, encoded with its checkpoint, under the file's
+settings; the other fields stay as they were.
 
 usage (worktree root, ts env, GPU):
   python online_eval.py run_dir=<run dir> step=<step | watch | backfill>
