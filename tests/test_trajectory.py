@@ -727,8 +727,9 @@ def test_the_default_dir_takes_the_default_settings_alone():
 def test_a_variant_sets_the_objective_and_the_cem_horizon(evals):
     """A variant's objective and planner, merged into plan_cfg's (online_eval.py's _plan_dict),
     reach the eval: under objective {alpha: 0} and a horizon of 10 env steps, CEM plans 2 model
-    steps, the objective keeps plan_cfg's other keys, and each goal's first goal_latent_dist (its
-    start frame's) is the visual MSE alone, out of reach of alpha 1's."""
+    steps, the objective keeps plan_cfg's other keys, and CEM's objective of each start frame and
+    each goal's first goal_latent_dist (its start frame's) are the visual MSE alone, out of reach
+    of alpha 1's."""
     pairs = evals[0]
     objective = OmegaConf.to_container(
         OmegaConf.load(CONF / "adajepa_plan_cem_pushobj.yaml").objective)
@@ -738,14 +739,17 @@ def test_a_variant_sets_the_objective_and_the_cem_horizon(evals):
         assert ws.cfg_dict["objective"] == {**objective, "alpha": 0}
         pre = ws.data_preprocessor
         z0, zg = (ws.wm.encode_obs(pre.transform_obs(o)) for o in (ws.obs_0, ws.obs_g))
+        cem = ws.planner.sub_planner.objective_fn(z0, zg, step=0).numpy()  # one frame: its MSE
         _, rows = success_eval(ws, 100)
     table = stack(rows)
     first = table["step"] == 0
-    goals, dist = table["episode"][first], table["goal_latent_dist"][first, 0]
-    visual = ((z0["visual"] - zg["visual"]) ** 2).mean((1, 2, 3)).numpy()[goals]
-    proprio = ((z0["proprio"] - zg["proprio"]) ** 2).mean((1, 2)).numpy()[goals]
-    assert np.allclose(dist, visual, rtol=1e-3, atol=0)  # allow float32 round-off
-    assert not np.isclose(dist, visual + objective["alpha"] * proprio, rtol=1e-3, atol=0).any()
+    goals = table["episode"][first]
+    visual = ((z0["visual"] - zg["visual"]) ** 2).mean((1, 2, 3)).numpy()
+    proprio = ((z0["proprio"] - zg["proprio"]) ** 2).mean((1, 2)).numpy()
+    for got, want, other in ((cem, visual, proprio),
+                             (table["goal_latent_dist"][first, 0], visual[goals], proprio[goals])):
+        assert np.allclose(got, want, rtol=1e-3, atol=0)  # allow float32 round-off
+        assert not np.isclose(got, want + objective["alpha"] * other, rtol=1e-3, atol=0).any()
 
 
 def test_load_steps_reads_the_step_files_alone(tmp_path):
