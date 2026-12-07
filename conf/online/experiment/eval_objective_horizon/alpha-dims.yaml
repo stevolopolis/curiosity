@@ -1,0 +1,6 @@
+# @package _global_
+# Every latent dim weighs the same: visual MSE (384 dims) + 10/384 x proprio MSE (10 dims)
+# = (sum of the 394 squared errors) / 384.
+variant: alpha-dims
+objective:
+  alpha: 0.026041666666666668  # 10/384
