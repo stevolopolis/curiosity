@@ -53,9 +53,10 @@ its own stream, default_rng([seed, stage, kind, part]):
    files. --parts plays a span of a kind's parts, so a kind the oracle seldom reaches is
    played by several jobs at once. A kind short after MAX_PARTS parts raises.
 5. oracle_short, three changes. A pair is kept when the oracle reaches it within 5 replans (the
-   plays without the teleport keep 16: at 5, another CEM seed misses about half of the reached
-   pairs, teleport or not, so the tag would say little of the teleport; the summary's
-   reached_without_teleport_within_replans counts those reached within 5). The agent sits
+   plays without the teleport keep 16: at 5, such a play on another CEM seed misses about half
+   of the reached ordinary pairs, which need no teleport, so the tag would say little of the
+   teleport; the summary's reached_without_teleport_within_replans counts, of every reached
+   pair of the parts read, those a play without the teleport reached within 5). The agent sits
    behind the push at both ends (_pair_behind): at the start, at TELEPORT's agent distance
    (15-40 px) from the footprint of an object the pair moves and within TELEPORT's cone (60
    deg) of straight behind its push, the ray from its start centre away from its goal centre;

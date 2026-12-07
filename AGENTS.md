@@ -377,9 +377,11 @@ oracle_short_goals: square.oracle_short.goals.json  # the same, reached within 2
   start (the start footprint) and at the goal (the goal footprint); and no pair moves two
   objects, the pairs split evenly over the objects (square_circle: 75 the square, 75 the
   circle). The shift, the turn and the teleport pairs' recipe are the long set's. A short
-  pair is one the oracle reached once within 25 env steps, not every time: on another CEM seed
-  it reaches about half of them that soon (the summary's
-  `reached_without_teleport_within_replans`, in a world with a teleport).
+  pair is one the oracle reached once within 25 env steps, not every time: square_teleport's
+  101 reached ordinary pairs, played again on 3 other CEM seeds in the world without its
+  teleport, are reached that soon 43, 49 and 49 times (the summary's
+  `reached_without_teleport_within_replans`, over every reached pair of the parts read, kept
+  or not; `reached_without_teleport` is the same within 80 env steps: 100, 100, 101).
 
   ```bash
   python -m online.collect_oracle_goals <name> --set oracle_long|oracle_short \

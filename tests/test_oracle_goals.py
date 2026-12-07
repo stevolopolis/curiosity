@@ -452,14 +452,19 @@ def test_the_plays_without_the_teleport_keep_16_replans_in_the_short_set(tmp_pat
 
 def test_a_rest_no_agent_fits_behind_is_drawn_again(monkeypatch):
     """_pair_behind draws the rest again when TRIES goals from it place no pair (here no agent
-    is found behind a push from the first rest): the pair is the second rest's. And _beside
-    with tries gives None when none of its draws fits (the footprint all ahead of the ray)."""
+    is found behind a push from the first rest), after TRIES goals and no sooner: the pair is
+    the second rest's. And _beside with tries gives None when none of its draws fits (the
+    footprint all ahead of the ray)."""
     _, world, bodies = _world("square")
-    rested, beside, rests, calls = C._rested, C._beside, [], []
+    rested, beside, shifted, rests, calls, goals = C._rested, C._beside, C._shifted, [], [], []
 
     def _counted(rng, bodies, keep_off):
         rests.append(rested(rng, bodies, keep_off))
         return rests[-1]
+
+    def _goal(rng, start, objects, moved):
+        goals.append(len(rests))  # note the rest each goal is drawn from
+        return shifted(rng, start, objects, moved)
 
     def _none_at_first(rng, foot, centre, ray, tries=None):
         if len(rests) > 1:
@@ -469,10 +474,11 @@ def test_a_rest_no_agent_fits_behind_is_drawn_again(monkeypatch):
         return None
 
     monkeypatch.setattr(C, "_rested", _counted)
+    monkeypatch.setattr(C, "_shifted", _goal)
     monkeypatch.setattr(C, "_beside", _none_at_first)
     start, _ = C._pair_behind(np.random.default_rng(0), bodies, world["objects"], [0], [])
     assert len(rests) == 2 and np.array_equal(start[2:], rests[1][2:])
-    assert set(calls) == {C.TRIES}
+    assert goals.count(1) == C.TRIES == 500 and set(calls) == {C.TRIES}
     foot = Polygon(_pose_xy(bodies[0], *start[2:5]))
     off = start[2:4].astype(np.float64) + [1000, 0]  # see the footprint from 1000 px ahead
     assert beside(np.random.default_rng(0), foot, off, np.array([1.0, 0]), 50) is None
