@@ -320,8 +320,8 @@ def test_probe_rows_leave_training_alone(runs, name):
     assert not base["mapped"].any()
     assert sorted(log) == sorted([*base, *PROBED])
     for key, value in base.items():
-        if key != "mapped":
-            assert np.array_equal(value, log[key], equal_nan=True), key
+        if key != "mapped":  # the strings (cem_objective) compare without equal_nan
+            assert np.array_equal(value, log[key], equal_nan=value.dtype.kind == "f"), key
     _same_models(probed, plain)
 
 
