@@ -629,7 +629,7 @@ def test_results_attribute_each_failed_episode_at_its_end_state(tmp_path):
     ys = np.concatenate([c.get_offsets()[:, 1] for c in ax.collections
                          if isinstance(c, PathCollection)])  # the dots, not the dashed lines
     assert len(ys) == 10 and (ys == ax.get_ylim()[0]).sum() == 4
-    assert "4 position errors of 0 px" in fig.texts[-1].get_text()
+    assert "4 position errors below 0.1 px (4 of them 0 px)" in fig.texts[-1].get_text()
 
 
 def _solid(ax):
@@ -653,6 +653,24 @@ def test_results_end_state_means_sit_at_each_columns_mean():
                             (251.5, 3.55, 4.45), (10.0, 4.55, 5.45)]
     assert _solid(right) == [(15.0, 1.55, 2.45), (15.0, 5.55, 6.45)]
     assert "mean (all episodes)" in [t.get_text() for t in left.get_legend().get_texts()]
+
+
+def test_results_end_state_positions_sit_on_a_fixed_floor_of_a_tenth_px():
+    """The position axis starts at 0.1 px, whatever the errors: the two below it (one 0 px, one
+    0.05) and the agent's, all below, are drawn on it and counted; the agent's mean, 0.015, too;
+    the top stays the errors' top whole decade, 100 px."""
+    e = {0: np.array([0.0, 0.05, 0.5, 50]), "agent": np.array([0.0, 0.01, 0.02, 0.03]),
+         ("angle", 0): np.array([0.0, 10, 20, 30]), "success": np.array([True, False, False,
+                                                                           False])}
+    fig = R._end_distance({"a": e}, ["a"], [{"shape": "square", "grown": []}], "t", [])
+    left = fig.axes[0]
+    assert np.allclose(left.get_ylim(), (0.1, 100))
+    ys = np.concatenate([c.get_offsets()[:, 1] for c in left.collections
+                         if isinstance(c, PathCollection)])
+    assert np.allclose(sorted(ys), [0.1] * 6 + [0.5, 50])
+    assert _solid(left) == [(12.6375, -0.45, 0.45), (0.1, 0.55, 1.45)]
+    assert ("6 position errors below 0.1 px (2 of them 0 px) drawn on the axis' floor, 0.1 px."
+            in fig.texts[-1].get_text().replace("\n", " "))
 
 
 def _square_circle(table, circle, goal):
@@ -717,12 +735,23 @@ def test_results_end_latent_draws_each_episodes_end_state_latent_distance(tmp_pa
     ax = figs[0].axes[0]
     dots = {}
     for c in ax.collections:
-        if len(c.get_offsets()):
+        if isinstance(c, PathCollection):  # the dots, not the mean lines
             colour = R.SUCCEEDED if np.allclose(c.get_facecolor()[0, :3],
                                                 to_rgb(R.SUCCEEDED)) else R.FAILED
             dots[colour] = sorted(c.get_offsets()[:, 1].tolist())
     assert dots == {R.SUCCEEDED: [16.0, 56.0], R.FAILED: [36.0]}
     assert ax.get_xticklabels()[0].get_text() == "contact\nn=3, seed 0"
+
+
+def test_results_end_latent_means_sit_at_each_strips_mean():
+    """A solid line per strip at the arithmetic mean of all its episodes' latent distances,
+    succeeded and failed, across the strip's width; an outlier pulls a's mean up to 251.5 (its
+    success's alone: 1)."""
+    latent = {"a": (np.array([1.0, 2, 3, 1000]), np.array([True, False, False, False])),
+              "b": (np.array([10.0, 20, 30, 40]), np.array([True, True, False, False]))}
+    ax = R._end_latent(latent, ["a", "b"], "t", []).axes[0]
+    assert _solid(ax) == [(251.5, -0.45, 0.45), (25.0, 0.55, 1.45)]
+    assert "mean (all episodes)" in [t.get_text() for t in ax.get_legend().get_texts()]
 
 
 def test_scaled_frames_keep_even_sides():

@@ -105,16 +105,17 @@ load and load_steps. Three groups, a subcommand each.
       and the agent's position >= 20 px, alone; they overlap, not stacked. The caption gives the
       failures of a 4-D norm alone (none of the tests, an object's 4-D norm >= 20 px).
    2. end_distance.png: per policy, a dot per episode at its end state in a column per test,
-      jittered: each object's and the agent's position error, px, log over the errors' whole
-      decades, on the left axis (an error of 0 px, e.g. an object whose goal is its start, on
-      the axis' floor, counted in the caption); each counted angle's error, folded, deg, on the
-      right (its column shaded); green if the eval counts the episode a success, gray if not;
-      solid, each column's mean over all its episodes, succeeded and failed; dashed, the
-      tolerances, 20 px and 20 deg.
+      jittered: each object's and the agent's position error, px, log from 0.1 px to the errors'
+      top whole decade, on the left axis (an error below 0.1 px, e.g. 0 px for an object whose
+      goal is its start, on the axis' floor, counted in the caption); each counted angle's error,
+      folded, deg, on the right (its column shaded); green if the eval counts the episode a
+      success, gray if not; solid, each column's mean over all its episodes, succeeded and
+      failed; dashed, the tolerances, 20 px and 20 deg.
    3. end_latent.png: a strip per policy, a dot per episode, jittered: its goal_latent_dist at
       its end state, log (the planner's objective between the state's and the goal's latents:
-      visual MSE + proprio MSE); green and gray as in 2. Evals without goal_latent_dist are left
-      out, a policy without any named in the caption.
+      visual MSE + proprio MSE); green and gray as in 2; solid, the strip's mean over all its
+      episodes. Evals without goal_latent_dist are left out, a policy without any named in the
+      caption.
    `pending:<env>=<note>` adds a note to the env's captions, e.g. the seeds still to come. An
    eval whose end states the check above does not pass exactly as the eval did is refused, as
    is one of a world with no angle the check counts (a lone circle).
@@ -190,6 +191,7 @@ KICK_STEPS = 25  # env steps a kick's border shows
 NO_CALL = "no CEM call yet: executed path"
 
 TOL = 20  # px and deg: the success check's position and angle tolerances (eval_state)
+FLOOR = 0.1  # px, end_distance's position axis floor; smaller errors drawn on it
 SUCCEEDED, FAILED = "#00a03c", MUTED_HEX  # an episode's dot, by the eval's success
 ANGLES = {0: "#eda100", 1: "#1baf7a"}  # an angle test's bar, by object; a position's: LINES
 
@@ -1239,7 +1241,7 @@ def _end_distance(errors, labels, objs, title, notes):
     rng = np.random.default_rng(0)  # the jitter
     px = np.concatenate([e[k] for e in errors.values() for k in cols[:a0]])
     with np.errstate(divide="ignore"):  # a 0 px error: -inf, left out of the decades
-        lo, hi = 10.0 ** np.array(_decades(np.log10(px)))
+        lo, hi = FLOOR, 10.0 ** _decades(np.log10(px))[1]
     ax.set_ylim(lo, hi)
     ax.set_yscale("log")
     right.set_ylim(*_angle_range([_period(objs[k]) for _, k in angles]))
@@ -1284,15 +1286,16 @@ def _end_distance(errors, labels, objs, title, notes):
               fontsize=7.5, labelcolor=INK_HEX)
     ax.set_title(f"{title}: each episode's errors at its end state", loc="left", fontsize=10,
                  color=INK_HEX, pad=20)
-    zeros = int((px < lo).sum())
+    below, zeros = int((px < lo).sum()), int((px == 0).sum())
     free = [o["shape"] for o in objs if not _scored(o)]
     _caption(fig, ["n: episodes, pooled over the seeds. Shaded: the angle columns, right axis. "
                    "Solid: each column's arithmetic mean over all its episodes, succeeded and "
                    "failed; on the log axis the rare very large errors pull it up."]
              + ([f"No angle column for the {', '.join(free)}: the check leaves a circle's angle "
                  "out."] if free else [])
-             + ([f"{zeros} position errors of 0 px drawn on the axis' floor, {lo:g} px."]
-                if zeros else []) + notes)
+             + ([f"{below} position errors below {lo:g} px"
+                 + (f" ({zeros} of them 0 px)" if zeros else "")
+                 + f" drawn on the axis' floor, {lo:g} px."] if below else []) + notes)
     return fig
 
 
@@ -1310,6 +1313,7 @@ def _end_latent(latent, labels, title, notes):
     ax.set_yscale("log")
     for k, (v, success) in enumerate(latent.values()):
         _dots(ax, k + rng.uniform(-0.3, 0.3, len(v)), v, success)
+        ax.hlines(v.mean(), k - 0.45, k + 0.45, colors=INK_HEX, lw=1.2, zorder=3)  # all episodes
     ax.set_xlim(-0.7, len(latent) - 0.3)
     ax.set_xticks(range(len(latent)), labels)
     ax.tick_params(axis="x", labelsize=8, labelcolor=INK_HEX, length=0)
@@ -1320,13 +1324,16 @@ def _end_latent(latent, labels, title, notes):
                   "proprio MSE)", color=INK_HEX, fontsize=9)
     handles = [plt.Line2D([], [], ls="None", marker="o", ms=4, color=SUCCEEDED,
                           label="succeeded"),
-               plt.Line2D([], [], ls="None", marker="o", ms=4, color=FAILED, label="failed")]
-    ax.legend(handles=handles, loc="lower left", bbox_to_anchor=(0, 1), ncol=2, frameon=False,
+               plt.Line2D([], [], ls="None", marker="o", ms=4, color=FAILED, label="failed"),
+               plt.Line2D([], [], lw=1.2, color=INK_HEX, label="mean (all episodes)")]
+    ax.legend(handles=handles, loc="lower left", bbox_to_anchor=(0, 1), ncol=3, frameon=False,
               fontsize=7.5, labelcolor=INK_HEX)
     ax.set_title(f"{title}: each episode's latent distance to its goal at its end state",
                  loc="left", fontsize=10, color=INK_HEX, pad=20)
     _caption(fig, ["n: episodes, pooled over the seeds with goal_latent_dist. The end state: the "
-                   "episode's last row's last state, as in end_distance."] + notes)
+                   "episode's last row's last state, as in end_distance. Solid: each strip's "
+                   "arithmetic mean over all its episodes, succeeded and failed; on the log axis "
+                   "the rare very large values pull it up."] + notes)
     return fig
 
 
