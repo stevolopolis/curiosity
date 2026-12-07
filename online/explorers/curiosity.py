@@ -560,7 +560,8 @@ def _score_cem(
     (kwargs: its own, e.g. score_fn), with its horizon in model steps, and the config's
     reuse_actions. The horizon is in env steps, as the sub_planner's: a multiple of frameskip.
     A key the sub_planner lacks raises KeyError; another horizon, ValueError; so does an
-    execute_steps (policy.execute_steps) outside 1 to the horizon in model steps."""
+    execute_steps (policy.execute_steps) other than an int from 1 to the horizon in model
+    steps."""
     path = Path(__file__).resolve().parents[2] / "conf" / plan_cfg
     plan = OmegaConf.load(path).planner
     sub = OmegaConf.to_container(plan.sub_planner)
@@ -574,9 +575,9 @@ def _score_cem(
         raise ValueError(f"policy.cem.horizon: {sub['horizon']} env steps, not a multiple of "
                          f"frameskip ({frameskip})")
     sub["horizon"] //= frameskip  # env steps -> model steps, as GoalPolicy gets it
-    if not 1 <= execute_steps <= sub["horizon"]:
-        raise ValueError(f"policy.execute_steps: {execute_steps}, not 1 to the CEM's horizon in "
-                         f"model steps ({sub['horizon']})")
+    if type(execute_steps) is not int or not 1 <= execute_steps <= sub["horizon"]:
+        raise ValueError(f"policy.execute_steps: {execute_steps}, not an int from 1 to the CEM's "
+                         f"horizon in model steps ({sub['horizon']})")
     planner = cem_class(
         wm=wm,
         action_dim=action_dim,

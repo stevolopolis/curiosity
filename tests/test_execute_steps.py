@@ -10,7 +10,7 @@ and H:
   each chunk goes to a buffer of the last 5 that observe reads after it, as online_train.py's,
   so disagree_ensemble's and empowerment's rollouts start from real frames and empowerment
   plays its warm-up until observe fixes sigma^2;
-- k below 1 or above H is refused;
+- k below 1, above H or not an int is refused;
 - through online_train.py (never reset, max_action=50), k = 2 and H: only the planning rows are
   planned and hold cem_*, the rows' env actions, after the loop's arena clip, are each plan's
   first k steps and its path the agent's, and prederror's head estimates every row's transition
@@ -224,9 +224,9 @@ def test_a_jump_or_a_put_back_replans_at_the_next_chunk(name, k, at, replanned, 
     assert [c for c, _, _ in policy.calls] == (replanned if replans else kept)
 
 
-@pytest.mark.parametrize("k", [0, H + 1])
+@pytest.mark.parametrize("k", [0, H + 1, 2.5, "true"])
 @pytest.mark.parametrize("name", EXPLORERS)
-def test_k_outside_the_horizon_is_refused(name, k):
+def test_k_outside_the_horizon_or_not_an_int_is_refused(name, k):
     with pytest.raises(InstantiationException, match="policy.execute_steps") as error:
         _explorer(name, HORIZON, f"policy.execute_steps={k}")
     assert isinstance(error.value.__cause__, ValueError)
