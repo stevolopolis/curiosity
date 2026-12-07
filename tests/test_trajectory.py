@@ -772,6 +772,19 @@ def test_a_dir_keeps_one_config(tmp_path):
     assert OmegaConf.to_container(OmegaConf.load(tmp_path / "config.yaml")) == config
 
 
+def test_a_variant_dir_older_than_a_setting_takes_its_default(tmp_path):
+    """A variant dir written before `objective` was a setting: the eval adds to it under the
+    default objective, refuses another objective or seed, and leaves its config.yaml as it was."""
+    defaults = OmegaConf.load(Path(online_eval.__file__).parent / "conf/online/eval.yaml")
+    old = {k: defaults[k] for k in online_eval.VARIANT_KEYS if k != "objective"}
+    save_config(tmp_path / "config.yaml", old)
+    online_eval._save_variant(defaults, tmp_path)
+    for k, v in (("objective", {"alpha": 0}), ("seed", 101)):
+        with pytest.raises(ValueError, match="other settings"):
+            online_eval._save_variant(OmegaConf.merge(defaults, {k: v}), tmp_path)
+    assert OmegaConf.load(tmp_path / "config.yaml") == OmegaConf.create(old)
+
+
 @pytest.mark.parametrize("name", ["kick", "kick_per_task", "growing", "prederror", "eval"])
 def test_a_trajectory_replays_from_its_starts(request, name):
     if name == "eval":

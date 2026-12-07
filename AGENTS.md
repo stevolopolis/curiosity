@@ -61,9 +61,9 @@ and merged like any other change.
   `record_trajectory=true`. `step=backfill` adds `goal_latent_dist` to the run's eval files
   written without it, from a replay of their rows with their checkpoints. `variant=<name>` scores settings other than the defaults (`seed`,
   `plan_cfg`, `planner`, `objective`, `record_trajectory`) into `success/<name>/`, beside those
-  settings (`config.yaml`); other settings under the same name are refused. With `step=null` it
-  prints the run's table: successes and the mean margin per step, with a paired sign test
-  against step 0.
+  settings (`config.yaml`); other settings under the same name are refused, and a setting that an
+  older `config.yaml` lacks reads as the default. With `step=null` it prints the run's table:
+  successes and the mean margin per step, with a paired sign test against step 0.
 - `online/`: their plug-ins and helpers.
   - `explorers/`: the data-collection policies, a module each. Every explorer plays `warmup`
     (100) steps of contact first and learns from them as from its own rollouts.

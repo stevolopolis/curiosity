@@ -423,12 +423,13 @@ def add_columns(path, **columns):
     return path
 
 
-def save_config(path, config):
+def save_config(path, config, defaults=None):
     """Write an eval's settings (a dict) to path as yaml, or check them against the file there:
-    other settings raise ValueError, so one dir's results share one config."""
+    other settings raise ValueError, so one dir's results share one config. A key the file lacks
+    (a setting added after it was written) reads as its value in defaults."""
     path, config = Path(path), OmegaConf.create(config)
     if path.exists():
-        if OmegaConf.load(path) != config:
+        if OmegaConf.create({**(defaults or {}), **OmegaConf.load(path)}) != config:
             raise ValueError(f"{path} holds other settings than these")
         return
     path.parent.mkdir(parents=True, exist_ok=True)

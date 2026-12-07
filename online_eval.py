@@ -11,7 +11,8 @@ goal's up to its success; with record_trajectory the rows also hold CEM's candid
 file exists is skipped, so one SLURM array task per step can be requeued. An eval variant
 (`variant`: a name for settings other than the defaults, e.g. a CEM budget) writes under
 <run_dir>/success/<variant>/, beside its config.yaml, the settings it ran (seed, plan_cfg,
-planner, objective, record_trajectory); a variant whose config.yaml holds other settings fails.
+planner, objective, record_trajectory); a variant whose config.yaml holds other settings fails
+(a setting that an older dir's config.yaml lacks reads as the default).
 Without a variant, seed, plan_cfg, planner and objective must be conf/online/eval.yaml's
 (record_trajectory alone may change: it adds cem_* and changes no result). A new result of
 the default settings is also logged into the training's wandb run, while it trains or after: the
@@ -244,6 +245,14 @@ def _changed(cfg):
     return [k for k in ("seed", "plan_cfg", "planner", "objective") if cfg[k] != defaults[k]]
 
 
+def _save_variant(cfg, out):
+    """Write the variant's settings to out's config.yaml, or check them against the one there. A
+    setting that file lacks (its dir is older than the setting) reads as conf/online/eval.yaml's."""
+    defaults = OmegaConf.load(Path(__file__).resolve().parent / "conf" / "online" / "eval.yaml")
+    save_config(out / "config.yaml", {k: cfg[k] for k in VARIANT_KEYS},
+                {k: defaults[k] for k in VARIANT_KEYS})
+
+
 @hydra.main(config_path="conf/online", config_name="eval")
 def main(cfg: OmegaConf):
     run_dir = Path(cfg.run_dir)
@@ -258,7 +267,7 @@ def main(cfg: OmegaConf):
                          "variant=<name> for them")
     out = success_path(run_dir, 0, cfg.variant).parent
     if cfg.variant is not None:  # its settings, or a check against those its dir holds
-        save_config(out / "config.yaml", {k: cfg[k] for k in VARIANT_KEYS})
+        _save_variant(cfg, out)
     if cfg.step == "watch":
         _watch(cfg, run_dir, run_cfg)
     elif cfg.step is not None:
