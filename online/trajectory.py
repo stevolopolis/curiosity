@@ -98,13 +98,15 @@ The other cem_* fields hold the planned rows alone, in order: cem_*[j] is row
 flatnonzero(planned)[j]'s. cem_score_map holds the probe rows the policy acts on with CEM (an
 explorer's after its contact warm-up), whether or not CEM planned there: the last probe rows, so
 cem_score_map[j] is row m[len(m) - len(cem_score_map) + j]'s, m = flatnonzero(mapped); today
-these are the probe rows among the planned rows. cem_score_map_true and the cem_*_long fields
-hold those too, in order: cem_score_map_true[j] is row flatnonzero(mapped & planned)[j]'s, when
-no probe row falls in the warm-up. An older run maps every row the policy acts on with CEM
-(len(cem_score_map) > mapped.sum(), or no mapped): the table's last rows, so its
-cem_score_map[j] is row len(step) - len(cem_score_map) + j's. Training records them unless
-record_trajectory is off; the eval only with record_trajectory, and never cem_score_map,
-cem_score_first or the probe rows' fields. A file without a planned row (contact) has none.
+these are the probe rows among the planned rows. cem_score_map_true holds the same rows (a
+policy with a real score: not empowerment's or goal's). The cem_*_long fields hold the probe
+rows CEM planned, in order: cem_*_long[j] is row flatnonzero(mapped & planned)[j]'s. A run
+recorded before #105 maps every row the policy acts on with CEM: the table's last rows, so its
+cem_score_map[j] is row len(step) - len(cem_score_map) + j's (its maps outnumber its probe rows
+when its CEM rows do, as in every sweep's run; counts alone cannot tell a shorter run's format).
+Training records them unless record_trajectory is off; the eval only with record_trajectory,
+and never cem_score_map, cem_score_first or the probe rows' fields. A contact run's files have
+none.
 
 File fields:
 - held-out: latent_std and latent_erank (stages,) float32, per stage (online/prediction_eval.py's
