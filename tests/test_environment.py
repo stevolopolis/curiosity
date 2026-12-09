@@ -358,6 +358,18 @@ def test_broken_rotated_control_fails(tmp_path, break_it):
            r"\(0, 180\]\}, finite")
 
 
+def test_a_rotated_control_with_a_teleport_fails(tmp_path):
+    """validate refuses a world with both a rotated control and a teleport: the oracle goals'
+    sampler draws teleport pairs by a recipe that ignores the halves."""
+    teleport = OmegaConf.load(ENV_DIR / "square_teleport.yaml").setup.teleport
+
+    def _add_teleport(cfg, goals, heldout):
+        cfg.setup.teleport = teleport
+
+    _fails(tmp_path, SQUARE_ROTATED_CONTROL, _add_teleport,
+           r"setup: a rotated control and a teleport; a world has one")
+
+
 def _half_dropped(cfg, oracle):
     del oracle["stages"][0]["eval_tags"][0]["half"]
 

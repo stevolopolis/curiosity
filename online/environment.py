@@ -405,8 +405,11 @@ def _half(start, goal, moved, x):
 
 def _check_rotated_control(name, env_cfg):
     """The setup's rotated control is {x: px, amplitude: deg}, finite numbers, x between the
-    walls' inner faces and amplitude in (0, 180]."""
+    walls' inner faces and amplitude in (0, 180]; and the setup has no teleport, whose pairs
+    the oracle goals' sampler draws by a recipe that ignores the halves."""
     rule = env_cfg.setup.rotated_control
+    if env_cfg.setup.get("teleport") is not None:  # no world holds both: no half teleport pairs
+        raise ValueError(f"{name} setup: a rotated control and a teleport; a world has one")
     ok = isinstance(rule, Mapping) and set(rule) == ROTATED_CONTROL_FIELDS and all(
         isinstance(rule[k], (int, float)) and not isinstance(rule[k], bool)
         and math.isfinite(rule[k]) for k in ROTATED_CONTROL_FIELDS)

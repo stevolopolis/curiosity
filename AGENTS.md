@@ -335,7 +335,8 @@ oracle_short_goals: square.oracle_short.goals.json  # the same, reached within 2
   and distance > 0; a teleport for finite `marker` and `to`, the marker's square inside the
   walls, and every object landing at `to`, at any angle, inside the walls and clear of the
   marker; a rotated control for a finite x between the walls' inner faces and a finite
-  amplitude in (0, 180]. Per stage, it asks for:
+  amplitude in (0, 180], in a world without a teleport (the oracle goals' teleport pairs ignore
+  the halves). Per stage, it asks for:
   - at least one train pair in a stage with targets (one every `chunks_per_target` steps and
     at its change). A run with more targets than pairs repeats them, each pass in a new order
     (`stream_targets`); the policies that ignore targets play the same either way;
