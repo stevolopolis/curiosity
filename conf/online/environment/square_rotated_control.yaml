@@ -2,8 +2,9 @@
 # arena's midline (255.5 px, between the walls' inner faces at 7 and 504) at an env step's start,
 # the step's relative action turns by 60 deg x sin(4 phi), phi the block's angle (PushTEnv._target);
 # left of it the action is the agent's own. sin(4 phi): the square looks the same every 90 deg,
-# so the turn is a function of what the frame shows. The turn keeps the action's norm. Nothing
-# is drawn: the halves and the rule are hidden.
+# so the turn is a function of what the frame shows. The turn keeps the action's norm, and the
+# turned PD target is clipped into the arena (ARENA), so the agent stays inside the walls.
+# Nothing is drawn: the halves and the rule are hidden.
 # The goals and held-out segments are the collector's play from seeded random rests, by the
 # recipe (python -m online.collect square_rotated_control
 # conf/online/environment/square_rotated_control --train 200): 200 train and 150 eval pairs,

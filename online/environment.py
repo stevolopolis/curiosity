@@ -8,7 +8,7 @@ goal and held-out files beside it, in JSON. Its five parts, and a sixth, oracle_
   overlaps the marker's 30 x 30 px square moves to `to`, and the agent by the same vector; an
   optional rotated control, {x: px, amplitude: deg}: while the agent's x exceeds x at an env
   step's start, the step's relative action turns by amplitude x sin(4 phi), phi the first
-  block's angle; nothing is drawn;
+  block's angle, its PD target clipped into ARENA; nothing is drawn;
 - curriculum: changes to the world, each {at: <fraction of the run's steps>, change: <type>,
   object: <its index in setup.objects>, ...} (stage_world): grow attaches an equilateral triangle
   outward on a boundary edge of the object, the edge drawn by its `seed`; reshape rebuilds the
@@ -49,7 +49,7 @@ from shapely.geometry import MultiPoint, Point, Polygon, box
 from shapely.geometry.polygon import orient
 from shapely.ops import nearest_points, unary_union
 
-from env.pusht.pusht_env import block_polygons, marker_box, pymunk_to_shapely
+from env.pusht.pusht_env import ARENA, block_polygons, marker_box, pymunk_to_shapely
 from env.pusht.pusht_wrapper import PushTWrapper
 
 ENV_DIR = Path(__file__).resolve().parents[1] / "conf" / "online" / "environment"
@@ -68,7 +68,6 @@ TELEPORT_FIELDS = {"marker", "to"}
 ROTATED_CONTROL_FIELDS = {"x", "amplitude"}
 WALLS = (7.0, 504.0)  # inner faces of the arena walls, px
 WALL_WIDTH = 4.0  # the walls' thickness: segments at 5 and 506 px, of radius 2
-ARENA = (25.0, 487.0)  # agent-centre bounds: the walls less the agent's radius (15) and 3 px
 
 
 def load(env_cfg, part):
@@ -90,12 +89,14 @@ def write(path, data):
 
 
 def _float32(x):
-    """x with each number as the shortest decimal that reads back as the same float32; a bool or
-    an int (a tag's) as it is."""
+    """x with each number as the shortest decimal that reads back as the same float32; a bool, an
+    int or a str (a tag's) as it is."""
     if isinstance(x, dict):
         return {k: _float32(v) for k, v in x.items()}
     if isinstance(x, (bool, np.bool_)):
         return bool(x)
+    if isinstance(x, str):  # a half tag
+        return x
     if isinstance(x, (int, np.integer)):
         return int(x)
     if np.ndim(x):
@@ -406,8 +407,11 @@ def _half(start, goal, moved, x):
 
 def _check_rotated_control(name, env_cfg):
     """The setup's rotated control is {x: px, amplitude: deg}, finite numbers, x between the
-    walls' inner faces and amplitude in (0, 180]."""
+    walls' inner faces and amplitude in (0, 180]; and the setup has no teleport, whose pairs
+    the oracle goals' sampler draws by a recipe that ignores the halves."""
     rule = env_cfg.setup.rotated_control
+    if env_cfg.setup.get("teleport") is not None:  # no world holds both: no half teleport pairs
+        raise ValueError(f"{name} setup: a rotated control and a teleport; a world has one")
     ok = isinstance(rule, Mapping) and set(rule) == ROTATED_CONTROL_FIELDS and all(
         isinstance(rule[k], (int, float)) and not isinstance(rule[k], bool)
         and math.isfinite(rule[k]) for k in ROTATED_CONTROL_FIELDS)
