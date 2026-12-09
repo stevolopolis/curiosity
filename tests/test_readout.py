@@ -909,6 +909,13 @@ def test_an_alternating_run_names_its_phases(tmp_path):
     half = {**PREDERROR, "name": "prederror_contact", "explore_chunks": 25, "contact_chunks": 25}
     col = R._Column(str(_video_run(tmp_path / "half", _recorded(_table(4, 4)), policy=half)))
     assert col.warmup().endswith("explore 25, contact 25; head trains in both phases")
+    novelty = {**PREDERROR, "name": "novelty_contact50", "explore_chunks": 25,
+               "contact_chunks": 25}
+    col = R._Column(str(_video_run(tmp_path / "nov", _recorded(_table(4, 4)), policy=novelty)))
+    assert col.warmup().endswith("phases (loop steps, repeating): explore 25, contact 25")
+    assert col.no_call(0) == R.NO_CALL  # before the first call
+    late = [i for i in range(len(col.t["step"])) if col.t["step"][i] >= col.first_call]
+    assert col.no_call(late[0]) == "contact play, no exploration CEM"  # no #76 column
 
 
 def _with_sources(table):

@@ -868,6 +868,8 @@ class _Column:
         c, e = int(pol.contact_chunks), int(pol.explore_chunks)
         order = (f"contact {c}, explore {e}" if pol.get("contact_first", False)
                  else f"explore {e}, contact {c}")
+        if _parent(str(pol.name)) != "prederror":  # e.g. novelty_contact50: no head to train
+            return f"phases (loop steps, repeating): {order}"
         head = ("head trains in contact phases only" if pol.get("head_contact_only", False)
                 else "head trains in both phases")
         return f"phases (loop steps, repeating): {order}; {head}"
@@ -879,6 +881,10 @@ class _Column:
         first = self.first_call
         if first is None or self.t["step"][i] < first:
             return NO_CALL
+        if "explore_chunks" in self.cfg.policy and CONTACT_PLAY not in self.t:
+            # an alternating run without #76's column (novelty_contact50): after its first
+            # call, its explore chunks all call the CEM, so a row without one is a contact chunk
+            return "contact play, no exploration CEM"
         return "no CEM call: executed path"
 
     def kicked(self, i, j):
