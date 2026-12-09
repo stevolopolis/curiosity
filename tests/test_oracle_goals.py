@@ -520,6 +520,7 @@ def test_a_rotated_control_splits_the_short_set_in_halves(tmp_path, monkeypatch)
     assert C._kinds(1, False, False, True) == [{"moved": [0], "n": 75, "half": "left"},
                                                {"moved": [0], "n": 75, "half": "right"}]
     monkeypatch.setattr(C, "_attempt", _fake_attempt)
+    CEM.clear()  # square's first batch, from the same stream, shares this one's first pair
     cfg, world, _ = _world("square_rotated_control")
     x = world["rotated_control"]["x"]
     mpc, make, _ = C._planner(_model(tmp_path), 2)
