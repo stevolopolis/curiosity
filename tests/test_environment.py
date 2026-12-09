@@ -1,7 +1,8 @@
 """validate() on every environment yaml with conf/online/train.yaml's steps and
 chunks_per_target; and per check, a copy of square broken in that one part, which must fail it
 (of square_circle, for the check between objects; of square_circle_kick, for the kick's; of
-square with a teleport, for the teleport's).
+square with a teleport, for the teleport's; of square_rotated_control, for its rule's and its
+half tags').
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -23,6 +24,7 @@ RUN = OmegaConf.load(ENV_DIR.parent / "train.yaml")
 SQUARE = ENV_DIR / "square.yaml"
 SQUARE_CIRCLE = ENV_DIR / "square_circle.yaml"
 SQUARE_CIRCLE_KICK = ENV_DIR / "square_circle_kick.yaml"
+SQUARE_ROTATED_CONTROL = ENV_DIR / "square_rotated_control.yaml"
 
 
 @pytest.mark.parametrize("path", sorted(ENV_DIR.glob("*.yaml")), ids=lambda p: p.stem)
@@ -318,6 +320,90 @@ def test_square_with_a_teleport_meets_the_standard():
     cfg = OmegaConf.load(SQUARE)
     cfg.setup.teleport = {"marker": [429, 423], "to": [150, 160]}
     validate(cfg, RUN.steps, RUN.chunks_per_target)
+
+
+def _rule_without_amplitude(cfg, goals, heldout):
+    del cfg.setup.rotated_control.amplitude
+
+
+def _rule_unknown_field(cfg, goals, heldout):
+    cfg.setup.rotated_control.y = 255.5
+
+
+def _rule_not_a_number(cfg, goals, heldout):
+    cfg.setup.rotated_control.x = "midline"
+
+
+def _rule_past_a_wall(cfg, goals, heldout):
+    cfg.setup.rotated_control.x = 504.0  # the right wall's inner face
+
+
+def _rule_no_turn(cfg, goals, heldout):
+    cfg.setup.rotated_control.amplitude = 0
+
+
+def _rule_past_a_half_turn(cfg, goals, heldout):
+    cfg.setup.rotated_control.amplitude = 181
+
+
+@pytest.mark.parametrize(
+    "break_it",
+    [_rule_without_amplitude, _rule_unknown_field, _rule_not_a_number, _rule_past_a_wall,
+     _rule_no_turn, _rule_past_a_half_turn],
+    ids=lambda x: x.__name__.lstrip("_"),
+)
+def test_broken_rotated_control_fails(tmp_path, break_it):
+    _fails(tmp_path, SQUARE_ROTATED_CONTROL, break_it,
+           r"setup rotated_control: \{x: px between the walls' inner faces, amplitude: deg in "
+           r"\(0, 180\]\}, finite")
+
+
+def _half_dropped(cfg, oracle):
+    del oracle["stages"][0]["eval_tags"][0]["half"]
+
+
+def _half_flipped(cfg, oracle):
+    tag = oracle["stages"][0]["eval_tags"][0]
+    tag["half"] = {"left": "right", "right": "left"}[tag["half"]]
+
+
+def _half_straddling(cfg, oracle):
+    pair, tag = oracle["stages"][0]["eval"][0], oracle["stages"][0]["eval_tags"][0]
+    pair["goal"][0] = 256.0 if tag["half"] == "left" else 255.0  # the goal's agent across x
+
+
+def _half_none_straddling(cfg, oracle):
+    _half_straddling(cfg, oracle)
+    oracle["stages"][0]["eval_tags"][0]["half"] = None
+
+
+def _half_without_the_rule(cfg, oracle):
+    del cfg.setup.rotated_control
+
+
+@pytest.mark.parametrize(
+    "break_it",
+    [_half_dropped, _half_flipped, _half_straddling, _half_none_straddling,
+     _half_without_the_rule, None],  # None: the file whole passes
+    ids=lambda x: x.__name__.lstrip("_") if callable(x) else "whole",
+)
+def test_broken_half_tags_fail(tmp_path, break_it):
+    """validate asks each tag of square_rotated_control's short oracle goals for its pair's
+    half, the side of the control's x the agent and the block lie on at both ends, left or
+    right; a world without the rule, for no half."""
+    cfg = OmegaConf.load(SQUARE_ROTATED_CONTROL)
+    oracle = load(cfg, "oracle_short_goals")
+    assert {tag["half"] for tag in oracle["stages"][0]["eval_tags"]} == {"left", "right"}
+    path = tmp_path / "oracle.json"
+    cfg.oracle_short_goals = str(path)  # absolute: read in place of the file beside the yaml
+    if break_it is None:
+        path.write_text(json.dumps(oracle))
+        validate(cfg, RUN.steps, RUN.chunks_per_target)
+        return
+    break_it(cfg, oracle)
+    path.write_text(json.dumps(oracle))
+    with pytest.raises(ValueError, match="oracle_short_goals stage 0 eval_tags 0: .* half tag"):
+        validate(cfg, RUN.steps, RUN.chunks_per_target)
 
 
 def _fails(tmp_path, yaml, break_it, error):

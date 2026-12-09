@@ -297,6 +297,14 @@ oracle_short_goals: square.oracle_short.goals.json  # the same, reached within 2
   `to`, and that step's relative action acts from there. `PushTEnv._clear_contacts` runs it,
   which `PushTEnv.step` and the oracle's `sim_step` both call first. It is not a put-back: the
   loop's `jumped` stays false, and the world model trains on the jump.
+- A world may carry a rotated control, `setup.rotated_control: {x: <px>, amplitude: <deg>}`,
+  e.g. `square_rotated_control`'s `{x: 255.5, amplitude: 60}` (the arena's midline). While the
+  agent's x exceeds x at an env step's start, the step's relative action turns by amplitude x
+  sin(4 phi), phi the first block's angle (rad): a square looks the same every 90 deg, so the
+  turn is a function of what the frame shows. Left of x the action is the agent's own. The turn
+  keeps the action's norm, so `max_action` caps it as before; nothing is drawn.
+  `PushTEnv._target`, the step's PD target, applies it, and `PushTEnv.step` and the oracle's
+  `sim_step` both call it. The loop's arena clip acts on the action before the turn.
 - A state is the agent's xy, then x, y and angle per object, then the agent's velocity: 7
   numbers for one object, 10 for two, as the env's state. A grown object's pose is its body
   frame's, the setup object's own. The success check (`eval_state`) asks every object within
@@ -317,13 +325,15 @@ oracle_short_goals: square.oracle_short.goals.json  # the same, reached within 2
   "eval_tags": [...]}]}`, each pair as the goals
   file's, each tag `{"moved": [<the objects whose goal pose is not their start pose>],
   "teleport": <bool: the oracle reaches the goal with the world's teleport and, on 3 CEM
-  seeds, never without it>}`. The contact collector's
+  seeds, never without it>}`, and in a world with a rotated control `"half": "left" | "right"`,
+  the side of its x the agent and each moved object lie on at both ends. The contact collector's
   goals favour the contact arm; no policy draws these. `online_eval.py`'s goals under
   `goal_set=oracle_long` and `goal_set=oracle_short`.
 - `validate` asks each object for known fields (`shape`, `kick`) and a kick for p in (0, 1]
   and distance > 0; a teleport for finite `marker` and `to`, the marker's square inside the
   walls, and every object landing at `to`, at any angle, inside the walls and clear of the
-  marker. Per stage, it asks for:
+  marker; a rotated control for a finite x between the walls' inner faces and a finite
+  amplitude in (0, 180]. Per stage, it asks for:
   - at least one train pair in a stage with targets (one every `chunks_per_target` steps and
     at its change). A run with more targets than pairs repeats them, each pass in a new order
     (`stream_targets`); the policies that ignore targets play the same either way;
@@ -338,7 +348,8 @@ oracle_short_goals: square.oracle_short.goals.json  # the same, reached within 2
   - with `oracle_long_goals` or `oracle_short_goals`, the same of its eval pairs (>= 150,
     states, no train state, none
     trivial), a tag per pair: `moved` the objects whose goal pose differs from their start
-    pose, `teleport` a bool, true only in a world with a teleport; and the split over the sets
+    pose, `teleport` a bool, true only in a world with a teleport, `half` (a world with a
+    rotated control alone) the side the pair lies in, left or right; and the split over the sets
     of objects the pairs move (`oracle_split`: of two or more objects' pairs, 25 move every
     object and the others split evenly over the other sets).
 - Collect the goal pairs and held-out segments with the collector, then name the files under
@@ -389,6 +400,10 @@ oracle_short_goals: square.oracle_short.goals.json  # the same, reached within 2
   start (the start footprint) and at the goal (the goal footprint); and no pair moves two
   objects, the pairs split evenly over the objects (square_circle: 75 the square, 75 the
   circle). The shift, the turn and the teleport pairs' recipe are the long set's.
+  In a world with a rotated control (square_rotated_control), each kind splits over the halves,
+  left and right of its x (square_rotated_control: 75 and 75, kinds 0 and 1): a pair is drawn
+  again until the agent and each moved object lie on its half's side at both ends, the objects
+  40 px or more from x, so the turn is off or on for the whole pair.
 
   ```bash
   python -m online.collect_oracle_goals <name> --set oracle_long|oracle_short \
