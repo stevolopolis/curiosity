@@ -1,0 +1,13 @@
+# @package _global_
+# Novelty with DNS search (Hanqi, 2026-12-08): the novelty arm of explorers_capped_three_seeds
+# (adapting_10k, max_action 50) with its CEM replaced by DNS search, k 3, as dns50 uses.
+defaults:
+  - /experiment/explorers_capped_three_seeds/novelty
+  - _self_
+
+policy:
+  name: novelty_dns
+  cem:
+    dns_k: 3
+wandb:
+  group: codex-novelty-contact-dns

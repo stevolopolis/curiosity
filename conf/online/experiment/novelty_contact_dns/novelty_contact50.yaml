@@ -1,0 +1,14 @@
+# @package _global_
+# Novelty alternating with contact play, 25 chunks each (Hanqi, 2026-12-08), CEM search: the
+# novelty arm's recipe (adapting_10k, max_action 50 on explore chunks) with dns50's duty cycle.
+defaults:
+  - /experiment/explorers_capped_three_seeds/novelty
+  - override /policy: novelty_contact_hanqi
+  - _self_
+
+policy:
+  name: novelty_contact50
+  explore_chunks: 25
+  contact_chunks: 25
+wandb:
+  group: codex-novelty-contact-dns

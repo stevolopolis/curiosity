@@ -1,0 +1,11 @@
+# @package _global_
+# novelty_contact50 with DNS search, k 3 (Hanqi, 2026-12-08): dns50's duty cycle and search,
+# with novelty in place of the prediction-error head.
+defaults:
+  - /experiment/novelty_contact_dns/novelty_contact50
+  - _self_
+
+policy:
+  name: novelty_contact50_dns
+  cem:
+    dns_k: 3

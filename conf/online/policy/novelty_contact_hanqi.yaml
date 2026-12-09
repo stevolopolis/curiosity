@@ -1,0 +1,12 @@
+# novelty alternating its own play with contact play (online/novelty_hanqi.py)
+defaults:
+  - novelty                   # every novelty setting, the contact policy's included
+  - _self_
+
+_target_: online.novelty_hanqi.ContactNoveltyPolicy
+name: novelty_contact
+explore_chunks: 25            # chunks of novelty's own play (random draws, then CEM) per cycle
+contact_chunks: 25            # then chunks of contact play; counted across targets
+contact_first: false          # true: begin with contact, then exploration
+warmup: 0                     # the alternation replaces the warm-up
+# contact play ignores max_action: the cap binds explore chunks alone
