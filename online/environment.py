@@ -89,12 +89,14 @@ def write(path, data):
 
 
 def _float32(x):
-    """x with each number as the shortest decimal that reads back as the same float32; a bool or
-    an int (a tag's) as it is."""
+    """x with each number as the shortest decimal that reads back as the same float32; a bool, an
+    int or a str (a tag's) as it is."""
     if isinstance(x, dict):
         return {k: _float32(v) for k, v in x.items()}
     if isinstance(x, (bool, np.bool_)):
         return bool(x)
+    if isinstance(x, str):  # a half tag
+        return x
     if isinstance(x, (int, np.integer)):
         return int(x)
     if np.ndim(x):
