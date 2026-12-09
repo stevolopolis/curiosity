@@ -8,7 +8,7 @@ goal and held-out files beside it, in JSON. Its five parts, and a sixth, oracle_
   overlaps the marker's 30 x 30 px square moves to `to`, and the agent by the same vector; an
   optional rotated control, {x: px, amplitude: deg}: while the agent's x exceeds x at an env
   step's start, the step's relative action turns by amplitude x sin(4 phi), phi the first
-  block's angle; nothing is drawn;
+  block's angle, its PD target clipped into ARENA; nothing is drawn;
 - curriculum: changes to the world, each {at: <fraction of the run's steps>, change: <type>,
   object: <its index in setup.objects>, ...} (stage_world): grow attaches an equilateral triangle
   outward on a boundary edge of the object, the edge drawn by its `seed`; reshape rebuilds the
@@ -49,7 +49,7 @@ from shapely.geometry import MultiPoint, Point, Polygon, box
 from shapely.geometry.polygon import orient
 from shapely.ops import nearest_points, unary_union
 
-from env.pusht.pusht_env import block_polygons, marker_box, pymunk_to_shapely
+from env.pusht.pusht_env import ARENA, block_polygons, marker_box, pymunk_to_shapely
 from env.pusht.pusht_wrapper import PushTWrapper
 
 ENV_DIR = Path(__file__).resolve().parents[1] / "conf" / "online" / "environment"
@@ -68,7 +68,6 @@ TELEPORT_FIELDS = {"marker", "to"}
 ROTATED_CONTROL_FIELDS = {"x", "amplitude"}
 WALLS = (7.0, 504.0)  # inner faces of the arena walls, px
 WALL_WIDTH = 4.0  # the walls' thickness: segments at 5 and 506 px, of radius 2
-ARENA = (25.0, 487.0)  # agent-centre bounds: the walls less the agent's radius (15) and 3 px
 
 
 def load(env_cfg, part):

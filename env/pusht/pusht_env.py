@@ -57,6 +57,7 @@ When False::
 
 MARKER_SIZE = 30  # px, a teleport marker's side: the agent's diameter
 MARKER_COLOR = (0, 160, 60)  # a teleport marker's green, darker than the LightGreen target
+ARENA = (25.0, 487.0)  # agent-centre bounds: the walls less the agent's radius (15) and 3 px
 
 
 def marker_box(marker):
@@ -735,17 +736,19 @@ class PushTEnv(gym.Env):
         position + action x action_scale (relative; else action x action_scale alone). In a world
         with a rotated control ({x: px, amplitude: deg}), while the agent's x exceeds x, the
         relative displacement turns by amplitude x sin(4 phi), phi the first block's angle (rad),
-        so the turn repeats with a square's look every 90 deg; the turn keeps its norm. Both step
-        loops (_simulate; planning/oracle_hanqi.py's sim_step) call it after _clear_contacts."""
+        so the turn repeats with a square's look every 90 deg, and the turned target is clipped
+        into ARENA, so the agent stays inside the walls; the turn keeps the norm. Both step loops
+        (_simulate; planning/oracle_hanqi.py's sim_step) call it after _clear_contacts."""
         action = np.array(action) * self.action_scale
         if not self.relative:
             return action
         rule = self.rotated_control
-        if rule is not None and self.agent.position.x > rule["x"]:  # the right of the midline
-            theta = np.radians(rule["amplitude"]) * np.sin(4 * self.blocks[0].angle)
-            c, s = np.cos(theta), np.sin(theta)
-            action = np.array([c * action[0] - s * action[1], s * action[0] + c * action[1]])
-        return self.agent.position + action
+        if rule is None or self.agent.position.x <= rule["x"]:  # no turn: the agent's own
+            return self.agent.position + action
+        theta = np.radians(rule["amplitude"]) * np.sin(4 * self.blocks[0].angle)
+        c, s = np.cos(theta), np.sin(theta)
+        turned = np.array([c * action[0] - s * action[1], s * action[0] + c * action[1]])
+        return np.clip(self.agent.position + turned, *ARENA)  # keep the turned target inside
 
     def _draw_kicks(self, n_steps):
         """At an env step's start, draw a kick for each block whose object has a kick, {p,

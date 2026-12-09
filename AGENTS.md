@@ -302,9 +302,11 @@ oracle_short_goals: square.oracle_short.goals.json  # the same, reached within 2
   agent's x exceeds x at an env step's start, the step's relative action turns by amplitude x
   sin(4 phi), phi the first block's angle (rad): a square looks the same every 90 deg, so the
   turn is a function of what the frame shows. Left of x the action is the agent's own. The turn
-  keeps the action's norm, so `max_action` caps it as before; nothing is drawn.
-  `PushTEnv._target`, the step's PD target, applies it, and `PushTEnv.step` and the oracle's
-  `sim_step` both call it. The loop's arena clip acts on the action before the turn.
+  keeps the action's norm, so `max_action` caps it as before; nothing is drawn. The turned PD
+  target is clipped into ARENA (the loop's `clip_to_arena` acts on the action before the turn),
+  so the agent stays inside the walls; the trajectory stores the action the policy commanded.
+  `PushTEnv._target`, the step's PD target, applies both, and `PushTEnv.step` and the oracle's
+  `sim_step` both call it.
 - A state is the agent's xy, then x, y and angle per object, then the agent's velocity: 7
   numbers for one object, 10 for two, as the env's state. A grown object's pose is its body
   frame's, the setup object's own. The success check (`eval_state`) asks every object within
