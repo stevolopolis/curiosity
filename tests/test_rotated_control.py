@@ -119,26 +119,6 @@ def test_right_of_x_the_turned_target_is_clipped_into_the_arena():
                           np.asarray(env.agent.position + left * env.action_scale))
 
 
-@pytest.mark.parametrize("name", ["square", "square_teleport"])
-def test_a_world_without_the_rule_keeps_its_pd_target(name):
-    """In a world without a rotated control, _target (env.step's and the oracle's sim_step's PD
-    target) is the old code's three lines bit for bit: the agent's position + action x
-    action_scale, unclipped past ARENA."""
-    env = PushTWrapper(with_velocity=True)
-    env.update_env(stage_world(OmegaConf.load(ENV_DIR / f"{name}.yaml"), 0))
-    rng, past = np.random.default_rng(0), 0
-    for _ in range(200):
-        env.prepare(0, _state(rng.uniform(*ARENA, 2), [256, 256], rng.uniform(-np.pi, np.pi)))
-        action = rng.uniform(-0.6, 0.6, 2).astype(np.float32)
-        old = np.array(action) * env.action_scale
-        if env.relative:
-            old = env.agent.position + old
-        assert np.array_equal(np.asarray(env._target(action)), np.asarray(old))
-        old = np.asarray(old)
-        past += not ((ARENA[0] <= old) & (old <= ARENA[1])).all()
-    assert past > 10  # targets past ARENA stand unclipped
-
-
 START = _state([300, 230], [360, 300], 0.3)  # the agent right of x, by the turned block
 PLANS = np.stack([[[0.3, 0.35]] * STEPS,  # push the block
                   [[-0.3, 0.1]] * STEPS,  # cross x leftward: the turn ends on the way
@@ -172,3 +152,28 @@ def test_env_copies_turn_as_the_env_does():
         assert np.array_equal(got, real[1:, [0, 1, 5, 6]])  # the agent's xy and velocity
         bare = _play(_world(None), START, plan)
         assert np.abs(got - bare[1:, [0, 1, 5, 6]]).max() > 5  # the turn acted
+
+
+@pytest.mark.parametrize("name", ["square", "square_teleport"])
+def test_a_world_without_the_rule_keeps_its_pd_target(name):
+    """In a world without a rotated control, _target (env.step's PD target) is the old code's
+    three lines bit for bit: the agent's position + action x action_scale, unclipped past ARENA;
+    and the oracle's sim_step, which calls it, gives env.step's states."""
+    world = stage_world(OmegaConf.load(ENV_DIR / f"{name}.yaml"), 0)
+    env = PushTWrapper(with_velocity=True)
+    env.update_env(world)
+    rng, past = np.random.default_rng(0), 0
+    for _ in range(200):
+        env.prepare(0, _state(rng.uniform(*ARENA, 2), [256, 256], rng.uniform(-np.pi, np.pi)))
+        action = rng.uniform(-0.6, 0.6, 2).astype(np.float32)
+        old = np.array(action) * env.action_scale
+        if env.relative:
+            old = env.agent.position + old
+        assert np.array_equal(np.asarray(env._target(action)), np.asarray(old))
+        old = np.asarray(old)
+        past += not ((ARENA[0] <= old) & (old <= ARENA[1])).all()
+    assert past > 10  # targets past ARENA stand unclipped
+    _init_sim(*SPEC)
+    sims = simulate((world, 0, START, np.zeros((0, 2), np.float32), PLANS, 1, None))
+    for plan, sim in zip(PLANS, sims):
+        assert np.array_equal(sim, _play(env, START, plan))
