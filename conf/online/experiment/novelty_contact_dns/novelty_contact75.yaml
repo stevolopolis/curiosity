@@ -1,0 +1,11 @@
+# @package _global_
+# novelty_contact50 with 75% contact (Hanqi, 2026-12-09): 25 novelty chunks, then 75 contact
+# chunks. Seed 0 of contact50 beat contact on square (86.8 vs 81.6) but not on square_circle
+# (29.2 vs 36.3); this tests whether more contact closes square_circle and keeps square.
+defaults:
+  - /experiment/novelty_contact_dns/novelty_contact50
+  - _self_
+
+policy:
+  name: novelty_contact75
+  contact_chunks: 75
