@@ -403,6 +403,7 @@ class PushTEnv(gym.Env):
     ):
         self.objects = [{"shape": shape}]  # per block: {shape[, kick], grown (body frame)}
         self.teleport = None  # {marker: [x, y], to: [x, y]} px (update_env), or None
+        self.rotated_control = None  # {x: px, amplitude: deg} (update_env), or None
         self.color = color
         self.agent_color = agent_color
         self.goal_color_override = goal_color
@@ -537,9 +538,7 @@ class PushTEnv(gym.Env):
         self.kicks = np.zeros((len(self.blocks), 2))
         n_steps = self.sim_hz // self.control_hz
         if action is not None:
-            action = np.array(action) * self.action_scale
-            if self.relative:
-                action = self.agent.position + action
+            action = self._target(action)
             self.latest_action = action
             drives = self._draw_kicks(n_steps)  # draw this step's kicks from the last's contacts
             for i in range(n_steps):
@@ -731,6 +730,23 @@ class PushTEnv(gym.Env):
                     self.space.reindex_shapes_for_body(body)
                 return
 
+    def _target(self, action):
+        """An env step's PD target for the action (env units), as the step starts: the agent's
+        position + action x action_scale (relative; else action x action_scale alone). In a world
+        with a rotated control ({x: px, amplitude: deg}), while the agent's x exceeds x, the
+        relative displacement turns by amplitude x sin(4 phi), phi the first block's angle (rad),
+        so the turn repeats with a square's look every 90 deg; the turn keeps its norm. Both step
+        loops (_simulate; planning/oracle_hanqi.py's sim_step) call it after _clear_contacts."""
+        action = np.array(action) * self.action_scale
+        if not self.relative:
+            return action
+        rule = self.rotated_control
+        if rule is not None and self.agent.position.x > rule["x"]:  # the right of the midline
+            theta = np.radians(rule["amplitude"]) * np.sin(4 * self.blocks[0].angle)
+            c, s = np.cos(theta), np.sin(theta)
+            action = np.array([c * action[0] - s * action[1], s * action[0] + c * action[1]])
+        return self.agent.position + action
+
     def _draw_kicks(self, n_steps):
         """At an env step's start, draw a kick for each block whose object has a kick, {p,
         distance}, and that the agent touched in the last env step (after a reset, at the start
@@ -810,13 +826,14 @@ class PushTEnv(gym.Env):
 
     def _snapshot(self):
         """What a copy of this env (_restore) needs to run on from where it stands: its world
-        (the objects, the teleport and colours), the goal pose it renders, each body's pose and
-        velocities (the agent's, then each block's), the kick RNG's state and the last step's
-        contacts the next kick draws from. pymunk's contact cache is left out."""
+        (the objects, the teleport, the rotated control and colours), the goal pose it renders,
+        each body's pose and velocities (the agent's, then each block's), the kick RNG's state and
+        the last step's contacts the next kick draws from. pymunk's contact cache is left out."""
         bodies = [self.agent, *self.blocks]
         return {
             "world": {"objects": copy.deepcopy(self.objects),
-                      "teleport": copy.deepcopy(self.teleport), "color": self.color,
+                      "teleport": copy.deepcopy(self.teleport),
+                      "rotated_control": copy.deepcopy(self.rotated_control), "color": self.color,
                       "agent_color": self.agent_color, "goal_color": self.goal_color_override},
             "goal_pose": np.array(self.goal_pose),
             "bodies": [(b.angle, tuple(b.position), tuple(b.velocity), b.angular_velocity)
@@ -831,6 +848,7 @@ class PushTEnv(gym.Env):
         world = snapshot["world"]
         self.objects = copy.deepcopy(world["objects"])
         self.teleport = copy.deepcopy(world["teleport"])
+        self.rotated_control = copy.deepcopy(world["rotated_control"])
         self.color, self.agent_color = world["color"], world["agent_color"]
         self.goal_color_override = world["goal_color"]
         self._build()

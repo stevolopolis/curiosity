@@ -49,6 +49,7 @@ class PushTWrapper(PushTEnv):
         if 'objects' in env_info:  # one {shape[, kick], grown} per block, from stage_world
             self.objects = [dict(o) for o in env_info['objects']]
             self.teleport = env_info.get('teleport')  # {marker, to} px, or None: the world's own
+            self.rotated_control = env_info.get('rotated_control')  # {x, amplitude}, or None
         if 'color' in env_info:
             self.color = env_info['color']
         if 'agent_color' in env_info:

@@ -1,0 +1,29 @@
+# square with a hidden turned control: one square block, and while the agent's x exceeds the
+# arena's midline (255.5 px, between the walls' inner faces at 7 and 504) at an env step's start,
+# the step's relative action turns by 60 deg x sin(4 phi), phi the block's angle (PushTEnv._target);
+# left of it the action is the agent's own. sin(4 phi): the square looks the same every 90 deg,
+# so the turn is a function of what the frame shows. The turn keeps the action's norm. Nothing
+# is drawn: the halves and the rule are hidden.
+# The goals and held-out segments are the collector's play from seeded random rests, by the
+# recipe (python -m online.collect square_rotated_control
+# conf/online/environment/square_rotated_control --train 200): 200 train and 150 eval pairs,
+# 100 segments. The oracle held-out set is online.collect_oracle_hanqi's at its defaults. The
+# short oracle goals (online.collect_oracle_goals --set oracle_short) are 75 left and 75 right
+# pairs: the agent and the block on one side of the midline at both ends, the block's centre
+# 40 px or more from it, so the turn is off or on for the whole pair (tag `half`).
+name: square_rotated_control
+setup:                        # the world at step 0
+  objects: [{shape: square}]
+  rotated_control:            # right of x (px), the action turns by amplitude (deg) x sin(4 phi)
+    x: 255.5
+    amplitude: 60
+curriculum: []                # changes to the world at fractions of `steps`; none yet
+collector: contact            # the heuristic policy (conf/online/policy/) that collects its
+                              # goal pairs and held-out segments (online/collect.py)
+recipe:                       # online/collect.py's play; the held-out segments are 25 steps
+  warmup: 50                  # env steps played from a random rest to a start
+  pair_steps: 25              # env steps from a pair's start to its goal
+goals: square_rotated_control.goals.json      # per stage: (start, goal) state pairs, train / eval
+heldout: square_rotated_control.heldout.json  # per stage: segments, a start state and env actions
+oracle_short_goals: square_rotated_control.oracle_short.goals.json  # eval pairs the oracle
+                                                                    # reaches in 25 env steps
