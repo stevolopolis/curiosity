@@ -578,7 +578,7 @@ def _scoremap_figure(arms, env, steps):
     fig.suptitle(env, color=INK_HEX, fontsize=12, x=0.01, ha="left")
     rows = 1 + max(len(c) for c in families.values())
     blank = plt.Line2D([], [], lw=0)
-    entries = []  # a column per family, its name on top: the legend fills column by column
+    entries = []  # pad each family to a column, its name on top: the legend fills by column
     for family, curves_ in families.items():
         column = [(blank, family)] + [(c, c.get_label()) for c in curves_]
         entries += column + [(blank, "")] * (rows - len(column))
