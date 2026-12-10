@@ -450,16 +450,18 @@ def figure(out, args):
     print(f"wrote {out}.png")
 
 
-def score_map_windows(run_dir):
+def _score_map_windows(run_dir):
     """A run's score-map accuracy per probe window: the windows' last loop steps (windows,), and
     per metric (MAP_METRICS) the mean of its probe rows' values (_map_errors), (windows,)."""
     run_dir = Path(run_dir)
-    probe = OmegaConf.load(run_dir / ".hydra" / "config.yaml").probe
+    cfg = OmegaConf.load(run_dir / ".hydra" / "config.yaml")
+    probe = cfg.probe
     horizon = OmegaConf.load(run_dir / "cem.yaml").horizon  # the model steps a map's plans run
     steps, pred, true = _paired_maps(load(run_dir))
     errors = _map_errors(pred, true, horizon)
     window = (steps - 1) // probe.every
     windows, rows = np.unique(window, return_counts=True)
+    assert windows.tolist() == list(range(cfg.steps // probe.every)), f"{run_dir}: a window lacks"
     assert (rows == probe.rows).all(), f"{run_dir}: windows of {rows} probe rows, not {probe.rows}"
     means = {k: np.array([v[window == w].mean() for w in windows]) for k, v in errors.items()}
     return (windows + 1) * probe.every, means
@@ -477,6 +479,7 @@ def _paired_maps(t):
     assert np.array_equal(rows[np.minimum(j, len(rows) - 1)], at), "a true map's row has no map"
     pred, true = pred[j].astype(np.float64), true.astype(np.float64)
     assert np.array_equal(np.isnan(pred), np.isnan(true)), "the paired maps' NaN cells differ"
+    assert not (np.isinf(pred).any() or np.isinf(true).any()), "a map overflows float16"
     return t["step"][at], pred, true
 
 
@@ -495,7 +498,7 @@ def _map_errors(pred, true, horizon):
 def scoremap(out, args):
     """The score-map accuracy figure of the arguments (<arm>:<env>=<run dir>, an arm's dirs its
     seeds; one environment, one family of FAMILIES) to out (.png), its values to out's .json."""
-    runs, envs = {}, set()
+    runs, envs, lengths = {}, set(), set()
     for arg in args:
         key, _, path = arg.partition("=")
         arm, _, name = key.partition(":")
@@ -504,15 +507,17 @@ def scoremap(out, args):
         assert int(cfg.seed) not in runs.get(arm, {}), f"{arm}: two runs of seed {cfg.seed}"
         runs.setdefault(arm, {})[int(cfg.seed)] = path
         envs.add(name)
+        lengths.add(int(cfg.steps))
     assert all(any(arm in arms for arms in FAMILIES.values()) for arm in runs), "add to FAMILIES"
     families = {f for f, arms in FAMILIES.items() for arm in runs if arm in arms}
-    assert len(envs) == len(families) == 1, f"one env, one family: {envs}, {families}"
-    (env,), (family,) = envs, families
+    assert len(envs) == len(families) == len(lengths) == 1, (
+        f"one env, one family, one run length: {envs}, {families}, {lengths}")
+    (env,), (family,), (steps,) = envs, families, lengths
     fig, axes = plt.subplots(2, 1, figsize=(3.6, 6.2), sharex=True, layout="constrained")
     fig.set_facecolor(SURFACE)
     values = {"env": env, "family": family, "arms": {}}
     for arm, seeds in runs.items():
-        windows = [score_map_windows(seeds[s]) for s in sorted(seeds)]
+        windows = [_score_map_windows(seeds[s]) for s in sorted(seeds)]
         x, n = windows[0][0], len(seeds)
         assert all(np.array_equal(w[0], x) for w in windows), f"{arm}: seeds with other windows"
         colour = CATEGORICAL[FAMILIES[family].index(arm)]
@@ -529,7 +534,6 @@ def scoremap(out, args):
             drawn[metric] = {"mean": mean.tolist(), "std": None if std is None else std.tolist(),
                              "per_seed": y.tolist()}
         values["arms"][arm] = drawn
-    steps = int(cfg.steps)
     for ax, metric in zip(axes, MAP_METRICS):
         _style(ax, steps)
         ax.set_xlim(-steps / 40, steps * 41 / 40)

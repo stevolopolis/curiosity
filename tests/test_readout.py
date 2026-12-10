@@ -596,8 +596,9 @@ def test_score_maps_pair_with_true_maps_by_row(tmp_path, every_cem_row):
     save_trajectory(run, rows[:20])
     save_trajectory(run, rows[20:])
     (run / ".hydra").mkdir()
-    OmegaConf.save({"probe": {"every": 10, "rows": 2}}, run / ".hydra" / "config.yaml")
+    OmegaConf.save({"steps": 40, "probe": {"every": 10, "rows": 2}},
+                   run / ".hydra" / "config.yaml")
     OmegaConf.save({"horizon": 5}, run / "cem.yaml")
-    x, errors = R.score_map_windows(run)
+    x, errors = R._score_map_windows(run)
     assert x.tolist() == [10, 20, 30, 40]
     assert errors["gap"].tolist() == [0.0] * 4 and errors["distance"].tolist() == [0.0] * 4
