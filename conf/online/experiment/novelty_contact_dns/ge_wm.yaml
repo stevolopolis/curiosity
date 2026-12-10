@@ -1,0 +1,13 @@
+# @package _global_
+# novelty_contact75's cycle (25 explore / 75 contact chunks) with a planner-in-the-loop explore
+# phase (Hanqi, 2026-12-10; online/explore_hanqi.py): goals=frontier, frontier_space=wm, go_chunks=15.
+defaults:
+  - /experiment/novelty_contact_dns/novelty_contact75
+  - override /policy: goal_phase_hanqi
+  - _self_
+
+policy:
+  name: ge_wm
+  goals: frontier
+  frontier_space: wm
+  go_chunks: 15

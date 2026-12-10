@@ -1,0 +1,15 @@
+# novelty_contact's cycle with an explore phase that plans toward goals (online/explore_hanqi.py)
+defaults:
+  - novelty_contact_hanqi     # the cycle, the novelty CEM and the contact policy
+  - _self_
+
+_target_: online.explore_hanqi.GoalPhasePolicy
+name: goal_phase
+goals: frontier               # local: self-made goals near the current state; frontier: Go-Explore
+go_chunks: 15                 # chunks planned toward one goal at most (the eval allows 20)
+radius: 100.0                 # local goals: one object moved up to this many px,
+max_turn_deg: 45.0            #   turned up to this many degrees,
+agent_radius: -70.0           #   the agent within 70 px of its centre (as the random-goal eval)
+movers: 1
+top_n: 10                     # frontier goals: drawn from the top_n most novel memory states
+frontier_space: wm            # wm: the world model's latent; dino: frozen DINOv2 patch grid
