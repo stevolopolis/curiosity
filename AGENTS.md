@@ -154,6 +154,9 @@ and merged like any other change.
     to the frame alone) and `--chart distance` below; `--part k/n` renders a part, for
     parallel jobs, and a run's parts join into one video. An eval gives each goal a fixed slot,
     its replan limit's states, so evals rendered apart stay in sync.
+  - `scoremap`: whether an explorer's world model predicts what it tracks: per probe window,
+    the gap between its predicted and true score maps per model step, and the distance between
+    their best cells; a curve per arm of one family in one environment, its seeds in a band.
 - `planning/`:
   - `adajepa.py`: `AdaJEPATrainer`, the test-time update. Each `finetune` call builds a fresh
     optimizer, unless `persistent_optimizer` keeps one across calls until `reset()`.
