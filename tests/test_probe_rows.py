@@ -7,7 +7,7 @@ cem_score_first_true; _ScorePolicy._real in online/explorers/curiosity.py).
 - Under a perfect world model, whose rollout of a plan is the real path's tokens (the plan run
   in the env, its frames encoded), the true map is the predicted map, NaN where it is NaN, and
   the executed first step's real score is its predicted one, for the arms whose score reads the
-  tokens alone: novelty, disagree (from real frames before the current one too)
+  tokens alone: novelty, disagree_wm_lr (from real frames before the current one too)
   and novelty_disagree (NGU's factor away from 1).
 - prederror's true map is the actual log one-step error of each real transition on the visual
   dims, from the real frames before it, summed over the plan's steps. Its predictor gives its
@@ -16,7 +16,7 @@ cem_score_first_true; _ScorePolicy._real in online/explorers/curiosity.py).
 - A CEM of more than LONG_HORIZON model steps stores its candidates' first LONG_HORIZON.
 - The recorder scores both maps on a probe row alone, at a chunk start CEM plans and at one
   that only maps (no CEM call) alike; every record equals that of a run whose every step is a probe
-  row, but for a probe row's fields and the extended candidates: prederror, disagree
+  row, but for a probe row's fields and the extended candidates: prederror, disagree_wm_lr
   and novelty.
 The world model is test_score_map's tiny VWorldModel on the CPU, its frames pooled to 8 x 8 by
 the transform; the map is 5 x 5 cells, so the copies run few plans.

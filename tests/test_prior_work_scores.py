@@ -1,6 +1,6 @@
 """The explorers' scores in their prior work's forms (online/explorers/curiosity.py, novelty.py,
 ngu.py).
-- prederror's target and disagree's variance read the visual dims alone: an offset on
+- prederror's target and disagree_wm_lr's variance read the visual dims alone: an offset on
   the predictions' proprio dims leaves them as they were; one on the visual dims does not.
 - novelty's bonus is URLB's APT, log(1 + the mean distance to the k nearest latents), on
   points on a line, where Proto-RL's k-th distance differs.
