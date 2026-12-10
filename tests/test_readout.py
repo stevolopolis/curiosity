@@ -29,7 +29,7 @@
    check's tests each failed episode fails, by the symmetric rule (a square's angle folded); in
    two objects, a position test per object and no circle angle; the end-state figure's mean
    line per column, over all its episodes; each episode's latent distance to its goal at its end
-   state, green where the eval succeeded.
+   state, green where the eval succeeded; the three figures' titles.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -624,7 +624,7 @@ def test_results_attribute_each_failed_episode_at_its_end_state(tmp_path):
     causes = {k: v.tolist() for k, v in R._causes(e, world).items()}
     assert causes == {0: [True, False, False, False], ("angle", 0): [False, True, False, False],
                       "agent": [False, False, True, False], "jointly": [False, False, False, True]}
-    fig = R._end_distance({"a": e}, ["a"], world, "t", [])
+    fig = R._end_distance({"a": e}, ["a"], world, [])
     ax = fig.axes[0]  # the position errors' axis: the four 0 px errors on its floor
     ys = np.concatenate([c.get_offsets()[:, 1] for c in ax.collections
                          if isinstance(c, PathCollection)])  # the dots, not the dashed lines
@@ -646,8 +646,7 @@ def test_results_end_state_means_sit_at_each_columns_mean():
     e = {0: np.array([1.0, 2, 3, 1000]), "agent": np.array([4.0, 8, 12, 16]),
          ("angle", 0): np.array([0.0, 10, 20, 30]), "success": np.array([True, False, False,
                                                                            False])}
-    fig = R._end_distance({"a": e, "b": e}, ["a", "b"], [{"shape": "square", "grown": []}],
-                          "t", [])
+    fig = R._end_distance({"a": e, "b": e}, ["a", "b"], [{"shape": "square", "grown": []}], [])
     left, right = fig.axes
     assert _solid(left) == [(251.5, -0.45, 0.45), (10.0, 0.55, 1.45),
                             (251.5, 3.55, 4.45), (10.0, 4.55, 5.45)]
@@ -662,7 +661,7 @@ def test_results_end_state_positions_sit_on_a_fixed_floor_of_a_tenth_px():
     e = {0: np.array([0.0, 0.05, 0.5, 50]), "agent": np.array([0.0, 0.01, 0.02, 0.03]),
          ("angle", 0): np.array([0.0, 10, 20, 30]), "success": np.array([True, False, False,
                                                                            False])}
-    fig = R._end_distance({"a": e}, ["a"], [{"shape": "square", "grown": []}], "t", [])
+    fig = R._end_distance({"a": e}, ["a"], [{"shape": "square", "grown": []}], [])
     left = fig.axes[0]
     assert np.allclose(left.get_ylim(), (0.1, 100))
     ys = np.concatenate([c.get_offsets()[:, 1] for c in left.collections
@@ -707,10 +706,10 @@ def test_results_two_objects_test_each_objects_position_and_no_circle_angle(tmp_
     one = lambda i: [j == i for j in range(5)]  # noqa: E731  the failure i alone
     assert causes == {0: one(1), 1: one(0), ("angle", 0): one(2), "agent": one(3),
                       "jointly": one(4)}
-    ax = R._end_distance({"a": e}, ["a"], world, "t", []).axes[0]
+    ax = R._end_distance({"a": e}, ["a"], world, []).axes[0]
     assert [t.get_text() for t in ax.get_xticklabels(minor=True)] == ["square", "circle",
                                                                       "agent", "angle"]
-    ax = R._failure_causes({"a": e}, ["a"], world, "t", []).axes[0]
+    ax = R._failure_causes({"a": e}, ["a"], world, []).axes[0]
     assert [t.get_text() for t in ax.get_legend().get_texts()] == [
         "square position ≥ 20 px", "circle position ≥ 20 px", "square angle ≥ 20°",
         "agent position ≥ 20 px"]
@@ -749,7 +748,7 @@ def test_results_end_latent_means_sit_at_each_strips_mean():
     success's alone: 1)."""
     latent = {"a": (np.array([1.0, 2, 3, 1000]), np.array([True, False, False, False])),
               "b": (np.array([10.0, 20, 30, 40]), np.array([True, True, False, False]))}
-    ax = R._end_latent(latent, ["a", "b"], "t", []).axes[0]
+    ax = R._end_latent(latent, ["a", "b"], []).axes[0]
     assert _solid(ax) == [(251.5, -0.45, 0.45), (25.0, 0.55, 1.45)]
     assert "mean (all episodes)" in [t.get_text() for t in ax.get_legend().get_texts()]
 
@@ -757,3 +756,16 @@ def test_results_end_latent_means_sit_at_each_strips_mean():
 def test_scaled_frames_keep_even_sides():
     (half,) = R._scaled([np.zeros((101, 64, 3), np.uint8)], 0.5)
     assert half.shape == (50, 32, 3)  # even sides, for yuv420p
+
+
+def test_results_figures_carry_their_titles():
+    e = {0: np.array([1.0, 30]), "agent": np.array([4.0, 8]), ("angle", 0): np.array([0.0, 30]),
+         "success": np.array([True, False])}
+    world = [{"shape": "square", "grown": []}]
+    latent = {"a": (np.array([1.0, 2]), np.array([True, False]))}
+    figs = [R._failure_causes({"a": e}, ["a"], world, []),
+            R._end_distance({"a": e}, ["a"], world, []), R._end_latent(latent, ["a"], [])]
+    assert [f.axes[0].get_title(loc="left") for f in figs] == [
+        "Failure causes", "End-state errors", "End-state latent distance"]
+    for f in figs:
+        R.plt.close(f)
