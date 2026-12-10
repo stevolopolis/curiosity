@@ -120,7 +120,7 @@ from online.environment import AGENT_RADIUS, ENV_DIR, block_polygons, stage, sta
 from online.trajectory import heldout_means, load, load_steps  # noqa: E402
 
 ORDER = ["contact", "prederror", "disagree", "novelty", "goal",
-         "empowerment"]  # a policy's colour: CATEGORICAL at its index, in every figure
+         "empowerment", "random"]  # a policy's colour: CATEGORICAL at its index, in every figure
 CATEGORICAL = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6",
                "#e34948"]  # the dataviz reference palette's slots, in order
 SURFACE, INK_HEX, MUTED_HEX, GRID, AXIS = "#fcfcfb", "#0b0b0b", "#898781", "#e1e0d9", "#c3c2b7"
