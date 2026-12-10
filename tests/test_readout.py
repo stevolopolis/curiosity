@@ -290,10 +290,11 @@ def test_each_panel_names_its_policy_families(tmp_path, monkeypatch):
 
 
 def test_titles_name_the_figure_its_columns_and_panels(tmp_path, monkeypatch):
-    """The figure's title, Exploration runs; a column's, its environment above its top panel's;
-    a panel's, its row's, a contact row's by its object's shape, a split's with its group (the
-    first standard arms, the others variants). With the success row alone, on evals of a named
-    goal set: MPC success, oracle-short goals, the column's goal count left out."""
+    """The figure's title, Exploration runs; a column's, its environment above its top panel's,
+    below the figure's; a panel's, its row's, a contact row's by its object's shape, a split's
+    with its group (the first standard arms, the others variants). With the success row alone,
+    on evals of a named goal set: MPC success, oracle-short goals, the column's goal count left
+    out, though a _panel wrapper reads the full name off the top panel (the long-plan's)."""
     run = _run(tmp_path / "run")
     figs = []
     monkeypatch.setattr(R.plt, "close", figs.append)
@@ -304,16 +305,28 @@ def test_titles_name_the_figure_its_columns_and_panels(tmp_path, monkeypatch):
     assert [ax.get_title(loc="left") for ax in figs[-1].axes] == (
         ["MPC success", "Held-out prediction error"]
         + [f"{row}, {group}" for row in rows for group in ("standard arms", "variants")])
+    points = R.curves(run)  # read under every row, as a success-row caller reads them
+    monkeypatch.setattr(R, "curves", lambda _: points)
     monkeypatch.setattr(R, "METRICS", {"success": R.METRICS["success"]})
+    seen, draw = [], R._panel
+
+    def panel(ax, *args):  # read the column's name as the long-plan's suite.py does
+        seen.append(ax.get_title(loc="left"))
+        return draw(ax, *args)
+
+    monkeypatch.setattr(R, "_panel", panel)
     (run / "success" / "config.yaml").write_text("goal_set: oracle_short\n")
     R.figure(tmp_path / "short", [f"contact:square_growing: teleport goals (2 of 4)={run}"])
     assert [t.get_text() for t in figs[-1].texts] == ["MPC success, oracle-short goals"]
+    assert seen == ["square_growing: teleport goals (2 of 4)"]
     for fig, name in zip(figs, ["square_growing", "square_growing: teleport goals"]):
         ax, renderer = fig.axes[0], fig.canvas.get_renderer()
         (column,) = [t for t in ax.texts if t.get_text() == name]
         title = column.xycoords  # the artist it sits on
         assert title.get_text() == "MPC success"
-        assert column.get_window_extent(renderer).y0 > title.get_window_extent(renderer).y1
+        box = column.get_window_extent(renderer)
+        assert title.get_window_extent(renderer).y1 < box.y0
+        assert box.y1 < fig.texts[0].get_window_extent(renderer).y0  # below the figure's title
 
 
 def _drawn(ax):

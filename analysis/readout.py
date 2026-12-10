@@ -30,8 +30,8 @@ load and load_steps. Two groups, a subcommand each.
 
    The figure's title, top left, is Exploration runs; with the success row alone (a caller's
    METRICS), MPC success, then the evals' goal set if they name one (success/config.yaml's
-   goal_set): MPC success, oracle-short goals. A column's title is its environment, less a goal
-   count " (k of n)", which its y-label gives. A panel's title is its row's (TITLES), a contact
+   goal_set): MPC success, oracle-short goals. A column's title is its environment, less a
+   trailing goal count " (k of n)". A panel's title is its row's (TITLES), a contact
    row's by its object's shape (Square contact).
 
    Several dirs of one <policy>:<env> are seeds of one curve: the line is their mean, in a band
@@ -472,8 +472,8 @@ def figure(out, args):
         assert cfg.environment.get("heldout") == entry["cfg"].environment.get("heldout"), (
             f"{value}: another held-out file than {name}'s first dir")
         ns |= {len(t["success"]) for t in load_steps(Path(value) / "success").values()}
-        if (Path(value) / "success" / "config.yaml").is_file():  # evals of a named goal set
-            goals.add(OmegaConf.load(Path(value) / "success" / "config.yaml").goal_set)
+        if (Path(value) / "success" / "config.yaml").is_file():  # read the evals' goal set
+            goals.add(OmegaConf.load(Path(value) / "success" / "config.yaml").get("goal_set"))
     assert len(ns) == 1, f"the success files and oracles score different numbers of goals: {ns}"
     (n,) = ns
     for policy in {p for entry in envs.values() for p in entry["runs"]} if splits else ():
@@ -486,11 +486,13 @@ def figure(out, args):
                              gridspec_kw={"height_ratios": heights})
     fig.set_facecolor(SURFACE)
     ylabels, ends, spans = {}, [], []  # a row's panels in its first column; curve ends; texts
-    title = "Exploration runs" if len(METRICS) > 1 else ", ".join(  # a success row alone: its goals
-        [TITLES["success"]] + [f"{g.replace('_', '-')} goals" for g in sorted(goals)])
-    fig.suptitle(title, x=0, ha="left", color=INK_HEX, fontsize=12)
+    heading = "Exploration runs" if len(METRICS) > 1 else ", ".join(  # name a success row's goals
+        [TITLES["success"]] + [f"{g.replace('_', '-')} goals" for g in sorted(goals - {None})])
+    fig.suptitle(heading, x=0, ha="left", color=INK_HEX, fontsize=12)
     for col, (name, entry) in zip(axes.T, envs.items()):
-        col[0].set_title(name, color=INK_HEX, fontsize=10, loc="left", pad=16)  # read by wrappers
+        column = re.sub(r" \(\d+ of \d+\)$", "", name)  # drop a trailing goal count
+        col[0].set_title(name if entry["note"] is None else column, color=INK_HEX, fontsize=10,
+                         loc="left", pad=16)  # keep the full name while _panel wrappers read it
         if entry["note"] is not None:  # nothing to draw yet
             for ax in col:
                 ax.set_axis_off()
@@ -516,17 +518,16 @@ def figure(out, args):
                 levels["oracle"] = entry["oracle"]
             ends.append((ax, cfg.steps, *_panel(ax, metric, runs, levels, cfg, group)))
             text = TITLES[metric]
-            if metric.startswith("contact"):  # by the object's shape, capitalized
+            if metric.startswith("contact"):  # name the object by its shape, capitalized
                 shape = _objects(cfg, int(metric[-1]) - 1)
                 text = text.format(shape[:1].upper() + shape[1:])
-            if group is not None:  # a split's panel: its group
+            if group is not None:  # add a split's group
                 text += ", standard arms" if group == splits[0] else ", variants"
             head = ax.set_title(text, color=INK_HEX, fontsize=9, loc="left",
-                                pad=16 if ax.get_legend() else 4)  # above the levels' legend
-            if ax is col[0]:  # the column's title above its top panel's, less a goal count
-                ax.annotate(re.sub(r" \(\d+ of \d+\)$", "", name), (0, 1), xycoords=head,
-                            xytext=(0, 4), textcoords="offset points", color=INK_HEX,
-                            fontsize=10)
+                                pad=16 if ax.get_legend() else 4)  # clear the levels' legend
+            if ax is col[0]:  # put the column's title above its top panel's
+                ax.annotate(column, (0, 1), xycoords=head, xytext=(0, 4),
+                            textcoords="offset points", color=INK_HEX, fontsize=10)
             ylabels.setdefault(metric, panels[metric])
             bottom = ax
         bottom.set_xlabel("step", color=MUTED_HEX, fontsize=9)
