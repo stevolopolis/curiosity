@@ -21,7 +21,11 @@
    frame's step alone, so parts rendered apart match the whole's frames bit for bit; a goal the
    eval counts as success shows the badge in all its frames, a failed one in none;
 3. an eval's latent distance to its goal on a third plot, per state of the goal's slot;
-4. --scale's frames keep even sides.
+4. --scale's frames keep even sides;
+5. the score-map accuracy: a map against itself has no gap and no distance; the gap is per
+   model step over the cells both maps hold, the distance between the maps' best cells, px; a
+   run's maps pair with its true maps by row, whether it maps every CEM row (before #105) or
+   its probe rows alone.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -34,7 +38,8 @@ from matplotlib.collections import PolyCollection
 
 from analysis import readout as R
 from online.environment import ENV_DIR, stage_world
-from online.trajectory import save_config, save_heldout, save_success, save_trajectory
+from online.trajectory import (SCORE_MAP_CELLS, probe_row, save_config, save_heldout,
+                               save_success, save_trajectory)
 
 STEPS, HELD = (0, 200, 400), {0: (0.10, 0.50), 200: (0.20, 0.60), 400: (0.30, 0.70)}  # stage0, 1
 FS = 5  # env steps per row
@@ -543,3 +548,56 @@ def test_an_evals_latent_distance_draws_on_a_third_plot(tmp_path, monkeypatch):
 def test_scaled_frames_keep_even_sides():
     (half,) = R._scaled([np.zeros((101, 64, 3), np.uint8)], 0.5)
     assert half.shape == (50, 32, 3)  # even sides, for yuv420p
+
+
+def _map(rng):
+    """A score map of SCORE_MAP_CELLS a side: uniform in [0, 1), its first row NaN (cells outside
+    the plans' reach, ahead of every finite cell in nanargmax's order)."""
+    m = rng.uniform(0, 1, (SCORE_MAP_CELLS, SCORE_MAP_CELLS))
+    m[0] = np.nan
+    return m
+
+
+def test_a_score_map_against_itself_has_no_gap_and_no_distance():
+    rng = np.random.default_rng(0)
+    pred = np.stack([_map(rng) for _ in range(3)])
+    errors = R._map_errors(pred, pred.copy(), 5)
+    assert errors["gap"].tolist() == [0.0] * 3 and errors["distance"].tolist() == [0.0] * 3
+
+
+def test_the_gap_is_per_model_step_and_the_distance_between_best_cells_in_px():
+    """true = pred + 2.5 per cell, but pred - 2.5 at pred's best cell, (3, 4), so true's best
+    is (6, 8): over T = 5 model steps a gap of 0.5; best cells 5 cells apart, 5 x 12.8 = 64 px."""
+    pred = _map(np.random.default_rng(0))
+    pred[3, 4], pred[6, 8] = 10, 9
+    true = pred + 2.5
+    true[3, 4] = 7.5
+    errors = R._map_errors(pred[None], true[None], 5)
+    assert np.allclose(errors["gap"], [0.5]) and np.allclose(errors["distance"], [64.0])
+
+
+@pytest.mark.parametrize("every_cem_row", [True, False])
+def test_score_maps_pair_with_true_maps_by_row(tmp_path, every_cem_row):
+    """40 loop steps over two files, probe rows the last 2 of every 10, CEM from step 4. A run
+    recorded before #105 maps every CEM row, one after it the probe rows alone; the true maps
+    hold the probe rows. Each step's map is its own (a NaN row, a peak, its level), the same in
+    both fields: paired by row, every probe window has no gap and no distance."""
+    rows = []
+    for s in range(1, 41):
+        m = np.full((SCORE_MAP_CELLS, SCORE_MAP_CELLS), float(s))
+        m[s % SCORE_MAP_CELLS], m[(s + 7) % 37, (3 * s) % 40] = np.nan, s + 100
+        row = {"step": s, "mapped": probe_row(s, 10, 2)}
+        if s >= 4 and (every_cem_row or row["mapped"]):
+            row["cem_score_map"] = m
+        if row["mapped"]:
+            row["cem_score_map_true"] = m
+        rows.append(row)
+    run = tmp_path / "run"
+    save_trajectory(run, rows[:20])
+    save_trajectory(run, rows[20:])
+    (run / ".hydra").mkdir()
+    OmegaConf.save({"probe": {"every": 10, "rows": 2}}, run / ".hydra" / "config.yaml")
+    OmegaConf.save({"horizon": 5}, run / "cem.yaml")
+    x, errors = R.score_map_windows(run)
+    assert x.tolist() == [10, 20, 30, 40]
+    assert errors["gap"].tolist() == [0.0] * 4 and errors["distance"].tolist() == [0.0] * 4
