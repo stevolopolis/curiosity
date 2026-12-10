@@ -12,7 +12,8 @@
    count; with --split, rows 3-6 draw a panel per split, 1/k of the row's height, of its policies
    alone on one y-range, the row's y-label and note at the middle of its panels, and a policy in
    no split fails; each panel's compact legend names the families it draws, an entry each by
-   its first word in its base colour, a policy of another hue its own;
+   its first word in its base colour, a policy of another hue its own; the figure, each column
+   and each panel have their titles;
 2. the video, one run's or one eval's: each frame from its row: a run's loop steps a frame per
    env step; an eval's goals back to back, each in a fixed slot of its max_iter's
    states, holding its last row's end past it, so two evals rendered apart align frame by
@@ -214,7 +215,8 @@ def test_seeds_draw_their_mean_in_a_min_max_band(tmp_path, monkeypatch):
     args = [f"contact:square_growing={run}" for run in seeds] + [f"novelty:square_growing={one}"]
     R.figure(tmp_path / "seeds", args)
     success, heldout, mean, std, contact1, contact2 = figs[-1].axes
-    assert [t.get_text() for t in success.texts] == ["grow", "2 (n=3)", "3 (n=1)"]
+    assert [t.get_text() for t in success.texts] == ["grow", "square_growing", "2 (n=3)",
+                                                     "3 (n=1)"]  # the change, column, ends
     assert _means(success) == [([0], [1]), ([200, 400], [3, 2])]  # contact: the seeds' mean
     assert _bands(success) == [{0: (1, 1)}, {200: (2, 4), 400: (1, 4)}]  # min, max; novelty none
     assert _means(heldout) == [([0], [0.1]), ([200, 400], [1.2, 1.4])]
@@ -285,6 +287,33 @@ def test_each_panel_names_its_policy_families(tmp_path, monkeypatch):
         (legend,) = [a for a in ax.artists if isinstance(a, Legend)]
         assert [t.get_text() for t in legend.get_texts()] == names
         assert [h.get_color() for h in legend.get_lines()] == [colours[n] for n in names]
+
+
+def test_titles_name_the_figure_its_columns_and_panels(tmp_path, monkeypatch):
+    """The figure's title, Exploration runs; a column's, its environment above its top panel's;
+    a panel's, its row's, a contact row's by its object's shape, a split's with its group (the
+    first standard arms, the others variants). With the success row alone, on evals of a named
+    goal set: MPC success, oracle-short goals, the column's goal count left out."""
+    run = _run(tmp_path / "run")
+    figs = []
+    monkeypatch.setattr(R.plt, "close", figs.append)
+    args = [f"contact:square_growing={run}", f"novelty_recent:square_growing={run}"]
+    R.figure(tmp_path / "titles", args + ["--split", "contact", "--split", "novelty_recent"])
+    rows = ["Movement mean", "Movement std", "Square contact", "Circle contact"]
+    assert [t.get_text() for t in figs[-1].texts] == ["Exploration runs"]
+    assert [ax.get_title(loc="left") for ax in figs[-1].axes] == (
+        ["MPC success", "Held-out prediction error"]
+        + [f"{row}, {group}" for row in rows for group in ("standard arms", "variants")])
+    monkeypatch.setattr(R, "METRICS", {"success": R.METRICS["success"]})
+    (run / "success" / "config.yaml").write_text("goal_set: oracle_short\n")
+    R.figure(tmp_path / "short", [f"contact:square_growing: teleport goals (2 of 4)={run}"])
+    assert [t.get_text() for t in figs[-1].texts] == ["MPC success, oracle-short goals"]
+    for fig, name in zip(figs, ["square_growing", "square_growing: teleport goals"]):
+        ax, renderer = fig.axes[0], fig.canvas.get_renderer()
+        (column,) = [t for t in ax.texts if t.get_text() == name]
+        title = column.xycoords  # the artist it sits on
+        assert title.get_text() == "MPC success"
+        assert column.get_window_extent(renderer).y0 > title.get_window_extent(renderer).y1
 
 
 def _drawn(ax):

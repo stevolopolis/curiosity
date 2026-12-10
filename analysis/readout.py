@@ -8,13 +8,13 @@ load and load_steps. Two groups, a subcommand each.
       segments: heldout/step<k>.npz's mean of the stage (online/trajectory.py's heldout_means:
       the mean over the segments of each one's mean over its rows; a file converted from an old
       heldout.jsonl, its stage_z_visual_loss), from the held-out file the runs' config names
-      (`environment.heldout`, above the panel);
+      (`environment.heldout`);
    3. and 4. the agent's movement per env step, in pixels: per window, the mean and the std
       (ddof=0) of ‖Δ(x, y)‖, the distance the agent moves in an env step, from the rows' states
       (state[:2]; a row holds the state before its first action, then one per env step), never
       the commanded actions, which the env's PD control covers only in part;
    5. and 6. the agent's contact ratio with object 1 and with object 2 (the objects as the
-      environment lists them, named above the panels): per window, the fraction of its env
+      environment lists them, named in the panels' titles): per window, the fraction of its env
       steps in which the agent touches the object. An env step touches object k when the row's
       contacts[e, 0, k] is not NaN: pymunk reported a contact point between the agent and
       object k in one of the step's physics substeps. One object leaves row 6 blank.
@@ -27,6 +27,12 @@ load and load_steps. Two groups, a subcommand each.
    checkpoint at the change scores the new one. The suite's changes (e.g. 2500, 5000, 7500 of
    10,000 steps) fall on window ends, so no window plays two stages. Each curve's last value is
    labelled at its end, in row 1 with its seed count n, e.g. 54 (n=3).
+
+   The figure's title, top left, is Exploration runs; with the success row alone (a caller's
+   METRICS), MPC success, then the evals' goal set if they name one (success/config.yaml's
+   goal_set): MPC success, oracle-short goals. A column's title is its environment, less a goal
+   count " (k of n)", which its y-label gives. A panel's title is its row's (TITLES), a contact
+   row's by its object's shape (Square contact).
 
    Several dirs of one <policy>:<env> are seeds of one curve: the line is their mean, in a band
    from their min to their max (light, in the curve's colour; none for one seed), at each point
@@ -57,7 +63,8 @@ load and load_steps. Two groups, a subcommand each.
    splits, each of those rows draws as k panels, 1/k of its height each, a split's policies
    alone in each, on the y-range of all; rows 1-2 keep every policy. Each policy drawn sits in
    exactly one split; a split may name a policy an environment lacks. A row's y-label, and
-   the one-object note, span its panels.
+   the one-object note, span its panels. A split's panel title adds its group: the first
+   split's standard arms, the others' variants (Movement mean, variants).
 
 2. video: one run's or one eval's video (a policy in an environment), a frame per env step,
    --scale times the full size. The input is a run dir (its trajectory/) or an eval's success
@@ -112,6 +119,7 @@ usage (repo root, ts env):
 """
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -147,6 +155,9 @@ METRICS = {"success": "MPC success\n(successes of {n} eval goals)",
            "movement_std": "agent movement per env step, std\n(pixels, ‖Δ(x, y)‖)",
            "contact1": "contact ratio, object 1\n(env steps touching it, per window)",
            "contact2": "contact ratio, object 2\n(env steps touching it, per window)"}
+TITLES = {"success": "MPC success", "heldout": "Held-out prediction error",
+          "movement_mean": "Movement mean", "movement_std": "Movement std",
+          "contact1": "{} contact", "contact2": "{} contact"}  # a panel's, by its row
 FORMATS = {"success": "{:.0f}", "heldout": "{:.3g}", "movement_mean": "{:.1f}",
            "movement_std": "{:.1f}", "contact1": "{:.2f}", "contact2": "{:.2f}"}
 LEVELS = {"released": ("released model (step 0)", dict(color=MUTED_HEX, lw=0.75, ls=(0, (1, 2)))),
@@ -434,7 +445,7 @@ def figure(out, args):
     """The suite figure of the arguments (<kind>:<env>=<value> and --split, see the docstring)
     to <out>.png."""
     a = _figure_args(args)
-    envs, ns, splits = {}, set(), a.split
+    envs, ns, goals, splits = {}, set(), set(), a.split
     for arg in a.args:
         key, _, value = arg.partition("=")
         kind, _, name = key.partition(":")
@@ -461,6 +472,8 @@ def figure(out, args):
         assert cfg.environment.get("heldout") == entry["cfg"].environment.get("heldout"), (
             f"{value}: another held-out file than {name}'s first dir")
         ns |= {len(t["success"]) for t in load_steps(Path(value) / "success").values()}
+        if (Path(value) / "success" / "config.yaml").is_file():  # evals of a named goal set
+            goals.add(OmegaConf.load(Path(value) / "success" / "config.yaml").goal_set)
     assert len(ns) == 1, f"the success files and oracles score different numbers of goals: {ns}"
     (n,) = ns
     for policy in {p for entry in envs.values() for p in entry["runs"]} if splits else ():
@@ -473,8 +486,11 @@ def figure(out, args):
                              gridspec_kw={"height_ratios": heights})
     fig.set_facecolor(SURFACE)
     ylabels, ends, spans = {}, [], []  # a row's panels in its first column; curve ends; texts
+    title = "Exploration runs" if len(METRICS) > 1 else ", ".join(  # a success row alone: its goals
+        [TITLES["success"]] + [f"{g.replace('_', '-')} goals" for g in sorted(goals)])
+    fig.suptitle(title, x=0, ha="left", color=INK_HEX, fontsize=12)
     for col, (name, entry) in zip(axes.T, envs.items()):
-        col[0].set_title(name, color=INK_HEX, fontsize=10, loc="left", pad=16)
+        col[0].set_title(name, color=INK_HEX, fontsize=10, loc="left", pad=16)  # read by wrappers
         if entry["note"] is not None:  # nothing to draw yet
             for ax in col:
                 ax.set_axis_off()
@@ -499,13 +515,18 @@ def figure(out, args):
             if metric == "success":
                 levels["oracle"] = entry["oracle"]
             ends.append((ax, cfg.steps, *_panel(ax, metric, runs, levels, cfg, group)))
-            if metric == "heldout" and cfg.environment.get("heldout"):
-                ax.set_title(f"on {cfg.environment.heldout}", color=MUTED_HEX, fontsize=7.5,
-                             loc="left", pad=16)
-            elif metric.startswith("contact") and first:
-                k = int(metric[-1])  # the object's number
-                ax.set_title(f"object {k}: {_objects(cfg, k - 1)}", color=MUTED_HEX,
-                             fontsize=7.5, loc="left", pad=4)
+            text = TITLES[metric]
+            if metric.startswith("contact"):  # by the object's shape, capitalized
+                shape = _objects(cfg, int(metric[-1]) - 1)
+                text = text.format(shape[:1].upper() + shape[1:])
+            if group is not None:  # a split's panel: its group
+                text += ", standard arms" if group == splits[0] else ", variants"
+            head = ax.set_title(text, color=INK_HEX, fontsize=9, loc="left",
+                                pad=16 if ax.get_legend() else 4)  # above the levels' legend
+            if ax is col[0]:  # the column's title above its top panel's, less a goal count
+                ax.annotate(re.sub(r" \(\d+ of \d+\)$", "", name), (0, 1), xycoords=head,
+                            xytext=(0, 4), textcoords="offset points", color=INK_HEX,
+                            fontsize=10)
             ylabels.setdefault(metric, panels[metric])
             bottom = ax
         bottom.set_xlabel("step", color=MUTED_HEX, fontsize=9)
