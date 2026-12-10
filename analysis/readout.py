@@ -89,21 +89,26 @@ load and load_steps. Three groups, a subcommand each.
    writes the k-th of n near-equal frame ranges alone, for parallel jobs; ffmpeg's concat demuxer
    joins the parts' MP4s.
 
-3. scoremap: how well an explorer's world model predicts what it tracks, `<out .png>`: the arms
-   of one family (FAMILIES) in one environment, two panels against the loop step, from each
+3. scoremap: how well an explorer's world model predicts what it tracks, `<out .png>`: every
+   arm given in one environment, two panels side by side against the loop step, from each
    probe row's cem_score_map (pred: the score the model predicts for the held-action plan ending
    in each cell) and cem_score_map_true (true: the same plans run in env copies, scored on the
    real frames), paired by row as online/trajectory.py indexes them, before #105 or after:
-   1. the gap: the mean, over the cells where both maps are finite, of |pred - true| / T, T the
-      run's exploration CEM horizon (cem.yaml), the model steps each map sums its score over:
-      a score per model step;
-   2. the best-cell distance, px: between the centres of pred's and true's best cells (each
-      map's np.nanargmax, as the score-map videos' white square), a cell 512 / 40 = 12.8 px.
+   1. left, log y: the gap, the mean, over the cells where both maps are finite, of
+      |pred - true| / T, T the run's exploration CEM horizon (cem.yaml), the model steps each
+      map sums its score over: a score per model step, in each family's own units;
+   2. right, linear y: the best-cell distance, px: between the centres of pred's and true's best
+      cells (each map's np.nanargmax, as the score-map videos' white square), a cell 512 / 40 =
+      12.8 px.
    Per run, the mean over each probe window's rows (the probe.rows of every probe.every loop
    steps), at the window's last loop step; per arm, its seeds' mean in a band of ±1 std (ddof=1;
-   none for one seed). An arm keeps its colour in every scoremap figure (FAMILIES). <out>.json,
-   beside the png, holds the values drawn: per arm, x, n, the seeds and runs, and per metric the
-   mean, the std and each seed's window means.
+   none for one seed), on the log axis clipped below at the axis' floor (the decade under the
+   lowest mean). An arm keeps one style in every scoremap figure (ARM_STYLES): its family's hue,
+   the suite figure's colour of the family's policy (FAMILY_HUES), the family's standard arm in
+   it and each variant in a lighter or darker shade, with a line and marker of its own. The
+   legend below gives a column per family. <out>.json, beside the png, holds the values drawn:
+   per arm, x, n, the seeds and runs, and per metric the mean, the std and each seed's window
+   means.
 
 usage (repo root, ts env):
   python analysis/readout.py figure <out> [<policy>:<env>=<run dir> ...]
@@ -154,13 +159,23 @@ LEVELS = {"released": ("released model (step 0)", dict(color=MUTED_HEX, lw=0.75,
           "oracle": ("oracle: the eval's MPC with the simulator as the model",
                      dict(color=INK_HEX, lw=0.6, ls=(0, (5, 3))))}  # a level's label, style
 WINDOW = 100  # loop steps per point of the movement and contact rows
-FAMILIES = {  # scoremap's families; an arm's colour: CATEGORICAL at its index in its family
-    "prederror": ["prederror", "prederror_plan20_do5", "prederror_plan20_do20",
-                  "prederror_no_action", "prederror_recent_mix", "prederror_no_action_recent_mix"],
-    "disagree": ["disagree_ensemble_p2e_lr", "disagree_ensemble_p2e_lr_plan20_do5",
-                 "disagree_ensemble_p2e_lr_plan20_do20", "disagree_ensemble"],
-    "novelty": ["novelty_urlb", "novelty_prederror", "novelty_disagree"]}
-MAP_METRICS = {"gap": "score-map gap per model step\n(mean over cells of |pred − true| / T)",
+FAMILY_HUES = {"prederror": "prederror", "disagree": "disagree_ensemble",
+               "novelty": "novelty"}  # scoremap's families: the ORDER policy giving each its hue
+ARM_STYLES = {  # scoremap's arms: family, shade (< 0 darker, > 0 lighter), line, marker
+    "prederror": ("prederror", 0, "-", "o"),
+    "prederror_no_action": ("prederror", -0.3, "-", "s"),
+    "prederror_recent_mix": ("prederror", 0.25, "--", "^"),
+    "prederror_no_action_recent_mix": ("prederror", -0.6, "--", "v"),
+    "prederror_plan20_do5": ("prederror", 0.45, ":", "D"),
+    "prederror_plan20_do20": ("prederror", -0.45, ":", "X"),
+    "disagree_ensemble_p2e_lr": ("disagree", 0, "-", "o"),
+    "disagree_ensemble": ("disagree", 0, "--", "s"),
+    "disagree_ensemble_p2e_lr_plan20_do5": ("disagree", 0.45, ":", "D"),
+    "disagree_ensemble_p2e_lr_plan20_do20": ("disagree", -0.45, ":", "X"),
+    "novelty_urlb": ("novelty", 0, "-", "P"),
+    "novelty_prederror": ("novelty", 0.35, "-.", "d"),
+    "novelty_disagree": ("novelty", -0.45, "-.", "*")}
+MAP_METRICS = {"gap": "score-map gap per model step, log\n(mean over cells of |pred − true| / T)",
                "distance": "best-cell distance, px\n(pred's best cell to true's)"}
 
 FPS, CRF = 25, 28  # frames a second; the MP4's default quality (--crf)
@@ -497,7 +512,7 @@ def _map_errors(pred, true, horizon):
 
 def scoremap(out, args):
     """The score-map accuracy figure of the arguments (<arm>:<env>=<run dir>, an arm's dirs its
-    seeds; one environment, one family of FAMILIES) to out (.png), its values to out's .json."""
+    seeds; one environment) to out (.png), its values to out's .json."""
     runs, envs, lengths = {}, set(), set()
     for arg in args:
         key, _, path = arg.partition("=")
@@ -505,50 +520,80 @@ def scoremap(out, args):
         cfg = OmegaConf.load(Path(path) / ".hydra" / "config.yaml")
         assert cfg.environment.name == name, f"{path}: a run of {cfg.environment.name}"
         assert int(cfg.seed) not in runs.get(arm, {}), f"{arm}: two runs of seed {cfg.seed}"
+        assert arm in ARM_STYLES, f"{arm}: add it to ARM_STYLES"
         runs.setdefault(arm, {})[int(cfg.seed)] = path
         envs.add(name)
         lengths.add(int(cfg.steps))
-    assert all(any(arm in arms for arms in FAMILIES.values()) for arm in runs), "add to FAMILIES"
-    families = {f for f, arms in FAMILIES.items() for arm in runs if arm in arms}
-    assert len(envs) == len(families) == len(lengths) == 1, (
-        f"one env, one family, one run length: {envs}, {families}, {lengths}")
-    (env,), (family,), (steps,) = envs, families, lengths
-    fig, axes = plt.subplots(2, 1, figsize=(3.6, 6.2), sharex=True, layout="constrained")
-    fig.set_facecolor(SURFACE)
-    values = {"env": env, "family": family, "arms": {}}
+    assert len(envs) == len(lengths) == 1, f"one env, one run length: {envs}, {lengths}"
+    (env,), (steps,) = envs, lengths
+    values = {"env": env, "arms": {}}
     for arm, seeds in runs.items():
         windows = [_score_map_windows(seeds[s]) for s in sorted(seeds)]
         x, n = windows[0][0], len(seeds)
         assert all(np.array_equal(w[0], x) for w in windows), f"{arm}: seeds with other windows"
-        colour = CATEGORICAL[FAMILIES[family].index(arm)]
         drawn = {"x": x.tolist(), "n": n, "seeds": sorted(seeds),
                  "runs": [str(seeds[s]) for s in sorted(seeds)]}
-        for ax, metric in zip(axes, MAP_METRICS):
+        for metric in MAP_METRICS:
             y = np.array([w[1][metric] for w in windows])  # (seeds, windows)
-            mean = y.mean(0)
-            ax.plot(x, mean, color=colour, lw=1.4, marker="o", ms=3,
-                    label=f"{arm} (n={n})" if metric == "gap" else None)
-            std = y.std(0, ddof=1) if n > 1 else None
-            if n > 1:  # shade ±1 std of the seeds
-                ax.fill_between(x, mean - std, mean + std, color=colour, alpha=0.15, lw=0)
-            drawn[metric] = {"mean": mean.tolist(), "std": None if std is None else std.tolist(),
+            drawn[metric] = {"mean": y.mean(0).tolist(),
+                             "std": y.std(0, ddof=1).tolist() if n > 1 else None,
                              "per_seed": y.tolist()}
         values["arms"][arm] = drawn
-    for ax, metric in zip(axes, MAP_METRICS):
-        _style(ax, steps)
-        ax.set_xlim(-steps / 40, steps * 41 / 40)
-        ax.set_ylim(bottom=0)
-        ax.tick_params(labelsize=9)
-        ax.set_ylabel(MAP_METRICS[metric], color=INK_HEX, fontsize=9.5)
-    axes[0].set_title(f"{env}: {family}", color=INK_HEX, fontsize=11, loc="left")
-    axes[1].set_xlabel("loop step", color=MUTED_HEX, fontsize=9.5)
-    fig.legend(loc="upper center", bbox_to_anchor=(0.5, 0), frameon=False, fontsize=9,
-               labelcolor=INK_HEX)
+    fig = _scoremap_figure(values["arms"], env, steps)
     Path(out).parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out, dpi=200, bbox_inches="tight")
+    fig.savefig(out, dpi=150, bbox_inches="tight")
     plt.close(fig)
     Path(out).with_suffix(".json").write_text(json.dumps(values, indent=1))
     print(f"wrote {out} and its .json")
+
+
+def _scoremap_figure(arms, env, steps):
+    """The figure of the arms' values ({arm: scoremap's per-arm values}): the gap (log y) left of
+    the best-cell distance, a curve per arm in its ARM_STYLES, a legend column per family."""
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), layout="constrained")
+    fig.set_facecolor(SURFACE)
+    floor = 10.0 ** np.floor(np.log10(min(min(a["gap"]["mean"]) for a in arms.values())))
+    families = {}  # each family's curves, for the legend
+    for ax, metric in zip(axes, MAP_METRICS):
+        for arm, a in arms.items():
+            family, shade, line, marker = ARM_STYLES[arm]
+            colour = _shade(CATEGORICAL[ORDER.index(FAMILY_HUES[family])], shade)
+            x, mean = a["x"], np.array(a[metric]["mean"])
+            curve, = ax.plot(x, mean, color=colour, ls=line, lw=1.5, marker=marker, ms=5,
+                             label=f"{arm} (n={a['n']})")
+            if a[metric]["std"] is not None:  # shade ±1 std of the seeds, the log axis' floor up
+                lo, hi = mean - a[metric]["std"], mean + a[metric]["std"]
+                lo = np.maximum(lo, floor) if metric == "gap" else lo
+                ax.fill_between(x, lo, hi, color=colour, alpha=0.12, lw=0)
+            if metric == "gap":
+                families.setdefault(family, []).append(curve)
+        _style(ax, steps)
+        ax.set_xlim(-steps / 40, steps * 41 / 40)
+        ax.tick_params(labelsize=10)
+        ax.set_ylabel(MAP_METRICS[metric], color=INK_HEX, fontsize=10.5)
+        ax.set_xlabel("loop step", color=MUTED_HEX, fontsize=10.5)
+    axes[0].set_yscale("log")
+    axes[0].set_ylim(bottom=floor)
+    axes[1].set_ylim(bottom=0)
+    fig.suptitle(env, color=INK_HEX, fontsize=12, x=0.01, ha="left")
+    rows = 1 + max(len(c) for c in families.values())
+    blank = plt.Line2D([], [], lw=0)
+    entries = []  # a column per family, its name on top: the legend fills column by column
+    for family, curves_ in families.items():
+        column = [(blank, family)] + [(c, c.get_label()) for c in curves_]
+        entries += column + [(blank, "")] * (rows - len(column))
+    legend = fig.legend(*zip(*entries), loc="upper center", bbox_to_anchor=(0.5, 0),
+                        ncol=len(families), frameon=False, fontsize=10, labelcolor=INK_HEX,
+                        handlelength=3.2)
+    for text in legend.get_texts():
+        text.set_fontweight("bold" if text.get_text() in families else "normal")
+    return fig
+
+
+def _shade(hex_, t):
+    """hex_'s colour mixed toward white by t > 0, toward black by t < 0."""
+    c = np.array(matplotlib.colors.to_rgb(hex_))
+    return tuple(c + t * (1 - c) if t > 0 else c * (1 + t))
 
 
 def _rgb(hex_):
