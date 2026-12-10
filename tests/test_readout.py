@@ -614,6 +614,7 @@ def test_the_score_map_figure_stacks_two_wide_panels_under_its_titles():
     assert fig._suptitle.get_text() == "Score-map accuracy"
     assert [top.get_title(loc="left"), bottom.get_title(loc="left")] == [
         "Score-map gap", "Best-cell distance"]
-    assert top.get_subplotspec().get_geometry()[:2] == (2, 1)  # two rows, one column
+    assert [ax.get_subplotspec().get_geometry() for ax in (top, bottom)] == [(2, 1, 0, 0),
+                                                                             (2, 1, 1, 1)]
     assert top.get_box_aspect() == bottom.get_box_aspect() == 1 / 5
     R.plt.close(fig)
