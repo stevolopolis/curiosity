@@ -90,14 +90,15 @@ load and load_steps. Three groups, a subcommand each.
    joins the parts' MP4s.
 
 3. scoremap: how well an explorer's world model predicts what it tracks, `<out .png>`: every
-   arm given in one environment, two panels side by side against the loop step, from each
-   probe row's cem_score_map (pred: the score the model predicts for the held-action plan ending
-   in each cell) and cem_score_map_true (true: the same plans run in env copies, scored on the
-   real frames), paired by row as online/trajectory.py indexes them, before #105 or after:
-   1. left, log y: the gap, the mean, over the cells where both maps are finite, of
+   arm given in one environment ("Score-map accuracy"), two panels, each 5 times as wide as
+   tall, one above the other against the loop step, from each probe row's cem_score_map (pred:
+   the score the model predicts for the held-action plan ending in each cell) and
+   cem_score_map_true (true: the same plans run in env copies, scored on the real frames),
+   paired by row as online/trajectory.py indexes them, before #105 or after:
+   1. top, log y ("Score-map gap"): the mean, over the cells where both maps are finite, of
       |pred - true| / T, T the run's exploration CEM horizon (cem.yaml), the model steps each
       map sums its score over: a score per model step, in each family's own units;
-   2. right, linear y: the best-cell distance, px: between the centres of pred's and true's best
+   2. below, linear y ("Best-cell distance"), px: between the centres of pred's and true's best
       cells (each map's np.nanargmax, as the score-map videos' white square), a cell 512 / 40 =
       12.8 px.
    Per run, the mean over each probe window's rows (the probe.rows of every probe.every loop
@@ -175,8 +176,10 @@ ARM_STYLES = {  # scoremap's arms: family, shade (< 0 darker, > 0 lighter), line
     "novelty_urlb": ("novelty", 0, "-", "P"),
     "novelty_prederror": ("novelty", 0.35, "-.", "d"),
     "novelty_disagree": ("novelty", -0.45, "-.", "*")}
-MAP_METRICS = {"gap": "score-map gap per model step, log\n(mean over cells of |pred − true| / T)",
-               "distance": "best-cell distance, px\n(pred's best cell to true's)"}
+MAP_METRICS = {  # scoremap's panels: title, y label
+    "gap": ("Score-map gap",
+            "score-map gap\nper model step, log\n(mean over cells of\n|pred − true| / T)"),
+    "distance": ("Best-cell distance", "best-cell\ndistance, px\n(pred's best cell\nto true's)")}
 
 FPS, CRF = 25, 28  # frames a second; the MP4's default quality (--crf)
 SIZE = 320  # px, a panel's side and a chart's width
@@ -539,7 +542,7 @@ def scoremap(out, args):
                              "std": y.std(0, ddof=1).tolist() if n > 1 else None,
                              "per_seed": y.tolist()}
         values["arms"][arm] = drawn
-    fig = _scoremap_figure(values["arms"], env, steps)
+    fig = _scoremap_figure(values["arms"], steps)
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out, dpi=150, bbox_inches="tight")
     plt.close(fig)
@@ -547,10 +550,11 @@ def scoremap(out, args):
     print(f"wrote {out} and its .json")
 
 
-def _scoremap_figure(arms, env, steps):
-    """The figure of the arms' values ({arm: scoremap's per-arm values}): the gap (log y) left of
-    the best-cell distance, a curve per arm in its ARM_STYLES, a legend column per family."""
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), layout="constrained")
+def _scoremap_figure(arms, steps):
+    """The figure of the arms' values ({arm: scoremap's per-arm values}): the gap (log y) above
+    the best-cell distance, each panel 5 times as wide as tall, a curve per arm in its
+    ARM_STYLES, a legend column per family."""
+    fig, axes = plt.subplots(2, 1, figsize=(11, 5.4), sharex=True, layout="constrained")
     fig.set_facecolor(SURFACE)
     floor = 10.0 ** np.floor(np.log10(min(min(a["gap"]["mean"]) for a in arms.values())))
     families = {}  # each family's curves, for the legend
@@ -568,14 +572,17 @@ def _scoremap_figure(arms, env, steps):
             if metric == "gap":
                 families.setdefault(family, []).append(curve)
         _style(ax, steps)
+        ax.set_box_aspect(1 / 5)
         ax.set_xlim(-steps / 40, steps * 41 / 40)
         ax.tick_params(labelsize=10)
-        ax.set_ylabel(MAP_METRICS[metric], color=INK_HEX, fontsize=10.5)
-        ax.set_xlabel("loop step", color=MUTED_HEX, fontsize=10.5)
+        title, label = MAP_METRICS[metric]
+        ax.set_title(title, color=INK_HEX, fontsize=11, loc="left")
+        ax.set_ylabel(label, color=INK_HEX, fontsize=9.5)
     axes[0].set_yscale("log")
     axes[0].set_ylim(bottom=floor)
     axes[1].set_ylim(bottom=0)
-    fig.suptitle(env, color=INK_HEX, fontsize=12, x=0.01, ha="left")
+    axes[1].set_xlabel("loop step", color=MUTED_HEX, fontsize=10.5)
+    fig.suptitle("Score-map accuracy", color=INK_HEX, fontsize=12.5, x=0.01, ha="left")
     rows = 1 + max(len(c) for c in families.values())
     blank = plt.Line2D([], [], lw=0)
     entries = []  # pad each family to a column, its name on top: the legend fills by column

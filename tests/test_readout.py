@@ -25,7 +25,8 @@
 5. the score-map accuracy: a map against itself has no gap and no distance; the gap is per
    model step over the cells both maps hold, the distance between the maps' best cells, px; a
    run's maps pair with its true maps by row, whether it maps every CEM row (before #105) or
-   its probe rows alone.
+   its probe rows alone; its figure stacks two panels, each 5 times as wide as tall, under its
+   titles.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -602,3 +603,17 @@ def test_score_maps_pair_with_true_maps_by_row(tmp_path, every_cem_row):
     x, errors = R._score_map_windows(run)
     assert x.tolist() == [10, 20, 30, 40]
     assert errors["gap"].tolist() == [0.0] * 4 and errors["distance"].tolist() == [0.0] * 4
+
+
+def test_the_score_map_figure_stacks_two_wide_panels_under_its_titles():
+    arms = {arm: {"x": [1000, 2000], "n": 2, **{m: {"mean": [0.5, 0.25], "std": [0.1, 0.1]}
+                                                for m in R.MAP_METRICS}}
+            for arm in ("prederror", "novelty_urlb")}
+    fig = R._scoremap_figure(arms, 2000)
+    top, bottom = fig.axes
+    assert fig._suptitle.get_text() == "Score-map accuracy"
+    assert [top.get_title(loc="left"), bottom.get_title(loc="left")] == [
+        "Score-map gap", "Best-cell distance"]
+    assert top.get_subplotspec().get_geometry()[:2] == (2, 1)  # two rows, one column
+    assert top.get_box_aspect() == bottom.get_box_aspect() == 1 / 5
+    R.plt.close(fig)
