@@ -1,0 +1,18 @@
+square         anchor-seeds-contact                                    n=4/4 mean=  56.4 seeds=58.2 54.8 53.5 59.0
+square_circle  anchor-seeds-contact                                    n=4/4 mean=  23.5 seeds=26.0 22.5 25.7 19.8
+square         anchor-seeds-prederror_contact_dns50                    n=2/2 mean=  62.7 seeds=62.7 62.7
+square_circle  anchor-seeds-prederror_contact_dns50                    n=2/2 mean=  19.2 seeds=17.7 20.8
+square         anchor-seeds-prederror_dns                              n=2/2 mean=  37.8 seeds=40.2 35.3
+square_circle  anchor-seeds-prederror_dns                              n=2/2 mean=  13.3 seeds=12.7 14.0
+square         dns-contact-duty-cycle-prederror_contact_dns50          n=1/1 mean=  66.0 seeds=66.0
+square_circle  dns-contact-duty-cycle-prederror_contact_dns50          n=1/1 mean=  19.3 seeds=19.3
+square         fresh-explorers-cem-search-contact                      n=1/1 mean=  55.3 seeds=55.3
+square_circle  fresh-explorers-cem-search-contact                      n=1/1 mean=  22.7 seeds=22.7
+square         fresh-explorers-cem-search-prederror_dns                n=1/1 mean=  43.8 seeds=43.8
+square_circle  fresh-explorers-cem-search-prederror_dns                n=1/1 mean=  12.5 seeds=12.5
+square         novelty-contact-dns-novelty_contact50                   n=3/3 mean=  68.5 seeds=69.0 68.7 67.8
+square_circle  novelty-contact-dns-novelty_contact50                   n=3/3 mean=  20.4 seeds=21.0 18.7 21.7
+square         novelty-contact-dns-novelty_contact75                   n=5/5 mean=  68.4 seeds=70.0 68.2 67.5 66.5 70.0
+square_circle  novelty-contact-dns-novelty_contact75                   n=5/5 mean=  24.3 seeds=24.3 25.0 27.7 22.7 21.7
+square         novelty-coverage-novelty                                n=3/3 mean=  62.1 seeds=64.5 58.0 63.8
+square_circle  novelty-coverage-novelty                                n=3/3 mean=  14.1 seeds=14.0 14.2 14.2
