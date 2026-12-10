@@ -41,7 +41,7 @@ load and load_steps. Two groups, a subcommand each.
    gives these levels, a value per stage. An environment may have released and oracle dirs
    alone, before any policy runs. `pending:<env>=<note>` draws an empty column saying the note.
    A policy keeps its colour in every figure (ORDER), a solid line; a refinement,
-   <parent>_<variant> (e.g. novelty_recent), takes its parent's, dashed. Curves draw lines
+   <parent>_<variant> (e.g. novelty_kth), takes its parent's, dashed. Curves draw lines
    alone, save a stage's lone point, which a small marker keeps visible, hollow for a
    refinement. Columns and curves follow the arguments' order; one legend below the panels names
    them all, as lines.
@@ -119,7 +119,7 @@ from env.pusht import pusht_env  # noqa: E402
 from online.environment import AGENT_RADIUS, ENV_DIR, block_polygons, stage, stage_world  # noqa
 from online.trajectory import heldout_means, load, load_steps  # noqa: E402
 
-ORDER = ["contact", "prederror", "disagree_ensemble", "novelty", "goal",
+ORDER = ["contact", "prederror", "disagree", "novelty", "goal",
          "empowerment"]  # a policy's colour: CATEGORICAL at its index, in every figure
 CATEGORICAL = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6",
                "#e34948"]  # the dataviz reference palette's slots, in order
@@ -295,8 +295,9 @@ def _panel(ax, metric, runs, levels, cfg):
 
 
 def _parent(policy):
-    """The policy's ORDER entry: itself, or a refinement's (<parent>_<variant>) parent."""
-    return policy if policy in ORDER else policy.rsplit("_", 1)[0]
+    """The policy's ORDER entry: itself, or a refinement's (<parent>_<variant>) parent, the name
+    before its first "_"."""
+    return policy if policy in ORDER else policy.split("_", 1)[0]
 
 
 def _seeds(seeds):
