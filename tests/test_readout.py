@@ -305,6 +305,7 @@ def test_titles_name_the_figure_its_columns_and_panels(tmp_path, monkeypatch):
     assert [ax.get_title(loc="left") for ax in figs[-1].axes] == (
         ["MPC success", "Held-out prediction error"]
         + [f"{row}, {group}" for row in rows for group in ("standard arms", "variants")])
+    full = figs[-1]  # figs[0] may be pyplot's close("all") as it picks its backend
     points = R.curves(run)  # read under every row, as a success-row caller reads them
     monkeypatch.setattr(R, "curves", lambda _: points)
     monkeypatch.setattr(R, "METRICS", {"success": R.METRICS["success"]})
@@ -319,7 +320,7 @@ def test_titles_name_the_figure_its_columns_and_panels(tmp_path, monkeypatch):
     R.figure(tmp_path / "short", [f"contact:square_growing: teleport goals (2 of 4)={run}"])
     assert [t.get_text() for t in figs[-1].texts] == ["MPC success, oracle-short goals"]
     assert seen == ["square_growing: teleport goals (2 of 4)"]
-    for fig, name in zip(figs, ["square_growing", "square_growing: teleport goals"]):
+    for fig, name in zip([full, figs[-1]], ["square_growing", "square_growing: teleport goals"]):
         ax, renderer = fig.axes[0], fig.canvas.get_renderer()
         (column,) = [t for t in ax.texts if t.get_text() == name]
         title = column.xycoords  # the artist it sits on
