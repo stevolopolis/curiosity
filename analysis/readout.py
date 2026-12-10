@@ -154,8 +154,8 @@ LEVELS = {"released": ("released model (step 0)", dict(color=MUTED_HEX, lw=0.75,
 WINDOW = 100  # loop steps per point of the movement and contact rows
 SPLIT = ("movement_mean", "movement_std", "contact1", "contact2")  # the rows --split divides
 FAMILY = dict(fontsize=6.5, handlelength=1.2, handletextpad=0.4, labelspacing=0.2,
-              columnspacing=0.9, borderpad=0.3, borderaxespad=0, facecolor=SURFACE,
-              edgecolor="none", framealpha=0.85, labelcolor=INK_HEX)  # a panel's family legend
+              columnspacing=0.9, borderpad=0.3, borderaxespad=0, frameon=False,
+              labelcolor=INK_HEX)  # a panel's family legend
 SPOT = 4  # pt between a family legend's candidate spots
 
 FPS, CRF = 25, 28  # frames a second; the MP4's default quality (--crf)
