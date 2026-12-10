@@ -1,0 +1,15 @@
+{
+ "run": "/scratch/hx2707/CVCourse/runs/prederror-contact-head-tuning/prederror_tuningbranch-square_circle_seed0",
+ "checkpoint_step": 10000,
+ "history": "all",
+ "transitions": 9866,
+ "fit_steps": 4000,
+ "t_s": 122.6389708518982,
+ "target_vs_logged_realized_mae": 1.7476699352264404,
+ "refit_vs_logged_head_mae": 1.778754472732544,
+ "refit_vs_logged_head_corr": 0.4405183824530911,
+ "refit_heldout_mae": 0.19672368466854095,
+ "refit_heldout_corr": 0.939510668081139,
+ "logged_head_vs_realized_mae": 0.2122127115726471,
+ "logged_head_vs_realized_corr": 0.8403790747244291
+}
