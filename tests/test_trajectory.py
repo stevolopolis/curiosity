@@ -716,6 +716,14 @@ def test_the_default_dir_takes_the_default_settings_alone():
     # goals joins a variant's config.yaml only when set, so older variants' files still match
     assert "goals" not in online_eval._variant_keys(defaults)
     assert "goals" in online_eval._variant_keys(OmegaConf.merge(defaults, {"goals": "g.json"}))
+    # the eval pairs come from the goals file when set, else the environment's own; settings
+    # loaded from an older variant's config.yaml have no goals key at all
+    env_cfg = OmegaConf.create({"goals": "square.goals.json"})
+    own = online_eval._eval_pairs(defaults, env_cfg, 0)
+    assert own == online_eval._eval_pairs(OmegaConf.create({"seed": 100}), env_cfg, 0)
+    rand = online_eval._eval_pairs(
+        OmegaConf.merge(defaults, {"goals": "square.random.goals.json"}), env_cfg, 0)
+    assert len(rand) == len(own) == 150 and rand != own
     ws = SimpleNamespace(planner=SimpleNamespace(n_taken_actions=1, skip_done=False))
     with pytest.raises(ValueError, match="skip_done"):
         success_eval(ws, 100, record=True)

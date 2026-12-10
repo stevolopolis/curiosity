@@ -58,6 +58,13 @@ POLL_S = 30  # watch: seconds between looks at the run dir
 VARIANT_KEYS = ("seed", "plan_cfg", "planner", "record_trajectory")  # a variant's config.yaml
 
 
+def _eval_pairs(settings, env_cfg, s):
+    """Stage s's eval pairs: from settings' goals file when set (a variant's), else the run's
+    environment's own."""
+    goals = settings.get("goals")
+    return load(env_cfg if goals is None else {"goals": goals}, "goals")["stages"][s]["eval"]
+
+
 @contextmanager
 def _workspace(settings, run_dir, run_cfg, step):
     """The eval's workspace (online/success.py's make_workspace) for checkpoint step of the run,
@@ -77,7 +84,7 @@ def _workspace(settings, run_dir, run_cfg, step):
         plan_dict.pop(key)
     env_cfg = run_cfg.environment
     s = stage(env_cfg.curriculum, step, run_cfg.steps)
-    pairs = load(env_cfg if cfg.goals is None else {"goals": cfg.goals}, "goals")["stages"][s]["eval"]
+    pairs = _eval_pairs(settings, env_cfg, s)
     envs = SubprocVectorEnv(
         [
             lambda: gym.make(model_cfg.env.name, *model_cfg.env.args, **model_cfg.env.kwargs)
