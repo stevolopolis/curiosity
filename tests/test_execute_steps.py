@@ -3,12 +3,12 @@ replans. With H = 4 (policy.cem.horizon=20 env steps) after a warm-up of N chunk
 and H:
 - CEM plans once every k chunks, the env actions of a plan's k chunks are its first k steps, and
   with reuse_actions the next plan starts from the rest (nothing after k = H);
-- each policy still learns at every chunk start: novelty's memory takes each chunk-start frame,
+- each policy still learns at every chunk start: novelty_kth's memory takes each chunk-start frame,
   prederror records each chunk's transition, its action the model step executed, and trains;
 - a jump (set_task) or a put-back (observe with an empty buffer) mid-plan replans at the next
   chunk; a target start in a world that did not change keeps the plan;
   each chunk goes to a buffer of the last 5 that observe reads after it, as online_train.py's,
-  so disagree_ensemble's and empowerment's rollouts start from real frames and empowerment
+  so disagree_wm_lr's and empowerment's rollouts start from real frames and empowerment
   plays its warm-up until observe fixes sigma^2;
 - k below 1, above H or not an int is refused;
 - through online_train.py (never reset, max_action=50), k = 2 and H: only the planning rows are
@@ -141,7 +141,7 @@ def test_cem_plans_every_k_chunks_and_the_env_executes_its_first_k_steps(name, k
 
 
 @pytest.mark.parametrize("k", [2, H])
-@pytest.mark.parametrize("name", ["novelty", "prederror"])
+@pytest.mark.parametrize("name", ["novelty_kth", "prederror"])
 def test_each_chunk_start_still_learns(name, k):
     policy = _policy(name, k)
     trained = []
@@ -150,7 +150,7 @@ def test_each_chunk_start_still_learns(name, k):
         policy._train = lambda: trained.append(policy.chunk) or train()
     n = N + 3 * H
     _, seen = _chunks(policy, n)
-    if name == "novelty":  # each chunk start's frame joins the memory
+    if name == "novelty_kth":  # each chunk start's frame joins the memory
         assert [s["frames"] for s in seen] == list(range(1, n + 1))
         return
     assert [s["replay"] for s in seen] == list(range(n))  # a transition per chunk before it

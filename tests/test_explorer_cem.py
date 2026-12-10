@@ -21,7 +21,7 @@ from tests.test_contact_warmup import _preprocessor
 from tests.test_prederror_stats import FRAMESKIP, _wm
 
 CONF = Path(__file__).resolve().parents[1] / "conf"
-EXPLORERS = ["prederror", "disagree_ensemble", "novelty", "empowerment"]
+EXPLORERS = ["prederror", "disagree_wm_lr", "novelty_kth", "empowerment"]
 
 
 def _explorer(name, *overrides):

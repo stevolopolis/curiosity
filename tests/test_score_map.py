@@ -9,7 +9,7 @@ path at the cell's centre.
 - Each explorer's map value of a cell is minus the loss its own CEM gives that cell's plan in a
   call of its own, from the same start (the current frame and the policy's real frames before
   it); the map of a chunk start CEM does not plan is the same, on a record not planned:
-  prederror, disagree_ensemble, novelty and empowerment, at the plan config's 200 samples
+  prederror, disagree_wm_lr, novelty_kth and empowerment, at the plan config's 200 samples
   and 5 model steps; at 300 samples, whose last batch of the map is padded; and at policy.cem's
   horizon of 100 env steps, 20 model steps, whose map spans 20.
 The world model is a tiny VWorldModel on the CPU (a linear encoder, a frame-causal linear
@@ -178,7 +178,7 @@ def _policy(name, cem=None):
     if name == "prederror":
         return PredErrorPolicy(hidden=16, replay_size=2000, train_steps=0, batch_size=256,
                                lr=1e-3, **common)
-    if name == "disagree_ensemble":
+    if name == "disagree_wm_lr":
         policy = EnsembleDisagreePolicy(n_members=3, **common)
     elif name == "empowerment":
         policy = EmpowermentPolicy(**common)
@@ -192,9 +192,9 @@ def _policy(name, cem=None):
 
 
 @pytest.mark.parametrize("name, samples, horizon", [
-    ("prederror", 200, None), ("disagree_ensemble", 200, None), ("novelty", 200, None),
-    ("empowerment", 200, None), ("novelty", 300, None), ("prederror", 200, 100),
-    ("disagree_ensemble", 200, 100), ("novelty", 200, 100), ("empowerment", 200, 100)])
+    ("prederror", 200, None), ("disagree_wm_lr", 200, None), ("novelty_kth", 200, None),
+    ("empowerment", 200, None), ("novelty_kth", 300, None), ("prederror", 200, 100),
+    ("disagree_wm_lr", 200, 100), ("novelty_kth", 200, 100), ("empowerment", 200, 100)])
 def test_a_cells_value_is_its_plans_cem_objective(name, samples, horizon):
     torch.manual_seed(0)  # the world model's init, CEM's draws
     position, velocity = STARTS[1]

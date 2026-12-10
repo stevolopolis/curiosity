@@ -1,0 +1,6 @@
+# @package _global_
+# novelty: APT's bonus as URLB implements it, on the world model's visual latents.
+defaults:
+  - /experiment/explorers_rotated_control/base
+  - override /policy: novelty
+  - _self_

@@ -1,0 +1,6 @@
+# @package _global_
+# disagree: Plan2Explore, the members at its lr, 6e-4.
+defaults:
+  - /experiment/explorers_rotated_control/base
+  - override /policy: disagree
+  - _self_

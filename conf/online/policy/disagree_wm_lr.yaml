@@ -1,0 +1,7 @@
+# disagree with the members trained at the world model's predictor's lr, in the update's
+# optimizer, not Plan2Explore's 6e-4
+defaults:
+  - disagree                  # disagree.yaml's members, CEM and warm-up, under policy
+  - _self_
+name: disagree_wm_lr
+member_lr: null

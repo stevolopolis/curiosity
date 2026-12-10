@@ -1,5 +1,5 @@
 """The explorers learn from the contact warm-up as from their own rollouts. At the first chunk
-start after N warm-up chunks, where planning begins: novelty's memory holds the warm-up's N
+start after N warm-up chunks, where planning begins: novelty_kth's memory holds the warm-up's N
 chunk-start frames, then the current one; prederror's replay holds the warm-up's N transitions,
 their frames and the model actions the loop makes of the env actions played (model_segment).
 The world model is test_prederror_stats' tiny VWorldModel on the CPU.
