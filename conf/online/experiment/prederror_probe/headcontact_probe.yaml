@@ -1,0 +1,14 @@
+# @package _global_
+# prederror_contact_headcontact (PR #80, a84b5c5) with probes (Hanqi, 2026-12-10): at the first CEM
+# call from every 500 loop steps, every candidate of CEM's last iteration is played in a copy of the
+# world, its realized log error set beside the head's prediction (online/prederror_probe_hanqi.py).
+# The run is otherwise the headcontact run: its states must match the original's.
+defaults:
+  - /experiment/prederror_contact_head/headcontact
+  - _self_
+
+policy:
+  _target_: online.prederror_probe_hanqi.ProbedContactPredErrorPolicy
+  probe_every: 500
+  probe_from: 500
+  probe_dir: ${hydra:run.dir}/probe

@@ -289,7 +289,8 @@ def main(cfg: OmegaConf):
                          f"shift {shift}, agent moved to {agent}")
             start = state  # the last target's end
         jumped = per_task or target_idx == 0 or changed  # the frames jump; the buffer emptied
-        policy.set_task({"obs_g": obs_g, "jumped": jumped})
+        policy.set_task({"obs_g": obs_g, "jumped": jumped, "sim": goal_env, "world": worlds[stage],
+                         "seed": cfg.seed})  # sim/world/seed: probes alone (prederror_probe_hanqi)
         for chunk in range(n_chunks):
             frames, states, env_actions, infos, shifts, jumped = [obs], [state], [], [], [], False
             for _ in range(frameskip):
