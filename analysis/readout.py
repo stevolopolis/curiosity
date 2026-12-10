@@ -601,6 +601,7 @@ def _path_stats(run_dir):
     n, fs = len(setup.objects), t["actions"].shape[1]
     assert t["step"].tolist() == list(range(1, len(t["step"]) + 1)), run_dir
     w = len(t["step"]) // PATH_WINDOW  # the windows saved in full
+    assert w, f"{run_dir}: no whole window of {PATH_WINDOW} loop steps saved"
     rows = w * PATH_WINDOW
     st = t["states"][:rows].astype(np.float64)  # (rows, fs + 1, D): agent xy, x, y, angle a block
     assert np.array_equal(st[:-1, -1], st[1:, 0]), f"{run_dir}: rows that do not join up"
@@ -645,25 +646,28 @@ def _path_panels(setup):
 def pathstats(out, args):
     """The path statistics figure of the arguments (<policy>=<run dir>, a policy's dirs its
     seeds; one environment) to out (.png), its values to out's .json."""
-    runs, cfgs = {}, {}
+    runs, worlds = {}, {}
     for arg in args:
         policy, _, path = arg.partition("=")
         cfg = OmegaConf.load(Path(path) / ".hydra" / "config.yaml")
         assert _parent(policy) in ORDER, f"{policy}: add it to ORDER"
         assert int(cfg.seed) not in runs.get(policy, {}), f"{policy}: two runs of seed {cfg.seed}"
         runs.setdefault(policy, {})[int(cfg.seed)] = path
-        cfgs[cfg.environment.name, int(cfg.steps)] = cfg
-    assert len(cfgs) == 1, f"one environment, one run length: {list(cfgs)}"
-    (cfg,) = cfgs.values()
+        env = cfg.environment
+        worlds.setdefault((env.name, int(cfg.steps), OmegaConf.to_yaml(env.setup),
+                           OmegaConf.to_yaml(env.curriculum)), cfg)  # key the run's world
+    assert len(worlds) == 1, f"one world, one run length: {[w[:2] for w in worlds]}"
+    (cfg,) = worlds.values()
     assert not cfg.environment.curriculum, "pathstats: a world without curriculum changes"
     panels = [p for row in _path_panels(cfg.environment.setup) for p in row]
     values = {"env": cfg.environment.name, "steps": int(cfg.steps), "window": PATH_WINDOW,
               "metrics": {m: {"title": title, "ylabel": label} for m, title, label in panels},
               "policies": {}}
+    x = None  # the first run's windows, every run's
     for policy, seeds in runs.items():
         stats = [_path_stats(seeds[s]) for s in sorted(seeds)]
-        x, n = stats[0][0], len(seeds)
-        assert all(np.array_equal(s[0], x) for s in stats), f"{policy}: seeds with other windows"
+        x, n = stats[0][0] if x is None else x, len(seeds)
+        assert all(np.array_equal(s[0], x) for s in stats), f"{policy}: runs with other windows"
         drawn = {"x": x.tolist(), "n": n, "seeds": sorted(seeds),
                  "runs": [str(seeds[s]) for s in sorted(seeds)]}
         for metric, _, _ in panels:
