@@ -44,7 +44,12 @@ load and load_steps. Two groups, a subcommand each.
    <parent>_<variant> (e.g. novelty_recent), takes its parent's, dashed. Curves draw lines
    alone, save a stage's lone point, which a small marker keeps visible, hollow for a
    refinement. Columns and curves follow the arguments' order; one legend below the panels names
-   them all, as lines.
+   them all, as lines. Each panel also names its colour families in a compact legend: a line per
+   colour drawn in it, named by its policies' parent; when a caller's ORDER and CATEGORICAL give
+   several parents one colour, by their names' common words (prederror_plan20 for
+   prederror_plan20_do5 and _do20). The legend takes the columns and the spot, over steps 0 to
+   the last, that cover the fewest of the panel's marks (its curves' points and lines, bands,
+   levels and texts), the fewest rows on a tie.
 
    --split <policy>,<policy>,... (repeatable) splits rows 3-6 into groups of policies: for k
    splits, each of those rows draws as k panels, 1/k of its height each, a split's policies
@@ -105,6 +110,7 @@ usage (repo root, ts env):
 """
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -117,6 +123,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from matplotlib import ticker  # noqa: E402
+from matplotlib.collections import PolyCollection  # noqa: E402
+from matplotlib.legend import Legend  # noqa: E402
+from matplotlib.transforms import Bbox  # noqa: E402
 from omegaconf import OmegaConf  # noqa: E402
 from scipy.stats import rankdata  # noqa: E402
 
@@ -144,6 +153,10 @@ LEVELS = {"released": ("released model (step 0)", dict(color=MUTED_HEX, lw=0.75,
                      dict(color=INK_HEX, lw=0.6, ls=(0, (5, 3))))}  # a level's label, style
 WINDOW = 100  # loop steps per point of the movement and contact rows
 SPLIT = ("movement_mean", "movement_std", "contact1", "contact2")  # the rows --split divides
+FAMILY = dict(fontsize=6.5, handlelength=1.2, handletextpad=0.4, labelspacing=0.2,
+              columnspacing=0.9, borderpad=0.3, borderaxespad=0, facecolor=SURFACE,
+              edgecolor="none", framealpha=0.85, labelcolor=INK_HEX)  # a panel's family legend
+SPOT = 4  # pt between a family legend's candidate spots
 
 FPS, CRF = 25, 28  # frames a second; the MP4's default quality (--crf)
 SIZE = 320  # px, a panel's side and a chart's width
@@ -250,11 +263,12 @@ def _panel(ax, metric, runs, levels, cfg, group=None):
     """One environment's panel of one row: its policies' curves, (policy, _seeds' curve, seeds),
     those in group alone if given (a --split), on the y-range of all, and the levels per stage
     ({"released"|"oracle": {stage: value}}), their values in a legend above it. Returns each
-    drawn curve's end, (step, value, label, colour)."""
+    drawn curve's end, (step, value, label, colour), and the colour families drawn, {colour:
+    {parent: None}}, in drawing order."""
     steps = cfg.steps
     changes = [(c.at * steps, c.change) for c in cfg.environment.curriculum]
     bounds = [0] + [at for at, _ in changes] + [steps]
-    ends = []
+    ends, families = [], {}
     for policy, points, n in runs:
         if group is not None and policy not in group:  # skip another split's policy
             continue
@@ -268,6 +282,7 @@ def _panel(ax, metric, runs, levels, cfg, group=None):
             if n > 1:  # shade the seeds' min to max
                 ax.fill_between(x, lo, hi, color=color, alpha=0.15, lw=0, zorder=1)
         if segments:
+            families.setdefault(color, {})[_parent(policy)] = None
             x, y = segments[-1][1][0][-1], segments[-1][1][1][-1]
             text = FORMATS[metric].format(y) + (f" (n={n})" if metric == "success" else "")
             ends.append((x, y, text, color))
@@ -302,7 +317,7 @@ def _panel(ax, metric, runs, levels, cfg, group=None):
     else:  # a fraction of env steps
         ax.set_ylim(0, 1.1)
         ax.yaxis.set_major_locator(ticker.MultipleLocator(0.25))
-    return ends
+    return ends, families
 
 
 def _parent(policy):
@@ -340,6 +355,47 @@ def _label_ends(ax, ends):
         ax.annotate(text, (x, y), xytext=(5, (label - drop - py) * 72 / dpi),
                     textcoords="offset points", va="center", fontsize=7, color=color,
                     in_layout=False)
+
+
+def _family_legend(ax, families, steps):
+    """A compact legend of the panel's colour families ({colour: {parent: None}}): a line of each
+    colour, named by its parent, or by its parents' common words when several share it; in the
+    columns and at the spot over steps 0 to steps that cover the fewest of the panel's marks,
+    the fewest rows on a tie. Lay the figure out first: it places the legend in pixels."""
+    if not families:
+        return
+    handles = [plt.Line2D([], [], color=c, lw=1.5) for c in families]
+    labels = ["_".join(os.path.commonprefix([p.split("_") for p in parents])) or "/".join(parents)
+              for parents in families.values()]
+    renderer = ax.figure.canvas.get_renderer()
+    lines = [a.get_transform().transform_path(a.get_path()) for a in ax.lines]
+    shapes = [(c.get_transform().transform_path(p), isinstance(c, PolyCollection))
+              for c in ax.collections for p in c.get_paths()]  # the bands (filled), the levels
+    texts = [t.get_window_extent(renderer) for t in ax.texts]  # the end labels, the changes
+    (x0, _), (x1, _) = ax.transData.transform([(0, 0), (steps, 0)])
+    area = Bbox.from_extents(x0, ax.bbox.y0, x1, ax.bbox.y1).padded(-2 * ax.figure.dpi / 72)
+    gap, best = SPOT * ax.figure.dpi / 72, None
+    for ncol in range(1, len(labels) + 1):  # fewer columns first: balanced rows on a tie
+        legend = Legend(ax, handles, labels, ncol=ncol, loc="upper left", **FAMILY)
+        w, h = legend.get_window_extent(renderer).size
+        if ncol > 1 and w > area.width:  # stop past the steps' width
+            break
+        ys = np.linspace(area.y1 - h, area.y0, int(max(area.height - h, 0) // gap) + 1)
+        xs = np.linspace(area.x0, area.x1 - w, int(max(area.width - w, 0) // gap) + 1)
+        for y in ys:  # top first, then left first
+            for x in xs:
+                box = Bbox.from_bounds(x, y, w, h)
+                covered = (sum(box.count_contains(p.vertices) + p.intersects_bbox(box, False)
+                               for p in lines)
+                           + sum(p.intersects_bbox(box, filled) for p, filled in shapes)
+                           + sum(box.overlaps(t) for t in texts))
+                key = covered, -(-len(labels) // ncol)  # the marks covered, the rows
+                if best is None or key < best[0]:
+                    best = key, legend, ax.transAxes.inverted().transform((x, y + h))
+    _, legend, corner = best
+    legend.set_bbox_to_anchor(corner, ax.transAxes)
+    legend.set_in_layout(False)
+    ax.add_artist(legend)
 
 
 def _objects(cfg, k):
@@ -428,7 +484,7 @@ def figure(out, args):
             levels = {"released": entry["levels"][metric]} if metric in entry["levels"] else {}
             if metric == "success":
                 levels["oracle"] = entry["oracle"]
-            ends.append((ax, metric, _panel(ax, metric, runs, levels, cfg, group)))
+            ends.append((ax, cfg.steps, *_panel(ax, metric, runs, levels, cfg, group)))
             if metric == "heldout" and cfg.environment.get("heldout"):
                 ax.set_title(f"on {cfg.environment.heldout}", color=MUTED_HEX, fontsize=7.5,
                              loc="left", pad=16)
@@ -450,11 +506,12 @@ def figure(out, args):
                         labelcolor=INK_HEX)
     for line in shared.get_lines():  # lines alone, a lone point's marker left out
         line.set_marker("None")
-    fig.draw_without_rendering()  # lay the panels out, then place the end labels in points
+    fig.draw_without_rendering()  # lay the panels out, then place the end labels, legends
     if splits:  # keep this layout: the texts moved below would push the panels apart
         fig.set_constrained_layout(False)
-    for ax, metric, curve_ends in ends:
+    for ax, steps, curve_ends, families in ends:
         _label_ends(ax, curve_ends)
+        _family_legend(ax, families, steps)
     for text, axs in spans:
         if len(axs) > 1:  # centre a split row's y-label and note on its panels
             top, low = axs[0].get_position(), axs[-1].get_position()

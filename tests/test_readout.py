@@ -11,7 +11,8 @@
    mean in a band from their min to their max (none for one seed), row 1's end label giving their
    count; with --split, rows 3-6 draw a panel per split, 1/k of the row's height, of its policies
    alone on one y-range, the row's y-label and note at the middle of its panels, and a policy in
-   no split fails;
+   no split fails; each panel's compact legend names the colour families it draws, in their
+   colours, by their parent, or by their parents' common words when two share a colour;
 2. the video, one run's or one eval's: each frame from its row: a run's loop steps a frame per
    env step; an eval's goals back to back, each in a fixed slot of its max_iter's
    states, holding its last row's end past it, so two evals rendered apart align frame by
@@ -33,6 +34,7 @@ import pytest
 import yaml
 from omegaconf import OmegaConf
 from matplotlib.collections import PolyCollection
+from matplotlib.legend import Legend
 
 from analysis import readout as R
 from online.environment import ENV_DIR, stage_world
@@ -254,6 +256,29 @@ def test_splits_draw_rows_3_to_6_a_panel_per_group(tmp_path, monkeypatch):
         assert abs(y - (top.y1 + low.y0) / 2) < 1
     with pytest.raises(AssertionError, match="novelty_recent: in 0 --split groups"):
         R.figure(tmp_path / "split", args + splits[:4])
+
+
+def test_each_panel_names_its_colour_families(tmp_path, monkeypatch):
+    """A panel's compact legend: a line per colour drawn in it, in that colour, named by its
+    parent (novelty_recent's novelty), or by its parents' common words when two share a colour
+    (prederror_cap50 given prederror's slot colour, as the long-plan's prederror_plan20 pair);
+    a split's panel names its group's alone."""
+    slot, colour = len(R.ORDER), R.CATEGORICAL[R.ORDER.index("prederror")]
+    monkeypatch.setattr(R, "ORDER", R.ORDER + ["prederror_cap50"])  # a slot of its own
+    monkeypatch.setattr(R, "CATEGORICAL", R.CATEGORICAL[:slot] + [colour])  # prederror's colour
+    run = _run(tmp_path / "run")
+    args = [f"{p}:square_growing={run}" for p in (*POLICIES, "prederror")]
+    splits = ["--split", "contact,novelty_recent", "--split", "prederror_cap50,prederror"]
+    figs = []
+    monkeypatch.setattr(R.plt, "close", figs.append)
+    R.figure(tmp_path / "families", args + splits)
+    every, groups = ["contact", "novelty", "prederror"], [["contact", "novelty"], ["prederror"]]
+    assert len(figs[-1].axes) == 10  # rows 1-2, then rows 3-6 a panel per split
+    for ax, names in zip(figs[-1].axes, [every] * 2 + groups * 4):
+        (legend,) = [a for a in ax.artists if isinstance(a, Legend)]
+        assert [t.get_text() for t in legend.get_texts()] == names
+        assert [h.get_color() for h in legend.get_lines()] == [
+            R.CATEGORICAL[R.ORDER.index(name)] for name in names]
 
 
 def _drawn(ax):
