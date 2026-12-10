@@ -1,0 +1,12 @@
+# @package _global_
+# novelty_contact75 with short cycles (Hanqi, 2026-12-10): 5 novelty chunks, then 15 contact
+# chunks; the same 75% contact. novelty_contact75 led both tasks on the random goals (68.4 / 24.3);
+# this tests whether novelty steering from many more starting states helps.
+defaults:
+  - /experiment/novelty_contact_dns/novelty_contact50
+  - _self_
+
+policy:
+  name: nc75_fine
+  explore_chunks: 5
+  contact_chunks: 15

@@ -1,0 +1,10 @@
+# @package _global_
+# novelty_contact75 with novelty from the 3rd nearest frame, not the 10th (Hanqi, 2026-12-10):
+# a sharper novelty that favours frames far from any seen frame.
+defaults:
+  - /experiment/novelty_contact_dns/novelty_contact75
+  - _self_
+
+policy:
+  name: nc75_k3
+  k: 3

@@ -1,0 +1,10 @@
+# @package _global_
+# novelty_contact75 starting with contact play (Hanqi, 2026-12-10): 75 contact chunks, then 25
+# novelty chunks, so the model learns pushing before novelty plans with it.
+defaults:
+  - /experiment/novelty_contact_dns/novelty_contact75
+  - _self_
+
+policy:
+  name: nc75_cfirst
+  contact_first: true
