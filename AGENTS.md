@@ -90,7 +90,8 @@ and merged like any other change.
       contact-play warm-up (`warmup`). `PredErrorPolicy` regresses the log one-step error on the
       visual dims. `EnsembleDisagreePolicy` (Plan2Explore) scores the variance, on the visual
       dims, of randomly initialized copies of the predictor's architecture, which train after
-      each update on its batch, with its loss and optimizer.
+      each update on its batch, with its loss and optimizer: `disagree` at Plan2Explore's lr,
+      6e-4, `disagree_wm_lr` at the predictor's.
       `online_train.py` passes each chunk to a policy's `observe`, and each update's batch to its
       `update`, and logs what they return (the members' loss; prederror's head loss, and the log
       error of the transition recorded at the chunk's start beside the head's estimate of it
@@ -112,10 +113,10 @@ and merged like any other change.
       transition.
     - `novelty.py`: CEM maximizing episodic novelty, each predicted token's visual distance to
       the stream's chunk-start frames, re-encoded under the current encoder each chunk.
-      `NoveltyPolicy` (`novelty`): the distance to the k-th nearest of them all (Proto-RL's form).
-      `NoveltyURLBPolicy` (`novelty_urlb`): APT's bonus as URLB implements it, log(1 + the mean
+      `NoveltyPolicy` (`novelty_kth`): the distance to the k-th nearest of them all (Proto-RL's
+      form). `NoveltyURLBPolicy` (`novelty`): APT's bonus as URLB implements it, log(1 + the mean
       distance to the k nearest of a batch of `knn_batch` frames drawn each chunk.
-    - `ngu.py`: NGU's bonus, novelty_urlb's times min(max(alpha, 1), 5), alpha = 1 + (err -
+    - `ngu.py`: NGU's bonus, novelty's times min(max(alpha, 1), 5), alpha = 1 + (err -
       mean) / std over the run's real transitions: `NoveltyPredErrorPolicy`
       (`novelty_prederror`; err: prederror's raw error) and `NoveltyDisagreePolicy`
       (`novelty_disagree`; err: the ensemble's variance).
@@ -197,6 +198,17 @@ and merged like any other change.
   standard.
 - Checkpoints go in `checkpoints/`, data in `data/`, outputs in `eval_outputs/`, readouts in
   `results/`; all are gitignored. `README.md` links the downloads.
+- Explorer arms renamed on 2026-12-10 (the Python classes kept their names). Runs before it
+  keep the old names in their run dirs, `eval_outputs/`, `results/` and wandb; an old
+  `novelty-*` run is `novelty_kth`, not today's `novelty`:
+
+  | old name | name now |
+  |---|---|
+  | `disagree_ensemble_p2e_lr` | `disagree` |
+  | `disagree_ensemble_p2e_lr_plan20_do5`, `..._do20` | `disagree_plan20_do5`, `..._do20` |
+  | `disagree_ensemble` | `disagree_wm_lr` |
+  | `novelty_urlb` | `novelty` |
+  | `novelty` | `novelty_kth` |
 
 ## Running
 

@@ -12,10 +12,10 @@ imagined frames lie from the frames the stream has seen, in the world model's ow
 - Only a token's visual part counts: the proprio part is the agent's own position, whose novelty
   would reward wandering without touching the block.
 The novelty of a visual latent z, by the memory's form:
-- novelty (NoveltyPolicy, _Memory): its Euclidean distance to its k-th nearest latent of the
+- novelty_kth (NoveltyPolicy, _Memory): its Euclidean distance to its k-th nearest latent of the
   whole memory (the farthest while the memory holds fewer than k): Proto-RL's form (Yarats et
   al. 2021).
-- novelty_urlb (NoveltyURLBPolicy, _APTMemory): APT's particle-based bonus as URLB implements it
+- novelty (NoveltyURLBPolicy, _APTMemory): APT's particle-based bonus as URLB implements it
   (Liu & Abbeel 2021; Laskin et al. 2021: utils.PBE under agent/icm_apt.yaml, knn_k 12, knn_avg
   true, knn_rms false, knn_clip 0), log(1 + the mean of its distances to its k nearest latents
   of a batch of knn_batch memory frames, drawn anew at each chunk start.

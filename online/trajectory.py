@@ -85,8 +85,8 @@ objects; the shapes are a row's):
   encoded by the current world model as the policy's own frames are; then the policy's real
   score of those tokens (_ScorePolicy._real) summed over the T steps, as cem_score_map sums the
   imagined ones: prederror's, the actual log one-step error on the visual dims from the real
-  window, as its head's target; disagree_ensemble's, the members' variance on the real windows;
-  novelty_urlb's, the bonus of the real latents against the chunk's batch; the NGU arms', that
+  window, as its head's target; disagree's, the members' variance on the real windows;
+  novelty's, the bonus of the real latents against the chunk's batch; the NGU arms', that
   bonus times NGU's factor of the actual error (novelty_prederror: the actual one-step error;
   novelty_disagree: the variance on the real window). NaN where cem_score_map is. Training;
 - cem_score_first () float32: the executed first model step's term of the plan's predicted

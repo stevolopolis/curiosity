@@ -7,7 +7,7 @@ summed over each imagined rollout from the current frame:
 - prederror: one head predicts the log of the world model's one-step prediction error on the
   visual dims. Its replay keeps each transition's frames and actions instead, and each chunk
   re-encodes them, so z_t and the error are the current model's as it adapts;
-- disagree_ensemble: Plan2Explore with full predictors. Members of the world model's predictor's
+- disagree: Plan2Explore with full predictors. Members of the world model's predictor's
   architecture, each randomly initialized, predict the next token from a window of tokens; they
   train in the stream's update, after the world model, on its batch (update). CEM rolls out with
   the world model from the last num_hist real frames and maximizes the members' variance at each
@@ -16,7 +16,7 @@ prederror's observe returns the loss of its head's training at the chunk's start
 (policy/prederror/head_loss, which online_train.py logs) and the head's estimate, before that
 training, of the log error of the transition recorded there, the last chunk's
 (policy/prederror/log_z_loss, which online_train.py puts on that chunk's row).
-disagree_ensemble's update returns each member's loss (policy/ensemble/member_loss/<k>).
+disagree's update returns each member's loss (policy/ensemble/member_loss/<k>).
 For the first `warmup` steps the policy plays contact (contact.yaml's ContactPolicy, the same
 seed); each contact chunk's model action is made from the env actions the loop executes, as the
 loop makes it (model_segment), so the heads learn from the warm-up too. Then it plans with CEM,
@@ -611,9 +611,9 @@ class EnsembleDisagreePolicy(_ScorePolicy):
       updater=full is z_loss on the same windows), on the latents of the world model's current
       encoder, detached. Each member has its own optimizer, of the class the update gives the
       predictor, at member_lr (null: the predictor's lr), kept for the run. A frozen model
-      (updater.steps=0) trains no member. disagree_ensemble_p2e_lr sets member_lr to
-      Plan2Explore's 6e-4 (Sekar et al. 2020: the ensemble's loss joins the world model's,
-      Adam at model_lr 6e-4).
+      (updater.steps=0) trains no member. disagree sets member_lr to Plan2Explore's 6e-4
+      (Sekar et al. 2020: the ensemble's loss joins the world model's, Adam at model_lr
+      6e-4); disagree_wm_lr keeps null.
     - Score: CEM rolls out with the world model's predictor from the last num_hist real frames;
       at each imagined token, the members' variance (mean over its visual dims) of their
       predictions of it from the window before it, summed over the rollout.
