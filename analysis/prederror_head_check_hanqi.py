@@ -5,7 +5,7 @@ The run saved the world model (checkpoints/model_step<k>.pth) but not the error 
 
 1. Head: the run's final world model, frozen. A fresh head (the run's architecture, init seed, lr,
    batch and target: PredErrorPolicy._batch) is fitted on the run's own last replay_size executed
-   transitions, rebuilt from its trajectory files: the states rendered to frames, the windows of
+   transitions (--history fifo, the run's replay) or on all of them (--history all), rebuilt from its trajectory files: the states rendered to frames, the windows of
    history_frames real frames the run logged. Every 10th transition is held out.
    Check: on those rows the run logged its own head's estimate (calibration/estimated_log_z_loss);
    the refit head's estimate is compared with it (MAE, correlation).
@@ -213,22 +213,25 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--rows", type=int, default=12)
     ap.add_argument("--fit-steps", type=int, default=4000)
+    ap.add_argument("--history", choices=["fifo", "all"], default="fifo",
+                    help="fifo: the run's own replay, its last replay_size transitions; all: every "
+                         "transition of the run (Hanqi's separate check, 2026-12-10)")
     a = ap.parse_args()
     run = Path(a.run)
-    out = Path(a.out) / run.name
+    out = Path(a.out) / (run.name + ("" if a.history == "fifo" else "-history_all"))
     out.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     cfg, wm, pre, env, world, policy, fs, ck = _setup(run, device)
     seed = cfg.seed
     t0 = time.time()
-    rows = _load_rows(run, policy.replay_size)
+    rows = _load_rows(run, policy.replay_size if a.history == "fifo" else 10 ** 9)
     idx, start_pos = _build_store(policy, pre, env, seed, rows, fs)
     est, y, test, train = _fit(policy, len(idx), a.fit_steps, seed)
     logged_est, logged_real = rows[EST][idx], rows[REAL][idx]
     fin = np.isfinite(logged_est) & np.isfinite(logged_real)
     corr = lambda u, v: float(np.corrcoef(u, v)[0, 1])
     fit = {
-        "run": str(run), "checkpoint_step": ck, "transitions": int(len(idx)),
+        "run": str(run), "checkpoint_step": ck, "history": a.history, "transitions": int(len(idx)),
         "fit_steps": a.fit_steps, "t_s": time.time() - t0,
         "target_vs_logged_realized_mae": float(np.abs(y[fin] - logged_real[fin]).mean()),
         "refit_vs_logged_head_mae": float(np.abs(est[fin] - logged_est[fin]).mean()),
