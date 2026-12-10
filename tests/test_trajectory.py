@@ -710,8 +710,12 @@ def test_the_default_dir_takes_the_default_settings_alone():
     adds cem_* and may change. A recorded eval needs skip_done: its rows end at each success."""
     defaults = OmegaConf.load(Path(online_eval.__file__).parent / "conf/online/eval.yaml")
     assert online_eval._changed(OmegaConf.merge(defaults, {"record_trajectory": True})) == []
-    for k, v in (("seed", 101), ("plan_cfg", "x.yaml"), ("planner", {"max_iter": 30})):
+    for k, v in (("seed", 101), ("plan_cfg", "x.yaml"), ("planner", {"max_iter": 30}),
+                 ("goals", "square.random.goals.json")):
         assert online_eval._changed(OmegaConf.merge(defaults, {k: v})) == [k]
+    # goals joins a variant's config.yaml only when set, so older variants' files still match
+    assert "goals" not in online_eval._variant_keys(defaults)
+    assert "goals" in online_eval._variant_keys(OmegaConf.merge(defaults, {"goals": "g.json"}))
     ws = SimpleNamespace(planner=SimpleNamespace(n_taken_actions=1, skip_done=False))
     with pytest.raises(ValueError, match="skip_done"):
         success_eval(ws, 100, record=True)

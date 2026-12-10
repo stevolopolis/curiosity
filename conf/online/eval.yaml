@@ -12,6 +12,8 @@ step: null                    # the checkpoint step to evaluate, or watch: each 
                               # null prints the run's table alone
 seed: 100                     # CEM's draws, restarted at every step (plan.py's seed)
 record_trajectory: false      # the rows also hold CEM's candidates, scores and plan (cem_*)
+goals: null                   # a goals file beside the environment yaml in place of the run's
+                              # own (e.g. square.random.goals.json); needs a variant
 variant: null                 # a name for settings other than the defaults: the results go to
                               # <run_dir>/success/<variant>/, beside the settings (config.yaml)
 
