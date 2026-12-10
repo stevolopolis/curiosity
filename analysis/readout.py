@@ -44,12 +44,14 @@ load and load_steps. Two groups, a subcommand each.
    <parent>_<variant> (e.g. novelty_recent), takes its parent's, dashed. Curves draw lines
    alone, save a stage's lone point, which a small marker keeps visible, hollow for a
    refinement. Columns and curves follow the arguments' order; one legend below the panels names
-   them all, as lines. Each panel also names its colour families in a compact legend: a line per
-   colour drawn in it, named by its policies' parent; when a caller's ORDER and CATEGORICAL give
-   several parents one colour, by their names' common words (prederror_plan20 for
-   prederror_plan20_do5 and _do20). The legend takes the columns and the spot, over steps 0 to
-   the last, that fit the panel and cover the fewest of its marks (its curves' points and lines,
-   bands, levels and texts), the fewest rows on a tie.
+   them all, as lines. Each panel also names its policy families in a compact legend: an entry
+   per family drawn in it, its policies' parents' first word (prederror for prederror_plan20_do5,
+   disagree for disagree_ensemble_p2e_lr), a line in the family's base colour: its word's first
+   ORDER slot's, of which a caller's variants may draw shades (the long-plan's). A policy drawn in
+   another hue (a hybrid, e.g. prior-work's novelty_prederror in pink beside novelty_urlb's
+   yellow) keeps an entry of its own: its parent, in its colour. The legend takes the columns
+   and the spot, over steps 0 to the last, that fit the panel and cover the fewest of its marks
+   (its curves' points and lines, bands, levels and texts), the fewest rows on a tie.
 
    --split <policy>,<policy>,... (repeatable) splits rows 3-6 into groups of policies: for k
    splits, each of those rows draws as k panels, 1/k of its height each, a split's policies
@@ -110,7 +112,6 @@ usage (repo root, ts env):
 """
 
 import argparse
-import os
 import sys
 from pathlib import Path
 
@@ -122,7 +123,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
-from matplotlib import ticker  # noqa: E402
+from matplotlib import colors, ticker  # noqa: E402
 from matplotlib.collections import PolyCollection  # noqa: E402
 from matplotlib.legend import Legend  # noqa: E402
 from matplotlib.transforms import Bbox  # noqa: E402
@@ -157,6 +158,7 @@ FAMILY = dict(fontsize=6.5, handlelength=1.2, handletextpad=0.4, labelspacing=0.
               columnspacing=0.9, borderpad=0.3, borderaxespad=0, frameon=False,
               labelcolor=INK_HEX)  # a panel's family legend
 SPOT = 4  # pt between a family legend's candidate spots
+HUE = 10 / 360  # the most a family's shades stray from its base's hue (long-plan's: < 4 deg)
 
 FPS, CRF = 25, 28  # frames a second; the MP4's default quality (--crf)
 SIZE = 320  # px, a panel's side and a chart's width
@@ -263,8 +265,8 @@ def _panel(ax, metric, runs, levels, cfg, group=None):
     """One environment's panel of one row: its policies' curves, (policy, _seeds' curve, seeds),
     those in group alone if given (a --split), on the y-range of all, and the levels per stage
     ({"released"|"oracle": {stage: value}}), their values in a legend above it. Returns each
-    drawn curve's end, (step, value, label, colour), and the colour families drawn, {colour:
-    {parent: None}}, in drawing order."""
+    drawn curve's end, (step, value, label, colour), and the families drawn, {(label, colour):
+    None} (_family), in drawing order."""
     steps = cfg.steps
     changes = [(c.at * steps, c.change) for c in cfg.environment.curriculum]
     bounds = [0] + [at for at, _ in changes] + [steps]
@@ -282,7 +284,7 @@ def _panel(ax, metric, runs, levels, cfg, group=None):
             if n > 1:  # shade the seeds' min to max
                 ax.fill_between(x, lo, hi, color=color, alpha=0.15, lw=0, zorder=1)
         if segments:
-            families.setdefault(color, {})[_parent(policy)] = None
+            families[_family(policy, color)] = None
             x, y = segments[-1][1][0][-1], segments[-1][1][1][-1]
             text = FORMATS[metric].format(y) + (f" (n={n})" if metric == "success" else "")
             ends.append((x, y, text, color))
@@ -325,6 +327,18 @@ def _parent(policy):
     return policy if policy in ORDER else policy.rsplit("_", 1)[0]
 
 
+def _family(policy, color):
+    """A policy's entry in its panel's family legend, (label, colour): its parent's first word in
+    that word's base colour (its first ORDER slot's), or, drawn in color of another hue (HUE), its
+    parent in color."""
+    word = _parent(policy).split("_")[0]
+    base = next(c for p, c in zip(ORDER, CATEGORICAL) if p.split("_")[0] == word)
+    hue, base_hue = (colors.rgb_to_hsv(colors.to_rgb(c))[0] for c in (color, base))
+    if abs((hue - base_hue + 0.5) % 1 - 0.5) <= HUE:  # a shade of the base
+        return word, base
+    return _parent(policy), color
+
+
 def _seeds(seeds):
     """A policy's curve from its seeds' points (curves' first output), which share their steps:
     {metric: {stage: (steps, mean, min, max)}}."""
@@ -358,16 +372,14 @@ def _label_ends(ax, ends):
 
 
 def _family_legend(ax, families, steps):
-    """A compact legend of the panel's colour families ({colour: {parent: None}}): a line of each
-    colour, named by its parent, or by its parents' common words when several share it; in the
-    columns and at the spot over steps 0 to steps that fit the panel and cover the fewest of its
-    marks, the fewest rows on a tie (a legend that fits nowhere: the least covering). Lay the
-    figure out first: it places the legend in pixels."""
+    """A compact legend of the panel's families ({(label, colour): None}, _family): a line of
+    each colour beside its label; in the columns and at the spot over steps 0 to steps that fit
+    the panel and cover the fewest of its marks, the fewest rows on a tie (a legend that fits
+    nowhere: the least covering). Lay the figure out first: it places the legend in pixels."""
     if not families:
         return
-    handles = [plt.Line2D([], [], color=c, lw=1.5) for c in families]
-    labels = ["_".join(os.path.commonprefix([p.split("_") for p in parents])) or "/".join(parents)
-              for parents in families.values()]
+    handles = [plt.Line2D([], [], color=c, lw=1.5) for _, c in families]
+    labels = [label for label, _ in families]
     renderer = ax.figure.canvas.get_renderer()
     lines = [a.get_transform().transform_path(a.get_path()) for a in ax.lines]
     shapes = [(c.get_transform().transform_path(p), isinstance(c, PolyCollection))
