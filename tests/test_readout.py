@@ -25,10 +25,16 @@
    frame's step alone, so parts rendered apart match the whole's frames bit for bit; a goal the
    eval counts as success shows the badge in all its frames, a failed one in none;
 3. an eval's latent distance to its goal on a third plot, per state of the goal's slot;
-4. --scale's frames keep even sides.
+4. --scale's frames keep even sides;
+5. pathstats: per window, the agent's contact with each object, each body's path less its
+   put-back shifts and without a teleport's env steps, the teleports, the blocks' touches counted
+   where they start, and each body's coverage up to the window's end; a policy's seeds as their
+   mean in a band of ±1 std (ddof=1), its n in the legend.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
+
+import json
 
 import numpy as np
 import pytest
@@ -353,6 +359,88 @@ def _bands(ax):
             ys = {x: v[v[:, 0] == x, 1] for x in np.unique(v[:, 0])}
             bands.append({int(x): (round(y.min(), 6), round(y.max(), 6)) for x, y in ys.items()})
     return bands
+
+
+C = (R.WALLS[1] - R.WALLS[0]) / R.CELLS  # px, a coverage cell's side
+
+
+def _path_run(path, seed=0, agent=1):
+    """A 4-step run of square and circle with a teleport, its states at cells' centres: the agent
+    moves `agent` cells right per env step to env step 10, then holds; the square a cell down per
+    env step to 10, env step 5's put-back moving it 2 cells left too, then holds, then a cell
+    left per env step from 15; env step 14 teleports the square and the agent 20 cells down; the
+    circle holds. The agent touches the square in env steps 0-3 and 10-11; the blocks touch in
+    3-5, 8-12 and 15."""
+    (path / ".hydra").mkdir(parents=True)
+    setup = {"objects": [{"shape": "square"}, {"shape": "circle"}],
+             "teleport": {"marker": [429, 423], "to": [107, 112]}}
+    cfg = {"seed": seed, "steps": 4,
+           "environment": {"name": "square_circle", "setup": setup, "curriculum": []}}
+    (path / ".hydra" / "config.yaml").write_text(yaml.safe_dump(cfg))
+    moves, shifts = np.zeros((4 * FS, 3, 2)), np.zeros((4 * FS, 3, 2))  # cells: agent, objects
+    moves[:10, 0], moves[:10, 1], shifts[5, 1] = (agent, 0), (0, 1), (-2, 0)
+    moves[14, :2], moves[15:, 1] = (0, 20), (-1, 0)
+    cells = np.cumsum(np.concatenate([[[(2, 2), (19, 9), (30, 30)]], moves + shifts]), 0)
+    xy = R.WALLS[0] + (cells + 0.5) * C  # (states, bodies, 2) px
+    touch = np.zeros((4 * FS, 4, 4), bool)  # per env step: agent, square, circle, walls
+    touch[[0, 1, 2, 3, 10, 11], 0, 1] = touch[[3, 4, 5, 8, 9, 10, 11, 12, 15], 1, 2] = True
+    rows = []
+    for step in range(1, 5):
+        js = range(FS * (step - 1), FS * step)
+        states = np.zeros((FS + 1, 10), np.float32)  # agent xy, x y angle per object, velocity
+        states[:, [0, 1, 2, 3, 5, 6]] = xy[js[0] : js[-1] + 2].reshape(FS + 1, 6)
+        contacts = np.full((FS, 4, 4, 2), np.nan, np.float32)
+        for e, j in enumerate(js):
+            for a, b in zip(*np.nonzero(touch[j])):
+                contacts[e, a, b] = contacts[e, b, a] = 10.0
+        rows.append({"step": step, "states": states, "contacts": contacts,
+                     "put_backs": shifts[js, 1:] * C, "actions": np.zeros((FS, 2), np.float32)})
+    save_trajectory(path, rows)
+    return path
+
+
+def test_path_stats_count_each_window(tmp_path, monkeypatch):
+    """Two windows of 10 env steps: the square's path leaves out its put-back shift, both
+    bodies' leave out the teleport; the blocks' touch from 8 to 12 starts once; coverage counts
+    the cells from the run's start, the agent's teleport cell added to its first window's 11."""
+    monkeypatch.setattr(R, "PATH_WINDOW", 2)  # loop steps a window
+    steps, stats = R._path_stats(_path_run(tmp_path / "run"))
+    want = {"contact1": [40, 20], "contact2": [0, 0], "teleports": [0, 1], "touches1-2": [2, 1],
+            "path0": [10 * C, 0], "coverage0": [11 / 16, 12 / 16],  # % of 1,600 cells
+            "path1": [10 * C, 5 * C], "coverage1": [11 / 16, 17 / 16],
+            "path2": [0, 0], "coverage2": [1 / 16, 1 / 16]}
+    assert steps.tolist() == [2, 4] and stats.keys() == want.keys()
+    for metric, values in want.items():
+        assert stats[metric].tolist() == pytest.approx(values, abs=1e-3), metric
+
+
+def test_pathstats_draws_each_policys_seeds_mean_and_std(tmp_path, monkeypatch):
+    """Two seeds of contact, the agent moving 10 and 20 cells in the first window: their mean,
+    15, in a band of ±1 std, ddof=1; novelty_recent's one seed, no band. A panel per metric, a
+    row per kind; the legend gives each policy's n; the json holds what is drawn."""
+    monkeypatch.setattr(R, "PATH_WINDOW", 2)
+    seeds = [_path_run(tmp_path / f"contact{s}", seed=s, agent=s + 1) for s in (0, 1)]
+    figs = []
+    monkeypatch.setattr(R.plt, "close", figs.append)
+    R.pathstats(tmp_path / "stats.png", [f"contact={r}" for r in seeds]
+                + [f"novelty_recent={_path_run(tmp_path / 'novelty')}"])
+    values = json.loads((tmp_path / "stats.json").read_text())
+    contact, novelty = values["policies"]["contact"], values["policies"]["novelty_recent"]
+    assert (contact["n"], contact["seeds"], novelty["n"]) == (2, [0, 1], 1)
+    std = np.sqrt(50) * C  # of 10 C and 20 C, ddof=1
+    assert contact["path0"]["mean"] == pytest.approx([15 * C, 0])
+    assert contact["path0"]["std"] == pytest.approx([std, 0]) and novelty["path0"]["std"] is None
+    fig = figs[-1]
+    titles = [ax.get_title(loc="left") for ax in fig.axes if ax.axison]
+    assert titles == ["Square contact", "Circle contact", "Teleports", "Square-circle touches",
+                      "Square path", "Circle path", "Agent path",
+                      "Square coverage", "Circle coverage", "Agent coverage"]
+    agent = fig.axes[6]  # rows of 4 panels: Agent path is the second row's third
+    assert agent.get_title(loc="left") == "Agent path"
+    (band,) = _bands(agent)  # contact's alone
+    assert band[2] == pytest.approx((15 * C - std, 15 * C + std), abs=1e-3)
+    assert [t.get_text() for t in fig.legends[0].get_texts()] == ["contact (n=2)",
+                                                                  "novelty_recent (n=1)"]
 
 
 SQUARE = OmegaConf.to_container(OmegaConf.load(ENV_DIR / "square.yaml"))

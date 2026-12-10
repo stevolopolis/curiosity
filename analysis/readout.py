@@ -109,6 +109,33 @@ load and load_steps. Two groups, a subcommand each.
    writes the k-th of n near-equal frame ranges alone, for parallel jobs; ffmpeg's concat demuxer
    joins the parts' MP4s.
 
+3. pathstats: how each policy moves the agent and the objects, `<out .png>` ("Path
+   statistics"): the policies given, in one environment, a curve per policy against the loop
+   step, a point per window of PATH_WINDOW (1,000) loop steps (5,000 env steps) at the window's
+   last step, from the trajectory's rows (states, contacts, put_backs). A panel per metric, a
+   row per kind:
+   1. per object, the agent's contact: the % of the window's env steps in which it touches the
+      object (contacts[e, 0, k] not NaN, as the suite figure's contact rows); in a world with a
+      teleport, the teleports: the env steps in which an object moves more than JUMP (200) px
+      (the teleport's marker to its `to` is 448 px); per pair of objects, their touches: the env
+      steps in which their contact starts (contacts[e, i, j] not NaN, NaN the env step before;
+      the run's first env step has none before it);
+   2. per object and the agent, its path, px: the sum of its centre's moves over the window's
+      env steps, each less the shift put_back gave it in that step (put_backs; the agent has
+      none), a teleport's env steps left out (the agent's too: a teleport moves it by the
+      block's vector);
+   3. per object and the agent, its coverage, cumulative: the % of the CELLS x CELLS (40 x 40)
+      cells over the arena (the walls' inner faces, WALLS) that its centre has been in, at any
+      state from the run's first to the window's last. A centre stays its body's half-width
+      from the walls, so no curve reaches 100.
+   Several dirs of a policy are its seeds: the curve is their mean, in a band of ±1 std (ddof=1;
+   none for one seed). A policy keeps the suite figure's colour (ORDER; a refinement dashed),
+   each panel names its families as the suite figure's do, and the legend below names each
+   policy with its seeds' count, n. <out>.json, beside the png, holds the values drawn: per
+   metric its title and y label; per policy, x, n, the seeds and runs, and per metric the mean,
+   the std and each seed's values. The runs share their environment, run length and saved
+   windows; their world has no curriculum.
+
 usage (repo root, ts env):
   python analysis/readout.py figure <out> [<policy>:<env>=<run dir> ...]
       [released:<env>=<dir> ...] [oracle:<env>=<dir> ...] [pending:<env>=<note> ...]
@@ -116,11 +143,14 @@ usage (repo root, ts env):
   python analysis/readout.py video <out .mp4> <run dir | success .npz>[=<title>]
       [--goal] [--cem] [--chart contact|distance] [--steps <first>-<last>]
       [--window <loop steps>] [--scale <x>] [--crf <n>] [--part <k>/<n>]
+  python analysis/readout.py pathstats <out .png> <policy>=<run dir> ...
 """
 
 import argparse
+import json
 import re
 import sys
+from itertools import combinations
 from pathlib import Path
 
 import cv2
@@ -141,7 +171,8 @@ from scipy.stats import rankdata  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the repo root, for env and online
 import env  # noqa: E402,F401  registers the gym ids
 from env.pusht import pusht_env  # noqa: E402
-from online.environment import AGENT_RADIUS, ENV_DIR, block_polygons, stage, stage_world  # noqa
+from online.environment import (AGENT_RADIUS, ENV_DIR, WALLS, block_polygons, stage,  # noqa
+                                stage_world)
 from online.trajectory import heldout_means, load, load_steps  # noqa: E402
 
 ORDER = ["contact", "prederror", "disagree_ensemble", "novelty", "goal",
@@ -170,6 +201,9 @@ FAMILY = dict(fontsize=6.5, handlelength=1.2, handletextpad=0.4, labelspacing=0.
               labelcolor=INK_HEX)  # a panel's family legend
 SPOT = 4  # pt between a family legend's candidate spots
 HUE = 10 / 360  # the most a family's shades stray from its base's hue (long-plan's: < 4 deg)
+PATH_WINDOW = 1000  # loop steps per point of pathstats' curves
+JUMP = 200  # px: an object moving farther in one env step was teleported (marker to `to`: 448)
+CELLS = 40  # pathstats' coverage grid: cells per side of the arena (WALLS)
 
 FPS, CRF = 25, 28  # frames a second; the MP4's default quality (--crf)
 SIZE = 320  # px, a panel's side and a chart's width
@@ -555,6 +589,141 @@ def figure(out, args):
     fig.savefig(f"{out}.png", dpi=130, bbox_inches="tight")
     plt.close(fig)
     print(f"wrote {out}.png")
+
+
+def _path_stats(run_dir):
+    """A run's path statistics (pathstats) per window of PATH_WINDOW loop steps it has saved in
+    full: the windows' last loop steps (windows,), and {metric: (windows,)}, keyed as
+    _path_panels keys them."""
+    run_dir = Path(run_dir)
+    setup = OmegaConf.load(run_dir / ".hydra" / "config.yaml").environment.setup
+    t = load(run_dir)
+    n, fs = len(setup.objects), t["actions"].shape[1]
+    assert t["step"].tolist() == list(range(1, len(t["step"]) + 1)), run_dir
+    w = len(t["step"]) // PATH_WINDOW  # the windows saved in full
+    rows = w * PATH_WINDOW
+    st = t["states"][:rows].astype(np.float64)  # (rows, fs + 1, D): agent xy, x, y, angle a block
+    assert np.array_equal(st[:-1, -1], st[1:, 0]), f"{run_dir}: rows that do not join up"
+    xy = np.stack([st[..., :2], *(st[..., 3 * k - 1 : 3 * k + 1] for k in range(1, n + 1))], 2)
+    shift = np.concatenate([np.zeros((rows, fs, 1, 2)), t["put_backs"][:rows]], 2)  # agent: none
+    move = np.linalg.norm(np.diff(xy, axis=1) - shift, axis=-1).reshape(rows * fs, n + 1)
+    jumped = (move[:, 1:] > JUMP).any(1) & ("teleport" in setup)  # a teleport's env steps
+    touch = ~np.isnan(t["contacts"][:rows, ..., 0]).reshape(rows * fs, n + 2, n + 2)
+    onset = touch & ~np.concatenate([np.zeros_like(touch[:1]), touch[:-1]])  # a contact's start
+    at = np.concatenate([xy[:1, 0], xy[:, 1:].reshape(rows * fs, n + 1, 2)])  # (states, n + 1, 2)
+    cell = np.clip((at - WALLS[0]) // ((WALLS[1] - WALLS[0]) / CELLS), 0, CELLS - 1).astype(int)
+    ends = fs * PATH_WINDOW * np.arange(1, w + 1)  # each window's last state
+    stats = {f"contact{k}": 100 * touch[:, 0, k].reshape(w, -1).mean(1) for k in range(1, n + 1)}
+    if "teleport" in setup:
+        stats["teleports"] = jumped.reshape(w, -1).sum(1)
+    for i, j in combinations(range(1, n + 1), 2):
+        stats[f"touches{i}-{j}"] = onset[:, i, j].reshape(w, -1).sum(1)
+    for e in range(n + 1):  # the agent, then each object
+        stats[f"path{e}"] = np.where(jumped, 0, move[:, e]).reshape(w, -1).sum(1)
+        first = np.unique(cell[:, e, 1] * CELLS + cell[:, e, 0], return_index=True)[1]
+        stats[f"coverage{e}"] = 100 * (first[:, None] <= ends).sum(0) / CELLS**2  # cumulative
+    return PATH_WINDOW * np.arange(1, w + 1), stats
+
+
+def _path_panels(setup):
+    """pathstats' panels of a world's setup, a row per kind, each [(metric, title, y label)]: the
+    contacts, then the teleports and touches; the paths; the coverages (entity 0 the agent, k
+    object k; each object, then the agent)."""
+    names = ["agent", *(o.shape for o in setup.objects)]
+    names = [name[:1].upper() + name[1:] for name in names]
+    per, entities = f"per {PATH_WINDOW:,} steps", [*range(1, len(names)), 0]
+    first = [(f"contact{k}", f"{names[k]} contact", "% of env steps") for k in entities[:-1]]
+    if "teleport" in setup:
+        first.append(("teleports", "Teleports", f"teleports {per}"))
+    first += [(f"touches{i}-{j}", f"{names[i]}-{names[j].lower()} touches",
+               f"contact starts {per}") for i, j in combinations(entities[:-1], 2)]
+    return [first, [(f"path{e}", f"{names[e]} path", f"px {per}") for e in entities],
+            [(f"coverage{e}", f"{names[e]} coverage", f"% of {CELLS} × {CELLS} cells, cumulative")
+             for e in entities]]
+
+
+def pathstats(out, args):
+    """The path statistics figure of the arguments (<policy>=<run dir>, a policy's dirs its
+    seeds; one environment) to out (.png), its values to out's .json."""
+    runs, cfgs = {}, {}
+    for arg in args:
+        policy, _, path = arg.partition("=")
+        cfg = OmegaConf.load(Path(path) / ".hydra" / "config.yaml")
+        assert _parent(policy) in ORDER, f"{policy}: add it to ORDER"
+        assert int(cfg.seed) not in runs.get(policy, {}), f"{policy}: two runs of seed {cfg.seed}"
+        runs.setdefault(policy, {})[int(cfg.seed)] = path
+        cfgs[cfg.environment.name, int(cfg.steps)] = cfg
+    assert len(cfgs) == 1, f"one environment, one run length: {list(cfgs)}"
+    (cfg,) = cfgs.values()
+    assert not cfg.environment.curriculum, "pathstats: a world without curriculum changes"
+    panels = [p for row in _path_panels(cfg.environment.setup) for p in row]
+    values = {"env": cfg.environment.name, "steps": int(cfg.steps), "window": PATH_WINDOW,
+              "metrics": {m: {"title": title, "ylabel": label} for m, title, label in panels},
+              "policies": {}}
+    for policy, seeds in runs.items():
+        stats = [_path_stats(seeds[s]) for s in sorted(seeds)]
+        x, n = stats[0][0], len(seeds)
+        assert all(np.array_equal(s[0], x) for s in stats), f"{policy}: seeds with other windows"
+        drawn = {"x": x.tolist(), "n": n, "seeds": sorted(seeds),
+                 "runs": [str(seeds[s]) for s in sorted(seeds)]}
+        for metric, _, _ in panels:
+            y = np.array([s[1][metric] for s in stats], np.float64)  # (seeds, windows)
+            drawn[metric] = {"mean": y.mean(0).tolist(),
+                             "std": y.std(0, ddof=1).tolist() if n > 1 else None,
+                             "per_seed": y.tolist()}
+        values["policies"][policy] = drawn
+    fig = _pathstats_figure(values, cfg)
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=130, bbox_inches="tight")
+    plt.close(fig)
+    Path(out).with_suffix(".json").write_text(json.dumps(values, indent=1))
+    print(f"wrote {out} and its .json")
+
+
+def _pathstats_figure(values, cfg):
+    """pathstats' figure of its values: a panel per metric in _path_panels' rows, a curve per
+    policy in its colour (ORDER; a refinement dashed) in a band of ±1 std, each panel's family
+    legend (_family_legend), and a legend below naming each policy with its n."""
+    rows, steps = _path_panels(cfg.environment.setup), int(cfg.steps)
+    cols = max(len(row) for row in rows)
+    fig, axes = plt.subplots(len(rows), cols, figsize=(4.6 * cols, 3 * len(rows)), squeeze=False,
+                             layout="constrained")
+    fig.set_facecolor(SURFACE)
+    fig.suptitle("Path statistics", x=0, ha="left", color=INK_HEX, fontsize=12)
+    drawn = []  # each panel and the families drawn in it
+    for row, axs in zip(rows, axes):
+        for ax in axs[len(row):]:  # blank a row's spare panels
+            ax.set_axis_off()
+        for ax, (metric, title, label) in zip(axs, row):
+            families, top = {}, 1.0
+            for policy, v in values["policies"].items():
+                colour, child = CATEGORICAL[ORDER.index(_parent(policy))], policy not in ORDER
+                x, mean = v["x"], np.array(v[metric]["mean"])
+                ax.plot(x, mean, color=colour, lw=1, ls="--" if child else "-", ms=4,
+                        marker="o" if len(x) == 1 else "None", label=policy)  # a lone point
+                hi = mean
+                if v[metric]["std"] is not None:  # shade ±1 std of the seeds
+                    hi = mean + v[metric]["std"]
+                    ax.fill_between(x, mean - v[metric]["std"], hi, color=colour, alpha=0.15,
+                                    lw=0, zorder=1)
+                families[_family(policy, colour)] = None
+                top = max(top, hi.max())
+            _style(ax, steps)
+            ax.set_xlim(-steps / 40, steps * 41 / 40)
+            ax.set_ylim(0, 1.15 * top)
+            ax.set_title(title, color=INK_HEX, fontsize=9, loc="left")
+            ax.set_ylabel(label, color=INK_HEX, fontsize=9)
+            drawn.append((ax, families))
+    for ax in axes[-1]:
+        ax.set_xlabel("loop step", color=MUTED_HEX, fontsize=9)
+    handles, policies = axes[0, 0].get_legend_handles_labels()
+    labels = [f"{p} (n={values['policies'][p]['n']})" for p in policies]
+    fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 0), ncol=cols,
+               frameon=False, fontsize=8, labelcolor=INK_HEX)
+    fig.draw_without_rendering()  # lay the panels out, then place the family legends
+    for ax, families in drawn:
+        _family_legend(ax, families, steps)
+    return fig
 
 
 def _rgb(hex_):
@@ -1171,7 +1340,8 @@ def _angle_error(angle, goal):
 
 
 def main(argv):
-    commands = {"figure": lambda a: figure(a[0], a[1:]), "video": _video_main}
+    commands = {"figure": lambda a: figure(a[0], a[1:]), "video": _video_main,
+                "pathstats": lambda a: pathstats(a[0], a[1:])}
     if not argv or argv[0] not in commands:
         sys.exit(f"usage: readout.py {{{'|'.join(commands)}}} ...; see its docstring")
     commands[argv[0]](argv[1:])
