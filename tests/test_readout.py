@@ -261,24 +261,26 @@ def test_splits_draw_rows_3_to_6_a_panel_per_group(tmp_path, monkeypatch):
 def test_each_panel_names_its_colour_families(tmp_path, monkeypatch):
     """A panel's compact legend: a line per colour drawn in it, in that colour, named by its
     parent (novelty_recent's novelty), or by its parents' common words when two share a colour
-    (prederror_cap50 given prederror's slot colour, as the long-plan's prederror_plan20 pair);
+    (the long-plan's prederror_plan20_do5 and _do20, each its own slot in prederror's colour);
     a split's panel names its group's alone."""
-    slot, colour = len(R.ORDER), R.CATEGORICAL[R.ORDER.index("prederror")]
-    monkeypatch.setattr(R, "ORDER", R.ORDER + ["prederror_cap50"])  # a slot of its own
-    monkeypatch.setattr(R, "CATEGORICAL", R.CATEGORICAL[:slot] + [colour])  # prederror's colour
+    slot, shared = len(R.ORDER), R.CATEGORICAL[R.ORDER.index("prederror")]
+    pair = ["prederror_plan20_do5", "prederror_plan20_do20"]
+    monkeypatch.setattr(R, "ORDER", R.ORDER + pair)  # a slot each, one colour
+    monkeypatch.setattr(R, "CATEGORICAL", R.CATEGORICAL[:slot] + [shared, shared])
     run = _run(tmp_path / "run")
-    args = [f"{p}:square_growing={run}" for p in (*POLICIES, "prederror")]
-    splits = ["--split", "contact,novelty_recent", "--split", "prederror_cap50,prederror"]
+    args = [f"{p}:square_growing={run}" for p in ("contact", "novelty_recent", *pair)]
+    splits = ["--split", "contact,novelty_recent", "--split", ",".join(pair)]
     figs = []
     monkeypatch.setattr(R.plt, "close", figs.append)
     R.figure(tmp_path / "families", args + splits)
-    every, groups = ["contact", "novelty", "prederror"], [["contact", "novelty"], ["prederror"]]
+    colours = {p: R.CATEGORICAL[R.ORDER.index(p)] for p in ("contact", "novelty")}
+    colours["prederror_plan20"] = shared
+    every, groups = list(colours), [["contact", "novelty"], ["prederror_plan20"]]
     assert len(figs[-1].axes) == 10  # rows 1-2, then rows 3-6 a panel per split
     for ax, names in zip(figs[-1].axes, [every] * 2 + groups * 4):
         (legend,) = [a for a in ax.artists if isinstance(a, Legend)]
         assert [t.get_text() for t in legend.get_texts()] == names
-        assert [h.get_color() for h in legend.get_lines()] == [
-            R.CATEGORICAL[R.ORDER.index(name)] for name in names]
+        assert [h.get_color() for h in legend.get_lines()] == [colours[n] for n in names]
 
 
 def _drawn(ax):

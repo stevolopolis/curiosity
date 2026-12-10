@@ -48,8 +48,8 @@ load and load_steps. Two groups, a subcommand each.
    colour drawn in it, named by its policies' parent; when a caller's ORDER and CATEGORICAL give
    several parents one colour, by their names' common words (prederror_plan20 for
    prederror_plan20_do5 and _do20). The legend takes the columns and the spot, over steps 0 to
-   the last, that cover the fewest of the panel's marks (its curves' points and lines, bands,
-   levels and texts), the fewest rows on a tie.
+   the last, that fit the panel and cover the fewest of its marks (its curves' points and lines,
+   bands, levels and texts), the fewest rows on a tie.
 
    --split <policy>,<policy>,... (repeatable) splits rows 3-6 into groups of policies: for k
    splits, each of those rows draws as k panels, 1/k of its height each, a split's policies
@@ -360,8 +360,9 @@ def _label_ends(ax, ends):
 def _family_legend(ax, families, steps):
     """A compact legend of the panel's colour families ({colour: {parent: None}}): a line of each
     colour, named by its parent, or by its parents' common words when several share it; in the
-    columns and at the spot over steps 0 to steps that cover the fewest of the panel's marks,
-    the fewest rows on a tie. Lay the figure out first: it places the legend in pixels."""
+    columns and at the spot over steps 0 to steps that fit the panel and cover the fewest of its
+    marks, the fewest rows on a tie (a legend that fits nowhere: the least covering). Lay the
+    figure out first: it places the legend in pixels."""
     if not families:
         return
     handles = [plt.Line2D([], [], color=c, lw=1.5) for c in families]
@@ -380,6 +381,7 @@ def _family_legend(ax, families, steps):
         w, h = legend.get_window_extent(renderer).size
         if ncol > 1 and w > area.width:  # stop past the steps' width
             break
+        fits = w <= area.width and h <= area.height
         ys = np.linspace(area.y1 - h, area.y0, int(max(area.height - h, 0) // gap) + 1)
         xs = np.linspace(area.x0, area.x1 - w, int(max(area.width - w, 0) // gap) + 1)
         for y in ys:  # top first, then left first
@@ -389,7 +391,7 @@ def _family_legend(ax, families, steps):
                                for p in lines)
                            + sum(p.intersects_bbox(box, filled) for p, filled in shapes)
                            + sum(box.overlaps(t) for t in texts))
-                key = covered, -(-len(labels) // ncol)  # the marks covered, the rows
+                key = not fits, covered, -(-len(labels) // ncol)  # then the marks, the rows
                 if best is None or key < best[0]:
                     best = key, legend, ax.transAxes.inverted().transform((x, y + h))
     _, legend, corner = best
