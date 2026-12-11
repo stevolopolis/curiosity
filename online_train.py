@@ -289,7 +289,11 @@ def main(cfg: OmegaConf):
                          f"shift {shift}, agent moved to {agent}")
             start = state  # the last target's end
         jumped = per_task or target_idx == 0 or changed  # the frames jump; the buffer emptied
-        policy.set_task({"obs_g": obs_g, "jumped": jumped})
+        def render(state, stage=stage):  # a state's observation in this target's world
+            goal_env.update_env(worlds[stage])
+            return goal_env.prepare(cfg.seed, to_prepare(state, goal_env.sim_hz))[0]
+
+        policy.set_task({"obs_g": obs_g, "jumped": jumped, "world": worlds[stage], "render": render})
         for chunk in range(n_chunks):
             frames, states, env_actions, infos, shifts, jumped = [obs], [state], [], [], [], False
             for _ in range(frameskip):

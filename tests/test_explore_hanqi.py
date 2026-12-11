@@ -58,7 +58,7 @@ def _policy(goals, go_chunks, explore=6, contact=4, frameskip=2, k=2):
     p.goals, p.go_chunks, p.top_n, p.frontier_space = goals, go_chunks, 3, "wm"
     p.radius, p.max_turn, p.agent_radius, p.movers = 100.0, 0.5, -70.0, 1
     p._goal_rng = np.random.default_rng(0)
-    p._render, p._world, p._bodies = (lambda s: {"visual": np.zeros((4, 4, 3), np.uint8)}), None, None
+    p._render, p._world, p._bodies = (lambda s: {"visual": np.zeros((4, 4, 3), np.uint8)}), None, []
     p._states, p._goal, p._goal_chunks = [], None, 0
     p._dino = p._dino_feats = None
     p.mode, p.counts = None, {"goals": 0, "reached": 0, "no_goal": 0}
@@ -116,6 +116,15 @@ def test_frontier_goal_is_a_novel_seen_state():
     p._states.append(env._get_obs())  # the next chunk start, its frame not in yet
     picks = {float(p._frontier()[0]) for _ in range(30)}
     assert picks <= {7.0, 8.0, 9.0} and picks  # the 3 states farthest from the rest (top_n 3)
+
+
+@pytest.mark.parametrize("goals,missing", [("local", "_render"), ("frontier", "_render"), ("local", "_bodies")])
+def test_missing_render_or_world_raises(goals, missing):
+    # 2026-12-10: full runs without online_train.py's render/world fell back to novelty silently
+    p, env = _policy(goals, go_chunks=2), _Env()
+    setattr(p, missing, None)
+    with pytest.raises(RuntimeError, match="render"):
+        _run(p, env, 20)
 
 
 @pytest.mark.parametrize("bad", [dict(goals="x"), dict(frontier_space="x"), dict(go_chunks=0)])

@@ -144,8 +144,11 @@ class GoalPhasePolicy(ContactNoveltyPolicy):
 
     def _new_goal(self, env):
         """Pick a goal, render its observation and hand it to the goal CEM. False if none."""
+        if self._render is None or (self.goals == "local" and self._bodies is None):
+            raise RuntimeError("GoalPhasePolicy needs set_task's 'render' (and 'world' for local "
+                               "goals): online_train.py passes both")
         goal = self._local() if self.goals == "local" else self._frontier()
-        if goal is None or self._render is None:
+        if goal is None:
             self.counts["no_goal"] += 1
             return False
         obs_g = self._render(goal)
