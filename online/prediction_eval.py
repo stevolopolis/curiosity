@@ -39,15 +39,21 @@ def heldout_losses(trainer, probes):
     step's states and actions, and wm_losses' terms on the (num_hist + num_pred)-frame window
     that ends at the row's end frame, each window on its own; NaN for the segment's first rows,
     which end before a window fits. And per stage, latent_stats of the visual latents of its
-    segments' frames, from the losses' own encode: the output of SmallResNetGeM's projection
-    head, the one visual token per frame."""
+    segments' frames, from the losses' own encode: the projection head's output for SmallResNetGeM,
+    or the mean over patches for DINO-WM."""
     wm = trainer.wm
     n = wm.num_hist + wm.num_pred
     rows, latents = [], {}
     for stage, (obs_seqs, act_seqs, states, actions) in probes.items():
         s = int(stage[len("stage"):])
         frames, segments = [], []  # per window, the latents of its frames; per segment, theirs
-        hook = wm.encoder.projection.register_forward_hook(lambda m, i, out: frames.append(out))
+        # Average spatial tokens only for the collapse diagnostics, never the losses.
+        if hasattr(wm.encoder, "projection"):
+            hook = wm.encoder.projection.register_forward_hook(lambda m, i, out: frames.append(out))
+        else:
+            hook = wm.encoder.register_forward_hook(
+                lambda m, i, out: frames.append(out.mean(dim=1))
+            )
         try:
             for i, (o, a) in enumerate(zip(obs_seqs, act_seqs)):
                 obs, act = wm_windows(trainer, o, a)

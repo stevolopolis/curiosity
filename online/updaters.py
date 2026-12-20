@@ -50,6 +50,7 @@ class FullFinetuner(AdaJEPATrainer):
         steps: int = 1,
         persistent_optimizer: bool = False,  # keep the optimizers across finetune() until reset()
         ckpt_path: str = None,  # resume its saved optimizer states; None: all start fresh
+        microbatch: int = None,  # windows per backward pass for a frozen encoder
     ):
         super().__init__(
             wm,
@@ -60,6 +61,9 @@ class FullFinetuner(AdaJEPATrainer):
             persistent_optimizer=persistent_optimizer,
         )
         self.action_encoder_lr = action_encoder_lr
+        if microbatch is not None and (microbatch < 1 or self._ada_encoder_params or wm.vcreg):
+            raise ValueError("Microbatches need positive size, a frozen encoder and no VCReg")
+        self.microbatch = microbatch
         self._saved_states = {}
         if ckpt_path is not None:
             payload = torch.load(ckpt_path, map_location="cpu")  # load modules too: no weights_only
@@ -160,9 +164,21 @@ class FullFinetuner(AdaJEPATrainer):
         for step in range(self.steps):
             for optimizer in optimizers.values():
                 optimizer.zero_grad()
-            parts = [self.wm(o, a)[4] for o, a in windows]  # loss_components: loss is [3]
-            terms = {k: torch.stack([p[k] for p in parts]).mean() for k in parts[0]}
-            terms["loss"].backward()
+            if self.microbatch is None:
+                parts = [self.wm(o, a)[4] for o, a in windows]
+                terms = {k: torch.stack([p[k] for p in parts]).mean() for k in parts[0]}
+                terms["loss"].backward()
+            else:
+                terms = {}
+                for obs, act in windows:
+                    for start in range(0, len(act), self.microbatch):
+                        end = min(start + self.microbatch, len(act))
+                        weight = (end - start) / len(act) / len(windows)
+                        part = {k: v[start:end] for k, v in obs.items()}
+                        values = self.wm(part, act[start:end])[4]
+                        (values["loss"] * weight).backward()
+                        for k, value in values.items():
+                            terms[k] = terms.get(k, 0) + value.detach() * weight
             for optimizer in optimizers.values():
                 optimizer.step()
             values = torch.stack([v.detach() for v in terms.values()]).tolist()  # one sync

@@ -126,7 +126,9 @@ class _ScoreCEM(CEMPlanner):
         same weights (the update steps them in place), so the same z, without a launch per
         kernel. Eager on the CPU, and with the predictor's dropout on, whose draws a replay
         would not repeat."""
-        if act.device.type != "cuda" or self.wm.predictor.training:
+        # Separate graph pools for the 1, 5 and 20 step calls exceed DINO's memory budget.
+        if (act.device.type != "cuda" or self.wm.predictor.training
+                or hasattr(self.wm, "encoder_image_size")):
             return self.wm.rollout(obs_0=None, act=act, z_obs_0=z_0)[1]
         key = (act.shape, *(v.shape for v in z_0.values()))
         if key not in self._graphs:
@@ -300,7 +302,12 @@ class _CuriosityPolicy(_ScorePolicy):
         self.replay_size = replay_size
         self.train_steps = train_steps
         self.batch_size = batch_size
-        z_dim = wm.encoder.emb_dim  # one visual token per frame
+        z_dim = wm.encoder.emb_dim
+        if getattr(wm.encoder, "feature_key", None) == "x_norm_patchtokens":
+            side = wm.encoder_image_size // wm.encoder.patch_size
+            if getattr(wm.encoder, "projector_name", None) == "global":
+                side = wm.encoder.projector.pool_hw
+            z_dim *= side ** 2
         self.action_input = action_input
         in_dim = z_dim + action_dim if action_input else z_dim  # (z, a), or z alone
         with torch.random.fork_rng(devices=[]):  # the heads' init; the global RNG resumes after
@@ -678,11 +685,15 @@ class EnsembleDisagreePolicy(_ScorePolicy):
             for _ in range(trainer.steps):
                 losses = []
                 for member, optimizer in zip(self.members, self._optimizers):
-                    loss = trainer._prediction_loss(z, predictor=member)
                     optimizer.zero_grad()
-                    loss.backward()
+                    total = 0
+                    for part in z.split(getattr(trainer, "microbatch", None) or len(z)):
+                        loss = trainer._prediction_loss(part, predictor=member)
+                        weighted = loss * (len(part) / len(z))
+                        weighted.backward()
+                        total = total + weighted.detach()
                     optimizer.step()
-                    losses.append(loss.item())
+                    losses.append(total.item())
             self._dropout_rng = rng.get_state()
         self.members.eval()
         return {f"policy/ensemble/member_loss/{k}": loss for k, loss in enumerate(losses)}

@@ -43,6 +43,9 @@ class CEMPlanner(BasePlanner):
         self.opt_steps = opt_steps
         self.eval_every = eval_every
         self.logging_prefix = logging_prefix
+        # Score one goal at a time for DINO-WM. Noise and elites still use every sample.
+        if hasattr(wm, "encoder_image_size"):
+            rollout_batch = num_samples
         self.rollout_batch = rollout_batch  # samples per wm.rollout call: whole goals, >= 1
         self.recorder = None  # takes each scored batch and the plan (online/trajectory.py)
 
