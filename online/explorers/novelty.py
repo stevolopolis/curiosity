@@ -162,7 +162,13 @@ class NoveltyPolicy(_ScorePolicy):
 
     def _score(self, z_hat):
         """The novelty of each predicted token's visual part; z_hat is its visual_prop."""
-        z = z_hat[..., : self.wm.encoder.emb_dim]  # drop proprio: agent xy
+        width = self.wm.encoder.emb_dim
+        if getattr(self.wm.encoder, "feature_key", None) == "x_norm_patchtokens":
+            # visual_prop concatenates proprio to each patch before flattening the frame.
+            patches = z_hat.unflatten(-1, (-1, width + self.wm.proprio_dim))
+            z = patches[..., :width].flatten(2)
+        else:
+            z = z_hat[..., :width]
         return self._memory.novelty(z, self.k)
 
     def _real_hist(self):
@@ -194,8 +200,7 @@ class NoveltyURLBPolicy(NoveltyPolicy):
     batch. What still differs from URLB's APT (Laskin et al. 2021, agent/icm_apt.py):
     - URLB scores the batch's own states, each one its own nearest neighbour; this scores
       imagined tokens against the batch;
-    - URLB's latent is the 512-d trunk of an ICM encoder trained beside the agent; this is the
-      world model's 384-d visual latent;
+    - URLB uses the ICM trunk. Here each frame uses the world model's full visual latent;
     - URLB trains a DDPG actor-critic on the bonus; this plans on it with CEM."""
 
     def __init__(self, wm, preprocessor, seed, knn_batch, **kwargs):
