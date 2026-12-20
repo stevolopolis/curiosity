@@ -42,6 +42,7 @@ import torch.nn.functional as F
 from omegaconf import OmegaConf
 
 from online.explorers.base import _ChunkPolicy, clip_to_arena
+from online.explorers.dns import _refit
 from online.stream import model_segment
 from online.trajectory import LONG_HORIZON
 from plan import DummyWandbRun
@@ -61,10 +62,17 @@ class _ScoreCEM(CEMPlanner):
     of its score (cem_score_first) and, on a probe row (recorder.probing), each scored batch's
     samples extended to LONG_HORIZON model steps with each step's score (_extend): the steps past
     the horizon draw from the CEM's own generator, seeded by seed, and the ranking, the refit and
-    the plan read the batch's own rollout alone, so they are a plain CEM's."""
+    the plan read the batch's own rollout alone. With dns_k, only exploration changes:
+    keep the best plan and select parents by distance to equally or better scoring rollouts."""
 
-    def __init__(self, score_fn, seed, **kwargs):
+    def __init__(self, score_fn, seed, dns_k=None, **kwargs):
         super().__init__(objective_fn=None, **kwargs)
+        if dns_k is not None:
+            if type(dns_k) is not int or dns_k < 1 or not 2 <= self.topk <= self.num_samples:
+                raise ValueError("DNS needs a positive integer k and 2 <= topk <= num_samples")
+            if score_fn is None:
+                raise ValueError("DNS needs a rollout score")
+        self.dns_k = dns_k
         self.score_fn = score_fn
         self._graphs = {}  # per input shape: the graph, its static inputs and its output
         self._long_rng = torch.Generator().manual_seed(seed)  # the extensions' steps
@@ -75,7 +83,13 @@ class _ScoreCEM(CEMPlanner):
         model step and, on a probe row, of the extended samples."""
         recording = self.recorder is not None and self.recorder.fields
         self._probing, self._project = recording and self.recorder.probing(), project
-        plan, valid = super().plan(obs_0, obs_g, actions, step, active, project)
+        if self.dns_k is None:
+            plan, valid = super().plan(obs_0, obs_g, actions, step, active, project)
+        else:
+            if active is not None or len(obs_0["visual"]) != 1:
+                raise ValueError("DNS plans one exploration stream")
+            plan = self._dns_plan(obs_0, obs_g, actions, project)
+            valid = np.full(1, np.inf)
         self._probing, self._project = False, None
         if recording:
             goals = torch.arange(len(plan), device=plan.device)
@@ -85,6 +99,35 @@ class _ScoreCEM(CEMPlanner):
             first = self._step_scores(z_obs_0, plan[goals][:, None], goals)[:, 0]
             self.recorder.record_first(goals, first)
         return plan, valid
+
+    @torch.no_grad()
+    def _dns_plan(self, obs_0, obs_g, actions, project):
+        """Draw the usual CEM budget. Return the highest scoring candidate seen."""
+        z_0, _ = self._encoded(obs_0, obs_g)
+        mu, sigma = self.init_mu_sigma(obs_0, actions)
+        center, sd = mu[:, None].to(self.device), sigma[:, None].to(self.device)
+        g = torch.arange(1, device=self.device)
+        parents = None
+        for _ in range(self.opt_steps):
+            noise = torch.randn(self.num_samples, self.horizon, self.action_dim)
+            action = noise.to(self.device)[None] * sd + center
+            action[:, 0] = center[:, 0]
+            if project is not None:
+                action = project(action)
+            scores, z = self._scored_rollout(z_0, action, g)
+            desc = self.wm.visual_only(z[:, -self.horizon:]).flatten(1).float()[None]
+            loss = -scores.sum(1)[None]
+            parents, center, sd = _refit(action, loss, desc, parents, self.topk, self.dns_k)
+            if self._probing:
+                self._extend(z_0, action, g)
+            if self.recorder is not None:
+                self.recorder.record(g, action, loss)
+        if not parents[1][:, 0].isfinite().all():
+            raise ValueError("DNS found no finite plan")
+        plan = self._projected(parents[0][:, 0], g, project)
+        if self.recorder is not None:
+            self.recorder.planned(plan, g)
+        return plan
 
     def _rollout_loss(self, z_obs_0, z_obs_g, action, g, step):
         """Minus the summed score of every sample of goals g: (len(g), samples). On a probe
@@ -97,11 +140,16 @@ class _ScoreCEM(CEMPlanner):
     def _step_scores(self, z_obs_0, action, g):
         """score_fn of each step of every sample of goals g, action (len(g), samples, T,
         action_dim): (len(g) * samples, T)."""
+        return self._scored_rollout(z_obs_0, action, g)[0]
+
+    def _scored_rollout(self, z_obs_0, action, g):
+        """Per-step scores and the rollout they came from, including its real context."""
         z_0 = {k: v[g].repeat_interleave(action.shape[1], dim=0) for k, v in z_obs_0.items()}
         act = action.flatten(0, 1)
         with torch.no_grad():
-            i_z_obses, _ = self.wm.separate_emb(self._rollout(act, z_0))
-            return self.score_fn(i_z_obses["visual"].flatten(2), act)
+            z = self._rollout(act, z_0)
+            i_z_obses, _ = self.wm.separate_emb(z)
+            return self.score_fn(i_z_obses["visual"].flatten(2), act), z
 
     def _extend(self, z_obs_0, action, g):
         """Hand the recorder the samples of goals g, action (len(g), samples, T, action_dim),
@@ -163,12 +211,11 @@ class _PredictionScoreCEM(_ScoreCEM):
         super().__init__(score_fn, **kwargs)
         self.hist = None  # set by the policy's _plan
 
-    def _step_scores(self, z_obs_0, action, g):
-        """The score of each step of every sample of goals g, action (len(g), samples, T,
-        action_dim): (len(g) * samples, T)."""
+    def _scored_rollout(self, z_obs_0, action, g):
         z_0, act = self._start(z_obs_0, action, g)
         with torch.no_grad():
-            return self._rollout_score(z_0, act, action.shape[2])
+            z = self._rollout(act, z_0)
+            return self._rollout_score(z, action.shape[2]), z
 
     def _start(self, z_obs_0, action, g):
         """wm.rollout's start for every sample of goals g: the real frames, hist's then the
@@ -184,9 +231,8 @@ class _PredictionScoreCEM(_ScoreCEM):
         z_0 = {k: v.repeat_interleave(n, dim=0) for k, v in z_0.items()}
         return z_0, act
 
-    def _rollout_score(self, z_0, act, horizon):
+    def _rollout_score(self, z, horizon):
         """score_fn of each of the rollout's horizon predicted tokens: (samples, horizon)."""
-        z = self._rollout(act, z_0)
         return self.score_fn(self.wm.visual_prop(z[:, -horizon:]).flatten(2))
 
 
@@ -194,9 +240,8 @@ class _WindowScoreCEM(_PredictionScoreCEM):
     """_PredictionScoreCEM whose score_fn(z, horizon) reads the whole rollout z, the real frames'
     tokens then the predicted ones, each with its action, and scores its last horizon tokens."""
 
-    def _rollout_score(self, z_0, act, horizon):
+    def _rollout_score(self, z, horizon):
         """score_fn of each of the rollout's horizon predicted tokens: (samples, horizon)."""
-        z = self._rollout(act, z_0)
         return self.score_fn(z, horizon)
 
 
@@ -724,7 +769,7 @@ def _score_cem(cem_class, wm, preprocessor, frameskip, action_dim, plan_cfg, cem
     sub = OmegaConf.to_container(plan.sub_planner)
     del sub["target"]
     cem = dict(cem or {})
-    unknown = set(cem) - set(sub)
+    unknown = set(cem) - set(sub) - {"dns_k"}
     if unknown:
         raise KeyError(f"policy.cem: not keys of {plan_cfg}'s sub_planner: {sorted(unknown)}")
     sub.update(cem)

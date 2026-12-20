@@ -214,6 +214,8 @@ def main(cfg: OmegaConf):
         config["cem"] = {"horizon": cem.horizon, "var_scale": cem.var_scale,
                          "num_samples": cem.num_samples, "topk": cem.topk,
                          "opt_steps": cem.opt_steps, "reuse_actions": policy.reuse_actions}
+        if cem.dns_k is not None:
+            config["cem"]["dns_k"] = cem.dns_k
         OmegaConf.save(OmegaConf.create(config["cem"]), run_dir / "cem.yaml")
     for key in ("policy", "environment"):  # name columns; the full blocks under <key>_cfg
         config[f"{key}_cfg"] = config[key]
