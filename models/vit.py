@@ -1,4 +1,7 @@
 # adapted from https://github.com/lucidrains/vit-pytorch/blob/main/vit_pytorch/vit.py
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 import torch
 from torch import nn
 from einops import rearrange, repeat
@@ -6,6 +9,29 @@ from einops import rearrange, repeat
 # helpers
 NUM_FRAMES = 1
 NUM_PATCHES = 1
+_frame_size = ContextVar("frame_size", default=0)
+
+
+@contextmanager
+def patch_inference(patches):
+    """Limit fast prediction to CEM rollouts, including the disagreement ensemble."""
+    token = _frame_size.set(patches)
+    try:
+        yield
+    finally:
+        _frame_size.reset(token)
+
+
+def _frame_attention(q, k, v, patches):
+    """Each patch sees all patches up to and including its own frame."""
+    outputs = []
+    for start in range(0, q.size(2), patches):
+        end = start + patches
+        outputs.append(nn.functional.scaled_dot_product_attention(
+            q[:, :, start:end], k[:, :, :end], v[:, :, :end]
+        ))
+    return torch.cat(outputs, dim=2)
+
 
 def pair(t):
     return t if isinstance(t, tuple) else (t, t)
@@ -68,6 +94,10 @@ class Attention(nn.Module):
         qkv = self.to_qkv(x).chunk(3, dim = -1)
         q, k, v = map(lambda t: rearrange(t, 'b n (h d) -> b h n d', h = self.heads), qkv)
 
+        if _frame_size.get():
+            out = _frame_attention(q, k, v, _frame_size.get())
+            return self.to_out(rearrange(out, 'b h n d -> b n (h d)'))
+
         dots = torch.matmul(q, k.transpose(-1, -2)) * self.scale
         # apply causal mask
         dots = dots.masked_fill(self.bias[:, :, :T, :T] == 0, float("-inf"))
@@ -116,5 +146,9 @@ class ViTPredictor(nn.Module):
         b, n, _ = x.shape
         x = x + self.pos_embedding[:, :n]
         x = self.dropout(x) 
-        x = self.transformer(x) 
-        return x
+        if _frame_size.get():
+            if self.training or torch.is_grad_enabled() or n % _frame_size.get():
+                raise RuntimeError("fast_dino requires whole frames and inference mode")
+            with torch.autocast("cuda", dtype=torch.float16, enabled=x.is_cuda):
+                return self.transformer(x).float()
+        return self.transformer(x)

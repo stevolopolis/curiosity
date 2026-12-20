@@ -52,3 +52,29 @@ def test_uneven_microbatch_preserves_window_weights_and_one_step():
     torch.testing.assert_close(model.predictor.weight.grad.squeeze(), 2 * frames.square().mean())
     state = trainer._optimizer["predictor_optimizer"].state[model.predictor.weight]
     assert state["step"] == 1
+
+
+def test_frame_attention_keeps_the_whole_current_frame_and_hides_future_frames():
+    from models.vit import _frame_attention, generate_mask_matrix
+
+    rng = torch.Generator().manual_seed(42)
+    q, k, v = torch.randn(3, 2, 4, 15, 8, generator=rng)
+    mask = generate_mask_matrix(5, 3).bool()
+    logits = (q @ k.transpose(-2, -1)) / 8 ** 0.5
+    expected = logits.masked_fill(~mask, -torch.inf).softmax(-1) @ v
+    torch.testing.assert_close(_frame_attention(q, k, v, 5), expected)
+    assert not torch.allclose(_frame_attention(q, k, v, 1), expected)
+
+
+def test_cached_novelty_retains_the_same_sampled_frames_across_growth():
+    wm = nn.Linear(1, 1).eval().requires_grad_(False)
+    wm.encoder = nn.Identity().eval()
+    wm.train_encoder = False
+    old, new = [_APTMemory(wm, None, 12, 42) for _ in range(2)]
+    new.cache_frozen = True
+    for memory in (old, new):
+        memory._encode = lambda idx: idx.float()[:, None]
+    for i in range(140):
+        for memory in (old, new):
+            memory.add({"visual": torch.tensor([i])})
+        torch.testing.assert_close(new.latents, old.latents)

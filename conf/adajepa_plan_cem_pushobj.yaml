@@ -65,6 +65,7 @@ planner:
     horizon: 25
     topk: 30
     num_samples: 200
+    fast_dino: false  # use FP16 predictor inference only during DINO CEM scoring
     var_scale: 1
     opt_steps: 10
     eval_every: -1

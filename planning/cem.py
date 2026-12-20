@@ -1,4 +1,7 @@
+from contextlib import nullcontext
 from functools import partial
+
+from models.vit import patch_inference
 
 import torch
 import numpy as np
@@ -25,6 +28,7 @@ class CEMPlanner(BasePlanner):
         logging_prefix="plan_0",
         log_filename="logs.json",
         rollout_batch=10000,
+        fast_dino=False,
         **kwargs,
     ):
         super().__init__(
@@ -36,6 +40,10 @@ class CEMPlanner(BasePlanner):
             wandb_run,
             log_filename,
         )
+        self.fast_dino = fast_dino
+        if fast_dino and (getattr(wm.encoder, "feature_key", None) != "x_norm_patchtokens"
+                          or wm.concat_dim != 1):
+            raise ValueError("fast_dino requires spatial DINO patch tokens")
         self.horizon = horizon
         self.topk = topk
         self.num_samples = num_samples
@@ -48,6 +56,11 @@ class CEMPlanner(BasePlanner):
             rollout_batch = num_samples
         self.rollout_batch = rollout_batch  # samples per wm.rollout call: whole goals, >= 1
         self.recorder = None  # takes each scored batch and the plan (online/trajectory.py)
+
+    def _inference(self, z_obs_0):
+        if self.fast_dino:
+            return patch_inference(z_obs_0["visual"].shape[2])
+        return nullcontext()
 
     def init_mu_sigma(self, obs_0, actions=None):
         """
@@ -103,7 +116,8 @@ class CEMPlanner(BasePlanner):
             losses = []
             for c in range(0, len(goals), chunk):
                 g = goals[c : c + chunk]
-                loss = self._rollout_loss(z_obs_0, z_obs_g, action[g], g, step)
+                with self._inference(z_obs_0):
+                    loss = self._rollout_loss(z_obs_0, z_obs_g, action[g], g, step)
                 if self.recorder is not None:  # copy the batch scored off the path
                     self.recorder.record(g, action[g], loss)
                 topk_idx = torch.argsort(loss, dim=1)[:, : self.topk]
@@ -161,7 +175,9 @@ class CEMPlanner(BasePlanner):
         n = action.shape[1]
         pad = action[:, -1:].expand(-1, -n % self.num_samples, -1, -1)
         batches = torch.cat([action, pad], dim=1).split(self.num_samples, dim=1)
-        loss = torch.cat([self._rollout_loss(z_obs_0, z_obs_g, a, g, step) for a in batches], 1)
+        with self._inference(z_obs_0):
+            losses = [self._rollout_loss(z_obs_0, z_obs_g, a, g, step) for a in batches]
+        loss = torch.cat(losses, 1)
         return -loss[:, :n]
 
     @staticmethod
