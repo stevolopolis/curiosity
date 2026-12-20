@@ -83,7 +83,8 @@ class _ScoreCEM(CEMPlanner):
             if active is not None:
                 goals = goals[torch.as_tensor(active, device=plan.device)]
             z_obs_0, _ = self._encoded(obs_0, obs_g)
-            first = self._step_scores(z_obs_0, plan[goals][:, None], goals)[:, 0]
+            with self._inference(z_obs_0):
+                first = self._step_scores(z_obs_0, plan[goals][:, None], goals)[:, 0]
             self.recorder.record_first(goals, first)
         return plan, valid
 

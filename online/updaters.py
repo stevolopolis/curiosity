@@ -63,6 +63,8 @@ class FullFinetuner(AdaJEPATrainer):
         self.action_encoder_lr = action_encoder_lr
         if microbatch is not None and (microbatch < 1 or self._ada_encoder_params or wm.vcreg):
             raise ValueError("Microbatches need positive size, a frozen encoder and no VCReg")
+        if microbatch is not None and getattr(wm, "straighten", False):
+            raise ValueError("microbatching cannot average curvature over valid transitions")
         self.microbatch = microbatch
         self._saved_states = {}
         if ckpt_path is not None:
