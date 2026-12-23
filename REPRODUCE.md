@@ -1,85 +1,55 @@
 # Reproducing the report
 
-How to get each figure and table of the report *CurioJEPA: Enabling JEPA to Explore by Itself*
-with this repo, and the numbers of its Policy Variants appendix. [EXPERIMENTS.md](EXPERIMENTS.md)
-covers every other experiment.
+The commands behind every figure and table of the report *CurioJEPA: Enabling JEPA to Explore by
+Itself*. For every other experiment, see [EXPERIMENTS.md](EXPERIMENTS.md).
 
-- **Drawing needs no model and no GPU.** Every figure, and Table 1, is made from the runs' npz logs
-  and configs and the environments' configs and goals in git. From the same logs, the commands
-  below give the report's figures pixel for pixel, and the table's counts.
-- **Retraining matches only statistically.** GPU updates are not deterministic, so your models will
-  differ from ours. A success eval also varies by GPU type on one checkpoint: the contact run on
-  square, seed 0, step 10,000, solved 92 of the 150 contact goals on an H200
-  (`success/step10000.npz`) and 88 on an L40S (`success/latents/step10000.npz`, the same
-  settings). Compare means over seeds, not single runs.
+| In the report | Runs it needs | Drawn in |
+|---|---|---|
+| Figure 1, agent and object paths | the 45 main runs (seed 0) | [Step 3](#step-3-draw-figures-1-2-3-5-and-6) |
+| Figure 2, planning success | the 45 main runs | [Step 3](#step-3-draw-figures-1-2-3-5-and-6) |
+| Figure 3, teleports | the 45 main runs (`square_teleport`) | [Step 3](#step-3-draw-figures-1-2-3-5-and-6) |
+| Figure 4, paths with another planner | main runs, and 3 more | [Figure 4](#figure-4-dns-search) |
+| Figure 5, curiosity heatmaps | the 45 main runs (curiosity policies on `square`) | [Step 3](#step-3-draw-figures-1-2-3-5-and-6) |
+| Figure 6, interaction statistics | the 45 main runs | [Step 3](#step-3-draw-figures-1-2-3-5-and-6) |
+| Table 1, DINO-WM | main runs, and 6 more | [Table 1](#table-1-dino-wm) |
+| Policy Variants (appendix) | main runs, and more | [Policy variants](#policy-variants-appendix) |
 
-Commands run from the repo root in `environment.yaml`'s env. `checkpoints/pushobj_shape_shift` is
-the AdaJEPA release ([README.md](README.md#released-checkpoints-and-eval-data)). Our run logs
-(`eval_outputs/`) and the statistics made from them (`results/`) are too large for git and are not
-included: train the runs first, then draw.
+## Before you start
 
-A run's folder is named after its `wandb.group`. To train a run again beside an earlier one, add
-`wandb.group=<new name>`: a rerun into a used folder stops, but only after Hydra has rewritten the
-folder's `.hydra/config.yaml`.
+- **Setup:** follow [Installation](README.md#installation) in the README, with the pretrained model
+  in `checkpoints/pushobj_shape_shift`. Run every command from the repo root.
+- **Our run logs are not included**, as they are too large for git. Train the runs first, then draw.
+  Drawing needs no GPU.
+- **Cost of the 45 main runs:** about 120 GPU-hours of training, plus the evaluations, and 100 GB of
+  disk. One run took 0.5 to 1.3 hours with `contact` or `random`, 2 to 3.5 with `prederror` or
+  `novelty`, and 4 to 7 with `disagree`, on an L40S, A100 or H200.
+- **Expect the same trends, not the same numbers.** GPU training is not deterministic, and one
+  checkpoint can score differently on two GPU types: one of ours solved 92 of 150 goals on an H200
+  and 88 on an L40S. Compare means over seeds.
 
-## The runs
+The main runs are 5 policies x 3 environments x seeds 0 to 2, at 10,000 training steps each:
 
-Figures 1, 2, 3, 5 and 6 draw the same 45 runs: 5 policies x 3 environments x seeds 0-2, 10,000
-training steps each. Figure 4 and Table 1 compare some of them with runs that use another planner
-or another world model; [Figure 4](#figure-4-dns-search) and [Table 1](#table-1-dino-wm) say how to
-train those.
-
-| in the report | in the configs |
+| In the report | In the code |
 |---|---|
 | Prediction error, Disagreement, Novelty | `prederror`, `disagree`, `novelty` |
 | Contact heuristic, Random | `contact`, `random` |
 | Square, Square-teleport, Square-circle | `square`, `square_teleport`, `square_circle` |
 
-They come from two sweeps, each launched from a tagged commit. A run is in
-`eval_outputs/online/<group>/<policy>-<environment>_seed<k>/`. At the tags and in these folders,
-`disagree` is `disagree_ensemble_p2e_lr` and `novelty` is `novelty_urlb`:
+## Step 1: Train the starting model for `square_circle`
 
-| runs | group | sweep tag | PR |
-|---|---|---|---|
-| seed 0 of square and square_circle (10) | `online-explorers-prior-work-forms` | `sweep/2026-12-07-prior-work-forms` | [#97] |
-| the rest (35) | `online-explorers-long-plan-execution` | `sweep/2026-12-07-long-plan-execution` | [#108] |
-
-- `conf/online/experiment/report.yaml` is one config for all 45. Composed for each run, it equals
-  the run's own `.hydra/config.yaml` except for `wandb.group`, the `policy.name` of `disagree` and
-  `novelty`, and, in the 10 runs of the first sweep, keys added to the code later, here at their
-  defaults (`policy.execute_steps: 1`, `policy.recent_batch: 0`, the names of the environment's
-  oracle goal files).
-- The current training and evaluation code gives the same results, bit for bit, as the second
-  sweep's tag in the runs we compared on one GPU. For the first sweep's own code, check out its
-  tag.
-- `square` and `square_teleport` start from the release. `square_circle` starts from step 10,000
-  of a contact run, `online-explorers-10k-replay-default/contact-square_circle_seed0` (tag
-  `sweep/2026-12-04-explorers-10k-replay-default`):
-
-  ```bash
-  python online_train.py +experiment=env_suite/adapting_10k policy=contact \
-    environment=square_circle seed=0 ckpt_base_path=$PWD/checkpoints/pushobj_shape_shift
-  ```
-
-## Train and evaluate
-
-To train and evaluate a single run, into
-`eval_outputs/online/report/<policy>-<environment>_seed<k>/`:
+`square` and `square_teleport` start from the pretrained model. `square_circle` starts from that
+model after 10,000 steps of the contact heuristic, so train this run first:
 
 ```bash
-python online_train.py +experiment=report policy=novelty environment=square seed=0 \
-  ckpt_base_path=$PWD/checkpoints/pushobj_shape_shift
-# square_circle starts from the contact run instead:
-#   C=online-explorers-10k-replay-default/contact-square_circle_seed0
-#   ckpt_base_path=$PWD/eval_outputs/online/$C model_epoch=step10000
-
-# MPC success of its 11 checkpoints on the oracle goals, beside the training or after it
-python online_eval.py run_dir=$PWD/eval_outputs/online/report/novelty-square_seed0 \
-  step=watch goal_set=oracle_short variant=oracle-short-goals
+python online_train.py +experiment=env_suite/adapting_10k policy=contact \
+  environment=square_circle seed=0 ckpt_base_path=$PWD/checkpoints/pushobj_shape_shift
 ```
 
-Or all 45 on Slurm (leave out any run you already trained), each job a training, its evals and a
-check of their files (`launch/train-evals.sbatch`; its header has the options):
+## Step 2: Train and evaluate the main runs
+
+On Slurm, submit one job per run. Each job trains the run, scores its 11 checkpoints and checks the
+score files. `launch/train-evals.sbatch` names our cluster's GPU types in its `--constraint` line,
+so change that line to match yours.
 
 ```bash
 mkdir -p eval_outputs/logs
@@ -93,18 +63,30 @@ for arm in prederror disagree novelty contact random; do
 done
 ```
 
-## Draw
+Without Slurm, train and evaluate one run at a time:
 
-Draw once every run has finished. For Figures 1, 2, 3, 5 and 6, first make two inputs from the
-runs: the list of runs with their path statistics, `results/path-stats/shortlist/<env>.json`, and
-the heatmaps' estimation error, `results/score-map-accuracy/long-plan/square/all.json`.
+```bash
+python online_train.py +experiment=report policy=novelty environment=square seed=0 \
+  ckpt_base_path=$PWD/checkpoints/pushobj_shape_shift
+# for square_circle, start from step 1's model instead:
+#   C=online-explorers-10k-replay-default/contact-square_circle_seed0
+#   ckpt_base_path=$PWD/eval_outputs/online/$C model_epoch=step10000
+
+python online_eval.py run_dir=$PWD/eval_outputs/online/report/novelty-square_seed0 \
+  step=watch goal_set=oracle_short variant=oracle-short-goals
+```
+
+Runs are saved in `eval_outputs/online/report/<policy>-<environment>_seed<k>/`. To repeat one,
+delete its folder or add `wandb.group=<new name>`, which saves it under that name instead of
+`report`.
+
+## Step 3: Draw Figures 1, 2, 3, 5 and 6
+
+Once every run has finished, compute the path statistics and the heatmaps' estimation error:
 
 ```bash
 run() {  # <policy> <environment> <seed>: its folder, as trained above
   echo eval_outputs/online/report/$1-$2_seed$3
-  # the original runs: group online-explorers-prior-work-forms for seed 0 of square and
-  # square_circle, online-explorers-long-plan-execution for the rest; there disagree is
-  # disagree_ensemble_p2e_lr and novelty is novelty_urlb
 }
 for env in square square_teleport square_circle; do
   args=()
@@ -125,39 +107,21 @@ for env in square square_circle; do  # square_circle: for the heatmap section's 
 done
 ```
 
-Then draw:
+Then draw the figures, each as a PDF, a PNG and a JSON of its values, into `results/paper-figures/`:
 
 ```bash
-python analysis/paper/figures.py  # all five, to results/paper-figures/; or name some: paths success
+python analysis/paper/figures.py  # or name some: paths success teleports scoremap pathstats
 ```
 
-Each of these five figures has a PDF, a PNG and a JSON of the values it draws.
-`--data <dir>` reads the runs and inputs from another folder. `--out <dir>` writes elsewhere.
-Figure 4 and Table 1 have scripts of their own, below.
+- The names are, in order, Figures 1, 2, 3, 5 and 6.
+- `--data <dir>` reads the runs and statistics from another folder. `--out <dir>` writes elsewhere.
+- `scoremap.json` also holds the other numbers of the section on the heatmaps, under `checks`.
 
-## Figures and tables
+## Figure 4: DNS search
 
-| in the report | draw | reads |
-|---|---|---|
-| Figure 1, agent and object paths | `figures.py paths` | seed 0's `trajectory/`, steps 9,001-10,000 |
-| Figure 2, MPC success | `figures.py success` | `success/oracle-short-goals/step<k>.npz` of the 45 runs |
-| Figure 3, teleports | `figures.py teleports` | the path statistics of square_teleport |
-| [Figure 4](#figure-4-dns-search), DNS paths | `python -m analysis.paper.dns_paths` | `trajectory/` of the prediction-error runs on square_teleport, with CEM and with DNS |
-| Figure 5, curiosity heatmaps | `figures.py scoremap` | `trajectory/` of the 9 curiosity runs on square; the estimation error |
-| Figure 6, interaction statistics | `figures.py pathstats` | the path statistics |
-| [Table 1](#table-1-dino-wm), DINO-WM | `python -m analysis.paper.dino_table` | `success/` at step 2,000, seed 0 on square_circle, with AdaJEPA's model and with DINO-WM |
-
-Figure 5's `scoremap.json` also holds, under `checks`, numbers of the section on the heatmaps, per
-policy, seed and probe window, e.g. how often CEM's best candidate beats the predicted heatmap's
-best cell (`analysis/paper/heatmaps.py` defines them).
-
-### Figure 4: DNS search
-
-Figure 4 compares two planners for prediction-error exploration on square_teleport: CEM, as in the
-runs above, and dominated novelty search (DNS). It draws seeds 0–2 of each.
-
-Train and evaluate the DNS side from the same release as the CEM runs. DNS changes exploration alone
-(`policy.cem.dns_k=3`); the evaluation still uses CEM.
+Figure 4 shows the paths of prediction-error exploration on `square_teleport` with two planners:
+CEM, as in the main runs, and dominated novelty search (DNS). First train and evaluate the three DNS
+runs. The evaluation still plans with CEM.
 
 ```bash
 for seed in 0 1 2; do
@@ -168,7 +132,7 @@ for seed in 0 1 2; do
 done
 ```
 
-Then draw the figure from the two groups' folders:
+Then draw:
 
 ```bash
 python -m pip install reportlab==4.4.3  # only for this PDF
@@ -176,31 +140,20 @@ root=eval_outputs/online
 python -m analysis.paper.dns_paths "$root/report" "$root/online-paper-dns" --oracle
 ```
 
-- `results/paper-figures/dns-prediction-error-paths.pdf` shows online steps 9,001–10,000.
-  Paths break at teleports. Contact counts all 5,000 simulator steps per panel.
-- The accompanying JSON gives the contact percentages by seed and their means. With `--oracle`
-  it also recounts the 10,000-step MPC successes from the final states. Omit it to draw from
-  just the training configs and the two trajectory files per run.
+- The figure is `results/paper-figures/dns-prediction-error-paths.pdf`, with its contact percentages
+  in a JSON beside it.
+- `--oracle` also counts the goals solved at step 10,000. Without it, the script needs no
+  evaluation.
 
-The original logs are in the groups `online-explorers-long-plan-execution` (CEM) and `paper-dns`
-(DNS). The figure uses `sweep/2026-12-19-online-paper-dns`. The other DNS config family,
-`paper_dns_prior`, uses the first sweep's settings for seed 0 of square and square_circle
-(`sweep/2026-12-19-online-paper-dns-prior`). The separate `analysis.dns_pairs` and
-`analysis.dns_figure` commands compare success across checkpoints and require both goal sets.
+## Table 1: DINO-WM
 
-### Table 1: DINO-WM
+Table 1 repeats the five policies on `square_circle` with the DINO-WM PushT model in place of
+AdaJEPA's, and counts the goals solved (of 150) at step 2,000, with seed 0.
 
-Table 1 runs the same five policies with the DINO-WM PushT model in place of AdaJEPA's, and counts
-the oracle goals solved (of 150) on square_circle, seed 0, step 2,000. The script checks the main
-training settings, the evaluation settings, the episode seeds and the goal pairs. It scores the
-last simulator state of each episode and checks it against the saved outcome.
+### Prepare the DINO-WM model
 
-#### Training the DINO-WM row
-
-Download `outputs.zip` from the [DINO-WM checkpoints][dino-release] and unpack it here.
-Use the released PushT weights with the pixel decoder disabled in a separate config.
-The encoder loads DINOv2 ViT-S/14 through Torch Hub. Allow that download or use a populated
-`TORCH_HOME`.
+Download `outputs.zip` from the [DINO-WM checkpoints][dino-release] and unpack it in the repo root.
+This makes a copy of its PushT model without the image decoder:
 
 ```bash
 python - <<'PY'
@@ -223,9 +176,10 @@ dst.mkdir(parents=True)
 PY
 ```
 
-First train a separate DINO-WM contact model for 10,000 steps. All five policies start from
-that same checkpoint, including the contact row. Each update processes four windows at a time
-with the encoder frozen. Run these commands in Bash with fresh output folders.
+### Train and evaluate the DINO-WM runs
+
+As with AdaJEPA's model, first train a starting model for 10,000 steps with the contact heuristic.
+All five policies start from it. Run in Bash:
 
 ```bash
 set -e
@@ -252,70 +206,92 @@ for arm in prederror disagree novelty contact random; do
 done
 ```
 
-The original novelty run kept diagnostic maps and used full precision for exploration.
-We read its 2,000-step checkpoint from a 10,000-step run. The commands stop there for every
-policy. Prediction error and disagreement used the accelerated planner during exploration.
-All five DINO-WM evaluations used it with the same CEM budget and seed 100 as JEPA. It uses
-FP16 predictor inference and frame-causal attention.
+- `updater.microbatch=4` splits each update into batches of four, to fit in GPU memory.
+- `fast_dino` runs the predictor in half precision. Our `novelty` run explored in full precision,
+  and so does this one.
 
-| phase | original sweep tag |
-|---|---|
-| contact start | `sweep/2026-12-05-dino-wm-contact-5k` (10,000 steps for this start) |
-| novelty training | `sweep/2026-12-20-paper-dino-prior` |
-| other four trainings | `sweep/2026-12-20-paper-dino-fast-prior` |
-| short oracle evaluation | `sweep/2026-12-20-paper-dino-fast-latest` |
-
-#### Making the table
+### Make the table
 
 ```bash
 root=eval_outputs/online
 python -m analysis.paper.dino_table "$root/report" "$root/paper-dino" --other-seeds "$root/report"
 ```
 
-- `results/paper-figures/dino-table.tex` is the table body (requires `booktabs`).
-  `dino-table.json` gives counts and GPU types. This script and Figure 4's both accept
-  `--out <dir>`.
-- Omit `--other-seeds` if you only need Table 1. It adds Figure 2's JEPA percentages over
-  seeds 0–2 to the JSON. For the original logs, use `online-explorers-prior-work-forms` for
-  JEPA seed 0 and `online-explorers-long-plan-execution` for the other seeds.
+- This writes the table, `dino-table.tex`, and its counts, `dino-table.json`, to
+  `results/paper-figures/`.
+- `--other-seeds` adds the AdaJEPA success rates over three seeds that the note under Table 1 gives.
+  You can leave it out.
 
-[dino-release]: https://github.com/gaoyuezhou/dino_wm#pre-trained-model-checkpoints
+## Policy variants (appendix)
 
-## Policy Variants (appendix)
+Goals solved (of 150) at step 10,000. The first three rows use the oracle goals, the last the
+contact goals.
 
-Goals solved of 150 at step 10,000: the first three rows on the oracle goals
-(`success/oracle-short-goals/`), the last on the contact goals.
-
-| variant | runs | solved |
+| Variant | Runs | Solved |
 |---|---|---|
-| the prediction-error head's batch always holds the 32 newest transitions | `prederror_recent_mix-<env>_seed{0,1,2}`, [#108] | means of 3 seeds on square, square_teleport, square_circle: 55.0, 48.0, 32.0; `prederror` 63.0, 51.3, 30.7 |
-| the prediction-error head reads the next latent alone | `prederror_no_action-square_seed0`, [#97] | 58; `prederror` 52 |
-| 20-step plans, executing 5 or 20 steps | `{prederror,disagree_ensemble_p2e_lr}_plan20_do{5,20}-square_seed0`, [#108] | prediction error 48, 36; disagreement 96, 84, and 91 with 5-step plans |
-| evals planning 5, 10 or 20 steps | the 18 runs of [#97] (9 policies, square and square_circle, seed 0), evaluated in [#104], tag `sweep/2026-12-07-eval-objective-horizon` | on square: `contact` 88, 37, 14; `novelty` 83, 17, 9 |
+| The prediction-error head always trains on the 32 newest transitions | `prederror_recent_mix`, 3 environments x 3 seeds | on `square`, `square_teleport`, `square_circle`: 55.0, 48.0, 32.0; without it 63.0, 51.3, 30.7 |
+| The prediction-error head does not see the action | `prederror_no_action`, `square`, seed 0 | 58; with it 52 |
+| 20-step plans, executing 5 or 20 steps | `prederror_plan20_do{5,20}`, `disagree_plan20_do{5,20}`, `square`, seed 0 | prediction error 48, 36; disagreement 96, 84, and 91 with 5-step plans |
+| Evaluation with plans of 5, 10 or 20 steps | the policies of `explorers_prior_work_forms`, `square`, seed 0 | `contact` 88, 37, 14; `novelty` 83, 17, 9 |
 
-```bash
-solved() {  # <success npz> ...: the goals each file solved, of 150
-  python -c 'import sys, numpy as np
-for f in sys.argv[1:]: print(int(np.load(f)["success"].sum()), f)' "$@"
-}
-P=eval_outputs/online/online-explorers-prior-work-forms
-L=eval_outputs/online/online-explorers-long-plan-execution
-O=success/oracle-short-goals/step10000.npz
-solved $L/prederror_recent_mix-*_seed[012]/$O $L/prederror-*_seed[012]/$O $P/prederror-*_seed0/$O
-solved $P/prederror_no_action-square_seed0/$O $P/disagree_ensemble_p2e_lr-square_seed0/$O
-solved $L/{prederror,disagree_ensemble_p2e_lr}_plan20_do{5,20}-square_seed0/$O
-solved $P/*_seed0/success/{latents,h10,h20}/step10000.npz  # planning 5, 10 and 20 model steps
-```
-
-To train a variant, and to score a run at a longer planning horizon (the second row's config is
-`explorers_prior_work_forms/prederror_no_action`):
+Train and evaluate a variant with its config. `prederror_no_action` is in
+`explorers_prior_work_forms/`, the other two in `explorers_long_plan_execution/`:
 
 ```bash
 python online_train.py +experiment=explorers_long_plan_execution/prederror_plan20_do5 \
   environment=square seed=0 ckpt_base_path=$PWD/checkpoints/pushobj_shape_shift
-python online_eval.py run_dir=<run dir> step=10000 +experiment=eval_objective_horizon/h10
+RUN=$PWD/eval_outputs/online/online-explorers-long-plan-execution/prederror_plan20_do5-square_seed0
+python online_eval.py run_dir=$RUN step=10000 goal_set=oracle_short variant=oracle-short-goals
 ```
 
+For the last row, evaluate a run three times:
+
+```bash
+python online_eval.py run_dir=$RUN step=10000  # plans of 5 steps
+python online_eval.py run_dir=$RUN step=10000 +experiment=eval_objective_horizon/h10
+python online_eval.py run_dir=$RUN step=10000 +experiment=eval_objective_horizon/h20
+```
+
+Count the goals that each evaluation solved:
+
+```bash
+solved() {  # <success npz> ...
+  python -c 'import sys, numpy as np
+for f in sys.argv[1:]: print(int(np.load(f)["success"].sum()), f)' "$@"
+}
+solved $RUN/success/step10000.npz $RUN/success/{oracle-short-goals,h10,h20}/step10000.npz
+```
+
+## The original runs
+
+The report's figures come from runs made in several sweeps, each launched from a tagged commit. From
+their logs, the commands above draw the report's figures pixel for pixel.
+
+| Runs | Folder in `eval_outputs/online/` | Sweep tag | PR |
+|---|---|---|---|
+| main runs, seed 0 of `square` and `square_circle` (10) | `online-explorers-prior-work-forms` | `sweep/2026-12-07-prior-work-forms` | [#97] |
+| the other main runs (35) | `online-explorers-long-plan-execution` | `sweep/2026-12-07-long-plan-execution` | [#108] |
+| starting model of `square_circle` | `online-explorers-10k-replay-default` | `sweep/2026-12-04-explorers-10k-replay-default` | [#55] |
+| Figure 4, DNS | `paper-dns` | `sweep/2026-12-19-online-paper-dns` | [#120] |
+| Table 1, starting model | | `sweep/2026-12-05-dino-wm-contact-5k` (this one ran 10,000 steps) | [#123] |
+| Table 1, `novelty` | `paper-dino` | `sweep/2026-12-20-paper-dino-prior` | [#123] |
+| Table 1, the other policies | `paper-dino` | `sweep/2026-12-20-paper-dino-fast-prior` | [#123] |
+| Table 1, evaluation | `paper-dino` | `sweep/2026-12-20-paper-dino-fast-latest` | [#124] |
+| Policy variants, longer evaluation plans | `online-explorers-prior-work-forms` | `sweep/2026-12-07-eval-objective-horizon` | [#104] |
+
+- **Old names:** in these folders and at these tags, `disagree` is called `disagree_ensemble_p2e_lr`
+  and `novelty` is called `novelty_urlb`.
+- **Same settings:** `conf/online/experiment/report.yaml` gives the settings of all 45 main runs. It
+  differs from their saved configs only in names and in options added later, which are at their
+  defaults.
+- **Same results:** the current code trained and evaluated bit for bit like the second sweep's tag,
+  in the runs we compared on one GPU.
+
+[dino-release]: https://github.com/gaoyuezhou/dino_wm#pre-trained-model-checkpoints
+[#55]: https://github.com/stevolopolis/curiosity/pull/55
 [#97]: https://github.com/stevolopolis/curiosity/pull/97
 [#104]: https://github.com/stevolopolis/curiosity/pull/104
 [#108]: https://github.com/stevolopolis/curiosity/pull/108
+[#120]: https://github.com/stevolopolis/curiosity/pull/120
+[#123]: https://github.com/stevolopolis/curiosity/pull/123
+[#124]: https://github.com/stevolopolis/curiosity/pull/124

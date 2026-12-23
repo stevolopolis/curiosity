@@ -1,24 +1,35 @@
 # Experiments
 
 Every experiment behind CurioJEPA, grouped by the question it answers, including those the report
-leaves out. [REPRODUCE.md](REPRODUCE.md) covers the runs behind the report's figures and tables.
+leaves out. [REPRODUCE.md](REPRODUCE.md) has the commands behind the report's figures and tables.
+
+| Question | Short answer |
+|---|---|
+| [1. Which policy collects the best data?](#1-which-policy-collects-the-best-data-in-the-report) | the contact heuristic, then novelty and disagreement; novelty leads on the teleport environment's oracle goals |
+| [2. Which form of each objective works?](#2-which-form-of-each-objective-works) | the ones in the report; no variant beats them by more than the noise |
+| [3. Does planning further ahead help exploration?](#3-does-planning-further-ahead-help-exploration) | not clearly |
+| [4. Does the evaluation's planner matter?](#4-does-the-evaluations-planner-matter) | yes: longer plans score much lower |
+| [5. How should the world model be updated?](#5-how-should-the-world-model-be-updated) | with low learning rates, on data from the whole run |
+| [6. Does another world model change the ranking?](#6-does-another-world-model-change-the-ranking) | with DINO-WM, every policy but random scores about the same |
+| [7. Does mixing contact play into curiosity help?](#7-does-mixing-contact-play-into-curiosity-help) | yes on `square`; no clear difference on `square_circle` |
+
+## How to read this page
 
 - **Scores** are planning successes out of 150 goals at the last checkpoint (step 10,000), averaged
   over seeds. "Contact goals" are an environment's own goals, taken from scripted contact play.
   "Oracle goals" are start-goal pairs that a planner using the simulator itself reaches within 25
   env steps (`goal_set=oracle_short`).
 - **Noise.** One checkpoint, evaluated twice on different GPUs and versions of the evaluation code,
-  solved 82 goals once and 93 the other time. Read differences under about 15 goals between
-  single runs as ties.
-- **Arms** are the policies being compared, named as in `conf/online/policy/`. Some had other names
-  when they ran, which the sweep tags keep: [AGENTS.md](AGENTS.md) has the table. The curiosity
-  policies plan with the cross-entropy method (CEM), as the evaluation does.
+  solved 82 goals once and 93 the other time. Read differences under about 15 goals between single
+  runs as ties.
+- **Arms** are the policies being compared, by their config names in `conf/online/policy/`. Some had
+  other names when they ran, which the sweep tags keep: [AGENTS.md](AGENTS.md) has the table. The
+  curiosity policies plan with the cross-entropy method (CEM), as the evaluation does.
 - **Environments:** S = `square`, SC = `square_circle`, T = `square_teleport`.
 - **To rerun an experiment,** check out its sweep tag, the commit it was launched from, and use its
   configs in `conf/online/experiment/<configs>/`. The configs are kept as launched, but some
-  settings have changed name since. A run is saved in
-  `eval_outputs/online/<run folder>/<arm>-<environment>_seed<k>/`; our own runs are too large for
-  git and are not included.
+  settings have changed name since. A run is saved in `eval_outputs/online/<run
+  folder>/<arm>-<environment>_seed<k>/`; our own runs are too large for git and are not included.
 - **Numbers like [#97]** link to the pull request with an experiment's full record.
 
 | Run folder | Configs | Sweep tag | PR |
@@ -56,8 +67,8 @@ angle that depends on the block's. Three seeds; `random` was not run.
 | `disagree` | 55.7 | 55.7 |
 | `prederror` | 41.0 | 48.7 |
 
-**Other environments** ([#55], seed 0, contact goals; an earlier version of the arms, without the
-50 px limit on an action):
+**Other environments** ([#55], seed 0, contact goals; an earlier version of the arms, without the 50
+px limit on an action):
 
 | Arm | `square` | `square_circle` | `square_growing` | `square_circle_kick` | `square_circle_triangle` |
 |---|---|---|---|---|---|
@@ -95,16 +106,17 @@ Contact goals, S / SC. (n) is the number of seeds.
 
 ## 3. Does planning further ahead help exploration?
 
-Seed 0, contact goals, S / SC / T ([#108]). A plan is 5 or 20 model steps; `do5` and `do20` execute
-that many before planning again.
+Not clearly. Only prediction error on S changes by more than the noise, and it gets worse. Seed 0,
+contact goals, S / SC / T ([#108]). A plan is 5 or 20 model steps; `do5` and `do20` execute that
+many before planning again.
 
 | Objective | plan 5 | `plan20_do5` | `plan20_do20` |
 |---|---|---|---|
 | Prediction error | 44 / 24 / 51 | 26 / 31 / 47 | 25 / 30 / 49 |
 | Disagreement | 75 / 32 / 59 | 79 / 31 / 73 | 73 / 31 / 73 |
 
-- **Action cap** ([#57] against [#55], S, seed 0, uncapped to capped at 50 px): `novelty_kth` 69
-  to 78, disagreement 53 to 50, prediction error 32 to 29, empowerment 35 to 30.
+- **Action cap** ([#57] against [#55], S, seed 0, uncapped to capped at 50 px): `novelty_kth` 69 to
+  78, disagreement 53 to 50, prediction error 32 to 29, empowerment 35 to 30.
 - **Horizon, spread and execution grid** ([#89]): stopped early and never evaluated, so it has no
   results. Its configs set `execute_full_plan`, which only the code at its sweep tag reads.
 - **Dominated novelty search** (DNS) in place of CEM, in the report: [#120] and [#121], configs
@@ -116,8 +128,8 @@ that many before planning again.
 
 The same checkpoints, evaluated again with other planner settings.
 
-- **Longer plans hurt** ([#104], configs `eval_objective_horizon`; in the report's appendix).
-  Seed 0, contact goals, S / SC. All 18 runs of [#97] score lower with longer plans.
+- **Longer plans hurt** ([#104], configs `eval_objective_horizon`; in the report's appendix). Seed
+  0, contact goals, S / SC. All 18 runs of [#97] score lower with longer plans.
 
 | Arm | 5 steps (default) | 10 steps | 20 steps |
 |---|---|---|---|
@@ -133,12 +145,13 @@ The same checkpoints, evaluated again with other planner settings.
 
 ## 5. How should the world model be updated?
 
-One change at a time, with contact play collecting the data.
+With low learning rates, on data from the whole run. These experiments change one setting at a time,
+with contact play collecting the data.
 
 - [#25]: six changes to `updater=full`. Its configs are only at the tags
   `sweep/2026-11-29-adaptor-recipe*`.
-- [#45]: which update stays stable over 5,000 steps? Lower learning rates and replay from the
-  whole stream do; averaging the weights alone does not. Configs `anti_collapse`, tags
+- [#45]: which update stays stable over 5,000 steps? Lower learning rates and replay from the whole
+  stream do; averaging the weights alone does not. Configs `anti_collapse`, tags
   `sweep/2026-11-29-anti-collapse`, `sweep/2026-12-02-anti-collapse-10k` and
   `sweep/2026-12-03-anti-collapse-encoder`.
 - [#44]: averaging the weights over the updates (`updater=full_ema_hanqi`), `ema` in the table
@@ -167,16 +180,24 @@ counted a square turned by 90 degrees as a miss, so they are not comparable with
 
 ## 6. Does another world model change the ranking?
 
-- **DINO-WM**, which plans on patch features, in the report (Table 1): [#123] and [#124], tags
-  `sweep/2026-12-20-paper-dino*`. Its commands are in
+With DINO-WM, which plans on image patches rather than one vector per frame, every policy but random
+scores about the same. Goals solved after 2,000 steps on SC, seed 0, oracle goals (Table 1 of the
+report):
+
+| World model | `prederror` | `disagree` | `novelty` | `contact` | `random` |
+|---|---|---|---|---|---|
+| AdaJEPA's | 41 | 26 | 29 | 41 | 31 |
+| DINO-WM | 118 | 124 | 125 | 124 | 99 |
+
+- Records: [#123] and [#124], tags `sweep/2026-12-20-paper-dino*`. The commands are in
   [REPRODUCE.md](REPRODUCE.md#table-1-dino-wm).
-- An earlier trial of DINO-WM with contact play in six environments, without recorded results:
-  [#68].
+- An earlier trial of DINO-WM with contact play in six environments has no recorded results: [#68].
 
 ## 7. Does mixing contact play into curiosity help?
 
-These arms alternate a curiosity objective with scripted contact play. Their code is on the branches
-of the linked pull requests, not in the main branch.
+On S, yes: novelty mixed with 75% contact play beats contact play alone. On SC there is no clear
+difference. These arms alternate a curiosity objective with scripted contact play. Their code is on
+the branches of the linked pull requests, not in the main branch.
 
 - **Prediction error with contact play:** alternating the two, and training the error predictor
   during contact play only ([#80], which reruns [#67] and [#70] for longer; a stricter form in
@@ -188,7 +209,8 @@ of the linked pull requests, not in the main branch.
   reaches within 50 env steps ([#113]). Results below.
 
 **Novelty with contact play, on contact goals and on random goals.** Each arm repeats 25 steps of
-its own play, then the contact play named in its row; (n) is the number of seeds.
+its own play, then the contact play named in its row; (n) is the number of seeds. Novelty here is
+the k-th neighbour form, `novelty_kth`.
 
 | Arm | S contact | S random | SC contact | SC random |
 |---|---|---|---|---|
@@ -198,7 +220,6 @@ its own play, then the contact play named in its row; (n) is the number of seeds
 | `contact` alone (5) | 80.8 | 56.2 | 37.2 | 23.3 |
 | `prederror_contact_dns50`: prediction error with DNS, then 25 contact steps (3) | 77.2 | 63.8 | 23.3 | 19.3 |
 
-- Novelty mixed with 75% contact beats contact alone on S; on SC there is no clear difference.
 - Scores are means over checkpoints 5,000 to 10,000 with the earlier success rule of section 5, so
   they are not comparable with the tables of sections 1 to 4.
 - The code is on the branch `codex/random-eval-goals-v2`. The sweep tags are
