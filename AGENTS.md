@@ -1,7 +1,7 @@
 # AGENTS.md
 
 The guide for anyone working in this repo, people and coding agents alike. Codex reads this file;
-Claude reads it through `CLAUDE.md`. `README.md` is AdaJEPA's own run-it guide.
+Claude reads it through `CLAUDE.md`. `README.md` is the run-it guide.
 
 The process below is shared. To change it, open a `docs/` PR against this file; it is reviewed
 and merged like any other change.
@@ -227,7 +227,7 @@ and merged like any other change.
   - The frozen baseline: `planner._target_=planning.mpc.MPCPlanner` plus
     `'hydra.run.dir=eval_outputs/${model_name}/cem_frozen_seed${seed}'` (`gd_` for the GD
     configs). `MPCPlanner` drops the `adapt` block through `**kwargs`. Do not delete the block
-    with `~planner.adapt`, as README.md suggests: the run-dir templates read it, so Hydra fails
+    with `~planner.adapt`, as AdaJEPA's README does: the run-dir templates read it, so Hydra fails
     with `InterpolationKeyError`.
   - A frozen eval runs faster with `planner.replay_env=false planner.skip_done=true`; the envs
     are deterministic, so stepping on reaches the states a replay would. `AdaJEPAMPCPlanner`
