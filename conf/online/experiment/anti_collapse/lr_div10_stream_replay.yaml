@@ -1,0 +1,12 @@
+# @package _global_
+# lr_div10 and stream_replay together: every lr / 10 (predictor and action encoders 5e-6, encoder
+# 1e-7), and each update's 64 windows drawn uniformly from the whole stream so far
+defaults:
+  - /experiment/anti_collapse/base
+  - override /buffer: stream_replay_hanqi
+  - _self_
+
+updater:
+  predictor_lr: 5e-6
+  encoder_lr: 1e-7
+  action_encoder_lr: 5e-6

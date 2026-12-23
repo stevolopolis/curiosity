@@ -18,6 +18,12 @@ register(
     max_episode_steps=300,
     reward_threshold=1.0,
 )
+register(  # pushobj whose block flickers colours while untouched (env/pusht/noisy_tv.py)
+    id="pushobj_noisy_tv",
+    entry_point="env.pusht.noisy_tv:NoisyTVPushTWrapper",
+    max_episode_steps=300,
+    reward_threshold=1.0,
+)
 register(
     id='point_maze',
     entry_point='env.pointmaze:PointMazeWrapper',

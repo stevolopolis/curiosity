@@ -128,13 +128,34 @@ The same checkpoints scored again under other planner settings.
 
 ## 5. How should the world model be updated?
 
-One objective at a time on contact play; results in the PRs.
+One change at a time on contact play; results in the PRs, #45's also here.
 
 - #25: six changes to `updater=full`, tags `sweep/2026-11-29-adaptor-recipe*`. Its configs live at
   the tags alone.
-- #45: which update stays stable over 5,000 steps. A lower learning rate and replay from the whole
-  stream do; both became the default in #54.
-- #44: an average of the weights over the updates (`full_ema_hanqi`).
+- #45 (Hanqi): which update stays stable over 5,000 steps. Lower learning rates and replay from the
+  whole stream do; averaging the weights alone does not. Configs `anti_collapse`, tags
+  `sweep/2026-11-29-anti-collapse`, `sweep/2026-12-02-anti-collapse-10k` and
+  `sweep/2026-12-03-anti-collapse-encoder`.
+- #44 (Hanqi): the average of the weights over the updates, `updater=full_ema_hanqi`, #45's `ema`.
+
+#45's numbers, as its PR gives them: S, contact goals, the mean over checkpoints 3,000 to 5,000,
+three seeds, scored with an older success rule (a square's raw angle), so not comparable with the
+tables above. The released model solves 32. "Falls": its mean over steps 3,000 to 5,000 is
+significantly below its mean over 1,000 to 2,500.
+
+| Arm | Change from `base` | Goals | Falls? |
+|---|---|---|---|
+| `lr_div10` | every learning rate / 10 | 71.0 | no |
+| `stream_replay_ema` | whole-stream replay and averaged weights | 70.0 | no |
+| `stream_replay` | whole-stream replay | 68.8 | no |
+| `lr_div3` | every learning rate / 3 | 67.3 | no |
+| `ema` | averaged weights | 59.3 | yes |
+| `base` | none: a tenth of `train.py`'s learning rates, the last 66 chunks | 50.4 | yes |
+
+- `lr_div10` and `stream_replay` together became the default of `updater=full` in #54.
+- So the configs give other settings on main than when they ran: `base`, `lr_div10`,
+  `stream_replay` and `lr_div10_stream_replay` are now one recipe, the default, and the others
+  start from it. To launch an arm as it ran, check out its tag.
 
 ## 6. Does another world model change the ranking?
 
@@ -143,13 +164,33 @@ One objective at a time on contact play; results in the PRs.
 
 ## 7. Does mixing contact play into curiosity help?
 
-Prediction error or novelty alternating with contact play (Hanqi). Results, where posted, are in
-the PRs.
+Prediction error or novelty alternating with contact play (Hanqi). Results are in the PRs, where
+posted; #110's and #113's also here.
 
 - #66, #67: contact refreshes. #69, #70, #76, #80, #94: the error head trained during contact
   only. #90, #91: shares of contact play under dominated novelty search. #93: contact-like
   candidates in the CEM. #109: error-head architectures. #110: novelty with a contact share.
-- #113: random goals the oracle reaches, and 44 runs graded on them.
+- #76 replaces #66 and #69: the same code, rewritten for the npz logs. #80 replaces #67 and #70:
+  their arms run again on #76's code, for 10,000 steps.
+- #113: random goals the oracle reaches within 50 env steps, and 44 runs graded on them.
+
+**Novelty with a contact share, on contact and on random goals** (#110, #113). An arm's cycle is
+25 chunks of its own play, then its share of contact play; (n) is the number of seeds.
+
+| Arm | S contact | S random | SC contact | SC random |
+|---|---|---|---|---|
+| `novelty_contact75`: novelty, 75 contact chunks (5) | 85.9 | 68.4 | 34.1 | 24.3 |
+| `novelty_contact50`: novelty, 25 contact chunks (3) | 83.7 | 68.5 | 27.8 | 20.4 |
+| `novelty` alone (3) | 74.9 | 62.1 | 23.1 | 14.1 |
+| `contact` alone (5) | 80.8 | 56.2 | 37.2 | 23.3 |
+| `prederror_contact_dns50`: prediction error with dominated novelty search, 25 contact chunks (3) | 77.2 | 63.8 | 23.3 | 19.3 |
+
+- Novelty mixed with 75% contact beats contact alone on S; on SC there is no clear difference.
+- The numbers are Hanqi's: means over checkpoints 5,000 to 10,000, scored with the older success
+  rule (a square's raw angle), so not comparable with the tables above.
+- The code is not on main. It is on the branch `codex/random-eval-goals-v2`, which contains
+  #110's; tags `sweep/2026-12-09-novelty-contact-dns`, `sweep/2026-12-09-novelty-contact75` and
+  `sweep/2026-12-09-random-eval-goals-2`.
 
 ## 8. The first studies
 
@@ -158,4 +199,8 @@ Early code and settings: not comparable with the tables above.
 - #11: exploration arms, frozen or adapting. #20: dominated novelty search against contact.
 - #31, #39, #52: rounds 0 to 2 of the policy search over five environments. Runs in
   `online-explorers-env-suite`; configs in `env_suite` and at the tags.
-- #38: a distractor environment (noisy TV). #41: why contact's success rises, then falls.
+- #38 (Hanqi): a distractor world, the noisy TV, on main as the gym id `pushobj_noisy_tv`
+  (`env/pusht/noisy_tv.py`). The block takes a new random colour every env step once the agent has
+  left it alone for 2 s. No run has used it, and none can select it yet: a run's gym id is its
+  checkpoint's, and `plan.py` accepts `pusht` and `pushobj` alone.
+- #41: why contact's success rises, then falls.

@@ -1,0 +1,19 @@
+# @package _global_
+# The anti-collapse sweep's reference arm: env_suite/adapting's adaptor (updater=full: its three
+# optimizers fresh, every lr x 0.1 of train.py's, the recent66 buffer, one update per step), run
+# for 5000 steps, with a checkpoint and the held-out losses every 250 steps, each checkpoint
+# scored by online_eval.py. Each other arm changes one thing from it. The policy, environment
+# and seed come from the command line: policy=contact environment=square seed=<k>.
+defaults:
+  - /experiment/exploration/frozen
+  - override /updater: full
+  - _self_
+
+updater:
+  steps: 1                    # exploration/frozen's 0 would freeze the model
+steps: 5000
+eval:
+  every: 250
+wandb:
+  project: curiosity
+  group: online-anti-collapse
