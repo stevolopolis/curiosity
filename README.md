@@ -4,8 +4,9 @@ Most JEPA world models learn from trajectories that people or simple heuristics 
 Here a pretrained JEPA world model collects its own training data, with no task and no reward.
 After a short warm-up of scripted contact play, it plans actions that maximize a curiosity
 objective (prediction error, ensemble disagreement or novelty), carries them out in a simulated
-block-pushing world, and keeps training on what it observes. We compare these curiosity policies with a scripted contact heuristic and with random
-actions, by how often the trained model reaches held-out goals when it plans.
+block-pushing world, and keeps training on what it observes. We compare these curiosity policies
+with a scripted contact heuristic and with random actions, by how often the trained model reaches
+held-out goals when it plans.
 
 - [REPRODUCE.md](REPRODUCE.md): the commands behind each figure and table of the report.
 - [EXPERIMENTS.md](EXPERIMENTS.md): every experiment, by the question it answers.
