@@ -168,7 +168,8 @@ counted a square turned by 90 degrees as a miss, so they are not comparable with
 ## 6. Does another world model change the ranking?
 
 - **DINO-WM**, which plans on patch features, in the report (Table 1): [#123] and [#124], tags
-  `sweep/2026-12-20-paper-dino*`.
+  `sweep/2026-12-20-paper-dino*`. Its commands are in
+  [REPRODUCE.md](REPRODUCE.md#table-1-dino-wm).
 - An earlier trial of DINO-WM with contact play in six environments, without recorded results:
   [#68].
 
