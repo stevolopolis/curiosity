@@ -1,0 +1,14 @@
+# @package _global_
+# The report's 45 runs, one config: an arm (policy=prederror | disagree_ensemble_p2e_lr |
+# novelty_urlb | contact | random) in an environment (square | square_teleport | square_circle)
+# at a seed (0-2), 10000 steps. The settings are explorers_long_plan_execution/base's, which the
+# sweeps that made the stored runs share (#97, #108); the wandb group alone is its own. The start:
+# ckpt_base_path is the release (checkpoints/pushobj_shape_shift) for square and square_teleport,
+# contact's 10k run (online-explorers-10k-replay-default/contact-square_circle_seed0) with
+# model_epoch=step10000 for square_circle. REPRODUCE.md has the commands.
+defaults:
+  - /experiment/explorers_long_plan_execution/base  # absolute: resolves the same where included
+  - _self_
+
+wandb:
+  group: report
