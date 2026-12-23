@@ -161,8 +161,8 @@ held-out files sit beside it, in JSON. `AGENTS.md` has the file formats.
 - `heldout`: per stage, segments (a start state and env actions) for the held-out losses.
 
 A state is the agent's xy, then x, y and angle per object, then the agent's velocity. Per stage,
-`online/environment.py: validate` asks for a train pair per target (one every
-chunks_per_target steps and at the stage's change), 150 eval pairs and 100 held-out segments,
+`online/environment.py: validate` asks for at least one train pair (the stream repeats them when it
+needs more), 150 eval pairs and 100 held-out segments,
 every state inside the walls with the agent and the other objects at most 5 px into an object,
 and no pair whose start already meets its goal.
 `online_train.py` and `online_eval.py` run it first.
