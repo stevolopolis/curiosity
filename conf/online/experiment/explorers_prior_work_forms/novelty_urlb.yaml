@@ -1,0 +1,6 @@
+# @package _global_
+# novelty_urlb: URLB's APT bonus, log(1 + the mean distance to the 12 nearest of 1024 frames).
+defaults:
+  - /experiment/explorers_prior_work_forms/base
+  - override /policy: novelty_urlb
+  - _self_

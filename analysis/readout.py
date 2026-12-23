@@ -8,13 +8,13 @@ load and load_steps. Two groups, a subcommand each.
       segments: heldout/step<k>.npz's mean of the stage (online/trajectory.py's heldout_means:
       the mean over the segments of each one's mean over its rows; a file converted from an old
       heldout.jsonl, its stage_z_visual_loss), from the held-out file the runs' config names
-      (`environment.heldout`, above the panel);
+      (`environment.heldout`);
    3. and 4. the agent's movement per env step, in pixels: per window, the mean and the std
       (ddof=0) of ‖Δ(x, y)‖, the distance the agent moves in an env step, from the rows' states
       (state[:2]; a row holds the state before its first action, then one per env step), never
       the commanded actions, which the env's PD control covers only in part;
    5. and 6. the agent's contact ratio with object 1 and with object 2 (the objects as the
-      environment lists them, named above the panels): per window, the fraction of its env
+      environment lists them, named in the panels' titles): per window, the fraction of its env
       steps in which the agent touches the object. An env step touches object k when the row's
       contacts[e, 0, k] is not NaN: pymunk reported a contact point between the agent and
       object k in one of the step's physics substeps. One object leaves row 6 blank.
@@ -27,6 +27,12 @@ load and load_steps. Two groups, a subcommand each.
    checkpoint at the change scores the new one. The suite's changes (e.g. 2500, 5000, 7500 of
    10,000 steps) fall on window ends, so no window plays two stages. Each curve's last value is
    labelled at its end, in row 1 with its seed count n, e.g. 54 (n=3).
+
+   The figure's title, top left, is Exploration runs; with the success row alone (a caller's
+   METRICS), MPC success, then the evals' goal set if they name one (success/config.yaml's
+   goal_set): MPC success, oracle-short goals. A column's title is its environment, less a
+   trailing goal count " (k of n)". A panel's title is its row's (TITLES), a contact
+   row's by its object's shape (Square contact).
 
    Several dirs of one <policy>:<env> are seeds of one curve: the line is their mean, in a band
    from their min to their max (light, in the curve's colour; none for one seed), at each point
@@ -44,7 +50,21 @@ load and load_steps. Two groups, a subcommand each.
    <parent>_<variant> (e.g. novelty_recent), takes its parent's, dashed. Curves draw lines
    alone, save a stage's lone point, which a small marker keeps visible, hollow for a
    refinement. Columns and curves follow the arguments' order; one legend below the panels names
-   them all, as lines.
+   them all, as lines. Each panel also names its policy families in a compact legend: an entry
+   per family drawn in it, its policies' parents' first word (prederror for prederror_plan20_do5,
+   disagree for disagree_ensemble_p2e_lr), a line in the family's base colour: its word's first
+   ORDER slot's, of which a caller's variants may draw shades (the long-plan's). A policy drawn in
+   another hue (a hybrid, e.g. prior-work's novelty_prederror in pink beside novelty_urlb's
+   yellow) keeps an entry of its own: its parent, in its colour. The legend takes the columns
+   and the spot, over steps 0 to the last, that fit the panel and cover the fewest of its marks
+   (its curves' points and lines, bands, levels and texts), the fewest rows on a tie.
+
+   --split <policy>,<policy>,... (repeatable) splits rows 3-6 into groups of policies: for k
+   splits, each of those rows draws as k panels, 1/k of its height each, a split's policies
+   alone in each, on the y-range of all; rows 1-2 keep every policy. Each policy drawn sits in
+   exactly one split; a split may name a policy an environment lacks. A row's y-label, and
+   the one-object note, span its panels. A split's panel title adds its group: the first
+   split's standard arms, the others' variants (Movement mean, variants).
 
 2. video: one run's or one eval's video (a policy in an environment), a frame per env step,
    --scale times the full size. The input is a run dir (its trajectory/) or an eval's success
@@ -89,16 +109,48 @@ load and load_steps. Two groups, a subcommand each.
    writes the k-th of n near-equal frame ranges alone, for parallel jobs; ffmpeg's concat demuxer
    joins the parts' MP4s.
 
+3. pathstats: how each policy moves the agent and the objects, `<out .png>` ("Path
+   statistics"): the policies given, in one environment, a curve per policy against the loop
+   step, a point per window of PATH_WINDOW (1,000) loop steps (5,000 env steps) at the window's
+   last step, from the trajectory's rows (states, contacts, put_backs). A panel per metric, a
+   row per kind:
+   1. per object, the agent's contact: the % of the window's env steps in which it touches the
+      object (contacts[e, 0, k] not NaN, as the suite figure's contact rows); in a world with a
+      teleport, the teleports: the env steps in which an object moves more than JUMP (200) px
+      (the teleport's marker to its `to` is 448 px); per pair of objects, their touches: the env
+      steps in which their contact starts (contacts[e, i, j] not NaN, NaN the env step before;
+      the run's first env step has none before it);
+   2. per object and the agent, its path, px: the sum of its centre's moves over the window's
+      env steps, each less the shift put_back gave it in that step (put_backs; the agent has
+      none), a teleport's env steps left out (the agent's too: a teleport moves it by the
+      block's vector);
+   3. per object and the agent, its coverage, cumulative: the % of the CELLS x CELLS (40 x 40)
+      cells over the arena (the walls' inner faces, WALLS) that its centre has been in, at any
+      state from the run's first to the window's last. A centre stays its body's half-width
+      from the walls, so no curve reaches 100.
+   Several dirs of a policy are its seeds: the curve is their mean, in a band of ±1 std (ddof=1;
+   none for one seed). A policy keeps the suite figure's colour (ORDER; a refinement dashed),
+   each panel names its families as the suite figure's do, and the legend below names each
+   policy with its seeds' count, n. <out>.json, beside the png, holds the values drawn: per
+   metric its title and y label; per policy, x, n, the seeds and runs, and per metric the mean,
+   the std and each seed's values. The runs share their environment, run length and saved
+   windows; their world has no curriculum.
+
 usage (repo root, ts env):
   python analysis/readout.py figure <out> [<policy>:<env>=<run dir> ...]
       [released:<env>=<dir> ...] [oracle:<env>=<dir> ...] [pending:<env>=<note> ...]
+      [--split <policy>,<policy>,... ...]
   python analysis/readout.py video <out .mp4> <run dir | success .npz>[=<title>]
       [--goal] [--cem] [--chart contact|distance] [--steps <first>-<last>]
       [--window <loop steps>] [--scale <x>] [--crf <n>] [--part <k>/<n>]
+  python analysis/readout.py pathstats <out .png> <policy>=<run dir> ...
 """
 
 import argparse
+import json
+import re
 import sys
+from itertools import combinations
 from pathlib import Path
 
 import cv2
@@ -109,14 +161,18 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
-from matplotlib import ticker  # noqa: E402
+from matplotlib import colors, ticker  # noqa: E402
+from matplotlib.collections import PolyCollection  # noqa: E402
+from matplotlib.legend import Legend  # noqa: E402
+from matplotlib.transforms import Bbox  # noqa: E402
 from omegaconf import OmegaConf  # noqa: E402
 from scipy.stats import rankdata  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the repo root, for env and online
 import env  # noqa: E402,F401  registers the gym ids
 from env.pusht import pusht_env  # noqa: E402
-from online.environment import AGENT_RADIUS, ENV_DIR, block_polygons, stage, stage_world  # noqa
+from online.environment import (AGENT_RADIUS, ENV_DIR, WALLS, block_polygons, stage,  # noqa
+                                stage_world)
 from online.trajectory import heldout_means, load, load_steps  # noqa: E402
 
 ORDER = ["contact", "prederror", "disagree_ensemble", "novelty", "goal",
@@ -130,12 +186,24 @@ METRICS = {"success": "MPC success\n(successes of {n} eval goals)",
            "movement_std": "agent movement per env step, std\n(pixels, ‖Δ(x, y)‖)",
            "contact1": "contact ratio, object 1\n(env steps touching it, per window)",
            "contact2": "contact ratio, object 2\n(env steps touching it, per window)"}
+TITLES = {"success": "MPC success", "heldout": "Held-out prediction error",
+          "movement_mean": "Movement mean", "movement_std": "Movement std",
+          "contact1": "{} contact", "contact2": "{} contact"}  # a panel's, by its row
 FORMATS = {"success": "{:.0f}", "heldout": "{:.3g}", "movement_mean": "{:.1f}",
            "movement_std": "{:.1f}", "contact1": "{:.2f}", "contact2": "{:.2f}"}
 LEVELS = {"released": ("released model (step 0)", dict(color=MUTED_HEX, lw=0.75, ls=(0, (1, 2)))),
           "oracle": ("oracle: the eval's MPC with the simulator as the model",
                      dict(color=INK_HEX, lw=0.6, ls=(0, (5, 3))))}  # a level's label, style
 WINDOW = 100  # loop steps per point of the movement and contact rows
+SPLIT = ("movement_mean", "movement_std", "contact1", "contact2")  # the rows --split divides
+FAMILY = dict(fontsize=6.5, handlelength=1.2, handletextpad=0.4, labelspacing=0.2,
+              columnspacing=0.9, borderpad=0.3, borderaxespad=0, frameon=False,
+              labelcolor=INK_HEX)  # a panel's family legend
+SPOT = 4  # pt between a family legend's candidate spots
+HUE = 10 / 360  # the most a family's shades stray from its base's hue (long-plan's: < 4 deg)
+PATH_WINDOW = 1000  # loop steps per point of pathstats' curves
+JUMP = 200  # px: an object moving farther in one env step was teleported (marker to `to`: 448)
+CELLS = 40  # pathstats' coverage grid: cells per side of the arena (WALLS)
 
 FPS, CRF = 25, 28  # frames a second; the MP4's default quality (--crf)
 SIZE = 320  # px, a panel's side and a chart's width
@@ -238,15 +306,19 @@ def _style(ax, steps):
         ax.spines[side].set_color(AXIS)
 
 
-def _panel(ax, metric, runs, levels, cfg):
+def _panel(ax, metric, runs, levels, cfg, group=None):
     """One environment's panel of one row: its policies' curves, (policy, _seeds' curve, seeds),
-    and the levels per stage ({"released"|"oracle": {stage: value}}), their values in a legend
-    above it. Returns each curve's end, (step, value, label, colour)."""
+    those in group alone if given (a --split), on the y-range of all, and the levels per stage
+    ({"released"|"oracle": {stage: value}}), their values in a legend above it. Returns each
+    drawn curve's end, (step, value, label, colour), and the families drawn, {(label, colour):
+    None} (_family), in drawing order."""
     steps = cfg.steps
     changes = [(c.at * steps, c.change) for c in cfg.environment.curriculum]
     bounds = [0] + [at for at, _ in changes] + [steps]
-    ends = []
+    ends, families = [], {}
     for policy, points, n in runs:
+        if group is not None and policy not in group:  # skip another split's policy
+            continue
         color, child = CATEGORICAL[ORDER.index(_parent(policy))], policy not in ORDER
         segments = sorted(points[metric].items())
         for i, (s, (x, y, lo, hi)) in enumerate(segments):  # a line per stage
@@ -257,6 +329,7 @@ def _panel(ax, metric, runs, levels, cfg):
             if n > 1:  # shade the seeds' min to max
                 ax.fill_between(x, lo, hi, color=color, alpha=0.15, lw=0, zorder=1)
         if segments:
+            families[_family(policy, color)] = None
             x, y = segments[-1][1][0][-1], segments[-1][1][1][-1]
             text = FORMATS[metric].format(y) + (f" (n={n})" if metric == "success" else "")
             ends.append((x, y, text, color))
@@ -291,12 +364,24 @@ def _panel(ax, metric, runs, levels, cfg):
     else:  # a fraction of env steps
         ax.set_ylim(0, 1.1)
         ax.yaxis.set_major_locator(ticker.MultipleLocator(0.25))
-    return ends
+    return ends, families
 
 
 def _parent(policy):
     """The policy's ORDER entry: itself, or a refinement's (<parent>_<variant>) parent."""
     return policy if policy in ORDER else policy.rsplit("_", 1)[0]
+
+
+def _family(policy, color):
+    """A policy's entry in its panel's family legend, (label, colour): its parent's first word in
+    that word's base colour (its first ORDER slot's), or, drawn in color of another hue (HUE), its
+    parent in color."""
+    word = _parent(policy).split("_")[0]
+    base = next(c for p, c in zip(ORDER, CATEGORICAL) if p.split("_")[0] == word)
+    hue, base_hue = (colors.rgb_to_hsv(colors.to_rgb(c))[0] for c in (color, base))
+    if abs((hue - base_hue + 0.5) % 1 - 0.5) <= HUE:  # a shade of the base
+        return word, base
+    return _parent(policy), color
 
 
 def _seeds(seeds):
@@ -331,6 +416,47 @@ def _label_ends(ax, ends):
                     in_layout=False)
 
 
+def _family_legend(ax, families, steps):
+    """A compact legend of the panel's families ({(label, colour): None}, _family): a line of
+    each colour beside its label; in the columns and at the spot over steps 0 to steps that fit
+    the panel and cover the fewest of its marks, the fewest rows on a tie (a legend that fits
+    nowhere: the least covering). Lay the figure out first: it places the legend in pixels."""
+    if not families:
+        return
+    handles = [plt.Line2D([], [], color=c, lw=1.5) for _, c in families]
+    labels = [label for label, _ in families]
+    renderer = ax.figure.canvas.get_renderer()
+    lines = [a.get_transform().transform_path(a.get_path()) for a in ax.lines]
+    shapes = [(c.get_transform().transform_path(p), isinstance(c, PolyCollection))
+              for c in ax.collections for p in c.get_paths()]  # the bands (filled), the levels
+    texts = [t.get_window_extent(renderer) for t in ax.texts]  # the end labels, the changes
+    (x0, _), (x1, _) = ax.transData.transform([(0, 0), (steps, 0)])
+    area = Bbox.from_extents(x0, ax.bbox.y0, x1, ax.bbox.y1).padded(-2 * ax.figure.dpi / 72)
+    gap, best = SPOT * ax.figure.dpi / 72, None
+    for ncol in range(1, len(labels) + 1):  # fewer columns first: balanced rows on a tie
+        legend = Legend(ax, handles, labels, ncol=ncol, loc="upper left", **FAMILY)
+        w, h = legend.get_window_extent(renderer).size
+        if ncol > 1 and w > area.width:  # stop past the steps' width
+            break
+        fits = w <= area.width and h <= area.height
+        ys = np.linspace(area.y1 - h, area.y0, int(max(area.height - h, 0) // gap) + 1)
+        xs = np.linspace(area.x0, area.x1 - w, int(max(area.width - w, 0) // gap) + 1)
+        for y in ys:  # top first, then left first
+            for x in xs:
+                box = Bbox.from_bounds(x, y, w, h)
+                covered = (sum(box.count_contains(p.vertices) + p.intersects_bbox(box, False)
+                               for p in lines)
+                           + sum(p.intersects_bbox(box, filled) for p, filled in shapes)
+                           + sum(box.overlaps(t) for t in texts))
+                key = not fits, covered, -(-len(labels) // ncol)  # then the marks, the rows
+                if best is None or key < best[0]:
+                    best = key, legend, ax.transAxes.inverted().transform((x, y + h))
+    _, legend, corner = best
+    legend.set_bbox_to_anchor(corner, ax.transAxes)
+    legend.set_in_layout(False)
+    ax.add_artist(legend)
+
+
 def _objects(cfg, k):
     """Object k's shapes over the stages, in order, e.g. "circle → triangle"."""
     n_stages = len(cfg.environment.curriculum) + 1
@@ -338,11 +464,23 @@ def _objects(cfg, k):
     return " → ".join(dict.fromkeys(shapes))
 
 
+def _figure_args(argv):
+    p = argparse.ArgumentParser(prog="readout.py figure <out>",
+                                description="The environment suite's figure; see the docstring.")
+    p.add_argument("args", nargs="*", metavar="<kind>:<env>=<value>",
+                   help="a policy's run dir, or released, oracle or pending")
+    p.add_argument("--split", action="append", type=lambda s: s.split(","),
+                   metavar="<policy>,<policy>,...",
+                   help="rows 3-6 draw a panel of these policies alone; one --split per group")
+    return p.parse_intermixed_args(argv)
+
+
 def figure(out, args):
-    """The suite figure of the arguments (<kind>:<env>=<value>, see the docstring) to
-    <out>.png."""
-    envs, ns = {}, set()
-    for arg in args:
+    """The suite figure of the arguments (<kind>:<env>=<value> and --split, see the docstring)
+    to <out>.png."""
+    a = _figure_args(args)
+    envs, ns, goals, splits = {}, set(), set(), a.split
+    for arg in a.args:
         key, _, value = arg.partition("=")
         kind, _, name = key.partition(":")
         entry = envs.setdefault(name, {"runs": {}, "levels": {"success": {}, "heldout": {}},
@@ -368,14 +506,27 @@ def figure(out, args):
         assert cfg.environment.get("heldout") == entry["cfg"].environment.get("heldout"), (
             f"{value}: another held-out file than {name}'s first dir")
         ns |= {len(t["success"]) for t in load_steps(Path(value) / "success").values()}
+        if (Path(value) / "success" / "config.yaml").is_file():  # read the evals' goal set
+            goals.add(OmegaConf.load(Path(value) / "success" / "config.yaml").get("goal_set"))
     assert len(ns) == 1, f"the success files and oracles score different numbers of goals: {ns}"
     (n,) = ns
-    fig, axes = plt.subplots(len(METRICS), len(envs), figsize=(4.6 * len(envs), 3 * len(METRICS)),
-                             squeeze=False, layout="constrained")
+    for policy in {p for entry in envs.values() for p in entry["runs"]} if splits else ():
+        k = sum(policy in group for group in splits)
+        assert k == 1, f"{policy}: in {k} --split groups; each policy drawn goes in one"
+    rows = [(m, group) for m in METRICS for group in (splits if splits and m in SPLIT else [None])]
+    heights = [1 if m in SPLIT else len(splits) for m, _ in rows] if splits else None
+    fig, axes = plt.subplots(len(rows), len(envs), figsize=(4.6 * len(envs), 3 * len(METRICS)),
+                             squeeze=False, layout="constrained",
+                             gridspec_kw={"height_ratios": heights})
     fig.set_facecolor(SURFACE)
-    ylabels, ends = {}, []  # each row's first drawn panel; each panel's curve ends
+    ylabels, ends, spans = {}, [], []  # a row's panels in its first column; curve ends; texts
+    heading = "Exploration runs" if len(METRICS) > 1 else ", ".join(  # name a success row's goals
+        [TITLES["success"]] + [f"{g.replace('_', '-')} goals" for g in sorted(goals - {None})])
+    fig.suptitle(heading, x=0, ha="left", color=INK_HEX, fontsize=12)
     for col, (name, entry) in zip(axes.T, envs.items()):
-        col[0].set_title(name, color=INK_HEX, fontsize=10, loc="left", pad=16)
+        column = re.sub(r" \(\d+ of \d+\)$", "", name)  # drop a trailing goal count
+        col[0].set_title(name if entry["note"] is None else column, color=INK_HEX, fontsize=10,
+                         loc="left", pad=16)  # keep the full name while _panel wrappers read it
         if entry["note"] is not None:  # nothing to draw yet
             for ax in col:
                 ax.set_axis_off()
@@ -386,28 +537,37 @@ def figure(out, args):
         assert cfg is not None, f"{name}: no run or released dir to draw on"
         n_objects = len(cfg.environment.setup.objects)
         runs = [(p, _seeds(seeds), len(seeds)) for p, seeds in entry["runs"].items()]
-        for ax, metric in zip(col, METRICS):
+        panels = {m: [a for a, r in zip(col, rows) if r[0] == m] for m in METRICS}  # group by row
+        for ax, (metric, group) in zip(col, rows):
+            first = ax is panels[metric][0]  # mark a row's first panel: its title, its note
             if metric == "contact2" and n_objects < 2:
                 ax.set_axis_off()
-                ax.text(0.5, 0.5, "one object: no object 2", transform=ax.transAxes,
-                        ha="center", va="center", fontsize=9, color=MUTED_HEX)
+                if first:
+                    note = ax.text(0.5, 0.5, "one object: no object 2", transform=ax.transAxes,
+                                   ha="center", va="center", fontsize=9, color=MUTED_HEX)
+                    spans.append((note, panels[metric]))
                 continue
             levels = {"released": entry["levels"][metric]} if metric in entry["levels"] else {}
             if metric == "success":
                 levels["oracle"] = entry["oracle"]
-            ends.append((ax, metric, _panel(ax, metric, runs, levels, cfg)))
-            if metric == "heldout" and cfg.environment.get("heldout"):
-                ax.set_title(f"on {cfg.environment.heldout}", color=MUTED_HEX, fontsize=7.5,
-                             loc="left", pad=16)
-            elif metric.startswith("contact"):
-                k = int(metric[-1])  # the object's number
-                ax.set_title(f"object {k}: {_objects(cfg, k - 1)}", color=MUTED_HEX,
-                             fontsize=7.5, loc="left", pad=4)
-            ylabels.setdefault(metric, ax)
+            ends.append((ax, cfg.steps, *_panel(ax, metric, runs, levels, cfg, group)))
+            text = TITLES[metric]
+            if metric.startswith("contact"):  # name the object by its shape, capitalized
+                shape = _objects(cfg, int(metric[-1]) - 1)
+                text = text.format(shape[:1].upper() + shape[1:])
+            if group is not None:  # add a split's group
+                text += ", standard arms" if group == splits[0] else ", variants"
+            head = ax.set_title(text, color=INK_HEX, fontsize=9, loc="left",
+                                pad=16 if ax.get_legend() else 4)  # clear the levels' legend
+            if ax is col[0]:  # put the column's title above its top panel's
+                ax.annotate(column, (0, 1), xycoords=head, xytext=(0, 4),
+                            textcoords="offset points", color=INK_HEX, fontsize=10)
+            ylabels.setdefault(metric, panels[metric])
             bottom = ax
         bottom.set_xlabel("step", color=MUTED_HEX, fontsize=9)
-    for metric, ax in ylabels.items():
-        ax.set_ylabel(METRICS[metric].format(n=n), color=INK_HEX, fontsize=9)
+    for metric, axs in ylabels.items():
+        axs[0].set_ylabel(METRICS[metric].format(n=n), color=INK_HEX, fontsize=9)
+        spans.append((axs[0].yaxis.label, axs))
     legend = {}  # one shared legend below the panels, each label once
     for ax in axes.flat:
         legend |= dict(zip(*ax.get_legend_handles_labels()[::-1]))
@@ -416,12 +576,158 @@ def figure(out, args):
                         labelcolor=INK_HEX)
     for line in shared.get_lines():  # lines alone, a lone point's marker left out
         line.set_marker("None")
-    fig.draw_without_rendering()  # lay the panels out, then place the end labels in points
-    for ax, metric, curve_ends in ends:
+    fig.draw_without_rendering()  # lay the panels out, then place the end labels, legends
+    if splits:  # keep this layout: the texts moved below would push the panels apart
+        fig.set_constrained_layout(False)
+    for ax, steps, curve_ends, families in ends:
         _label_ends(ax, curve_ends)
+        _family_legend(ax, families, steps)
+    for text, axs in spans:
+        if len(axs) > 1:  # centre a split row's y-label and note on its panels
+            top, low = axs[0].get_position(), axs[-1].get_position()
+            text.set_y(((top.y1 + low.y0) / 2 - top.y0) / top.height)
     fig.savefig(f"{out}.png", dpi=130, bbox_inches="tight")
     plt.close(fig)
     print(f"wrote {out}.png")
+
+
+def _path_stats(run_dir):
+    """A run's path statistics (pathstats) per window of PATH_WINDOW loop steps it has saved in
+    full: the windows' last loop steps (windows,), and {metric: (windows,)}, keyed as
+    _path_panels keys them."""
+    run_dir = Path(run_dir)
+    setup = OmegaConf.load(run_dir / ".hydra" / "config.yaml").environment.setup
+    t = load(run_dir)
+    n, fs = len(setup.objects), t["actions"].shape[1]
+    assert t["step"].tolist() == list(range(1, len(t["step"]) + 1)), run_dir
+    w = len(t["step"]) // PATH_WINDOW  # the windows saved in full
+    assert w, f"{run_dir}: no whole window of {PATH_WINDOW} loop steps saved"
+    rows = w * PATH_WINDOW
+    st = t["states"][:rows].astype(np.float64)  # (rows, fs + 1, D): agent xy, x, y, angle a block
+    assert np.array_equal(st[:-1, -1], st[1:, 0]), f"{run_dir}: rows that do not join up"
+    xy = np.stack([st[..., :2], *(st[..., 3 * k - 1 : 3 * k + 1] for k in range(1, n + 1))], 2)
+    shift = np.concatenate([np.zeros((rows, fs, 1, 2)), t["put_backs"][:rows]], 2)  # agent: none
+    move = np.linalg.norm(np.diff(xy, axis=1) - shift, axis=-1).reshape(rows * fs, n + 1)
+    jumped = (move[:, 1:] > JUMP).any(1) & ("teleport" in setup)  # a teleport's env steps
+    touch = ~np.isnan(t["contacts"][:rows, ..., 0]).reshape(rows * fs, n + 2, n + 2)
+    onset = touch & ~np.concatenate([np.zeros_like(touch[:1]), touch[:-1]])  # a contact's start
+    at = np.concatenate([xy[:1, 0], xy[:, 1:].reshape(rows * fs, n + 1, 2)])  # (states, n + 1, 2)
+    cell = np.clip((at - WALLS[0]) // ((WALLS[1] - WALLS[0]) / CELLS), 0, CELLS - 1).astype(int)
+    ends = fs * PATH_WINDOW * np.arange(1, w + 1)  # each window's last state
+    stats = {f"contact{k}": 100 * touch[:, 0, k].reshape(w, -1).mean(1) for k in range(1, n + 1)}
+    if "teleport" in setup:
+        stats["teleports"] = jumped.reshape(w, -1).sum(1)
+    for i, j in combinations(range(1, n + 1), 2):
+        stats[f"touches{i}-{j}"] = onset[:, i, j].reshape(w, -1).sum(1)
+    for e in range(n + 1):  # the agent, then each object
+        stats[f"path{e}"] = np.where(jumped, 0, move[:, e]).reshape(w, -1).sum(1)
+        first = np.unique(cell[:, e, 1] * CELLS + cell[:, e, 0], return_index=True)[1]
+        stats[f"coverage{e}"] = 100 * (first[:, None] <= ends).sum(0) / CELLS**2  # cumulative
+    return PATH_WINDOW * np.arange(1, w + 1), stats
+
+
+def _path_panels(setup):
+    """pathstats' panels of a world's setup, a row per kind, each [(metric, title, y label)]: the
+    contacts, then the teleports and touches; the paths; the coverages (entity 0 the agent, k
+    object k; each object, then the agent)."""
+    names = ["agent", *(o.shape for o in setup.objects)]
+    names = [name[:1].upper() + name[1:] for name in names]
+    per, entities = f"per {PATH_WINDOW:,} steps", [*range(1, len(names)), 0]
+    first = [(f"contact{k}", f"{names[k]} contact", "% of env steps") for k in entities[:-1]]
+    if "teleport" in setup:
+        first.append(("teleports", "Teleports", f"teleports {per}"))
+    first += [(f"touches{i}-{j}", f"{names[i]}-{names[j].lower()} touches",
+               f"contact starts {per}") for i, j in combinations(entities[:-1], 2)]
+    return [first, [(f"path{e}", f"{names[e]} path", f"px {per}") for e in entities],
+            [(f"coverage{e}", f"{names[e]} coverage", f"% of {CELLS} × {CELLS} cells, cumulative")
+             for e in entities]]
+
+
+def pathstats(out, args):
+    """The path statistics figure of the arguments (<policy>=<run dir>, a policy's dirs its
+    seeds; one environment) to out (.png), its values to out's .json."""
+    runs, worlds = {}, {}
+    for arg in args:
+        policy, _, path = arg.partition("=")
+        cfg = OmegaConf.load(Path(path) / ".hydra" / "config.yaml")
+        assert _parent(policy) in ORDER, f"{policy}: add it to ORDER"
+        assert int(cfg.seed) not in runs.get(policy, {}), f"{policy}: two runs of seed {cfg.seed}"
+        runs.setdefault(policy, {})[int(cfg.seed)] = path
+        env = cfg.environment
+        worlds.setdefault((env.name, int(cfg.steps), OmegaConf.to_yaml(env.setup),
+                           OmegaConf.to_yaml(env.curriculum)), cfg)  # key the run's world
+    assert len(worlds) == 1, f"one world, one run length: {[w[:2] for w in worlds]}"
+    (cfg,) = worlds.values()
+    assert not cfg.environment.curriculum, "pathstats: a world without curriculum changes"
+    panels = [p for row in _path_panels(cfg.environment.setup) for p in row]
+    values = {"env": cfg.environment.name, "steps": int(cfg.steps), "window": PATH_WINDOW,
+              "metrics": {m: {"title": title, "ylabel": label} for m, title, label in panels},
+              "policies": {}}
+    x = None  # the first run's windows, every run's
+    for policy, seeds in runs.items():
+        stats = [_path_stats(seeds[s]) for s in sorted(seeds)]
+        x, n = stats[0][0] if x is None else x, len(seeds)
+        assert all(np.array_equal(s[0], x) for s in stats), f"{policy}: runs with other windows"
+        drawn = {"x": x.tolist(), "n": n, "seeds": sorted(seeds),
+                 "runs": [str(seeds[s]) for s in sorted(seeds)]}
+        for metric, _, _ in panels:
+            y = np.array([s[1][metric] for s in stats], np.float64)  # (seeds, windows)
+            drawn[metric] = {"mean": y.mean(0).tolist(),
+                             "std": y.std(0, ddof=1).tolist() if n > 1 else None,
+                             "per_seed": y.tolist()}
+        values["policies"][policy] = drawn
+    fig = _pathstats_figure(values, cfg)
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=130, bbox_inches="tight")
+    plt.close(fig)
+    Path(out).with_suffix(".json").write_text(json.dumps(values, indent=1))
+    print(f"wrote {out} and its .json")
+
+
+def _pathstats_figure(values, cfg):
+    """pathstats' figure of its values: a panel per metric in _path_panels' rows, a curve per
+    policy in its colour (ORDER; a refinement dashed) in a band of ±1 std, each panel's family
+    legend (_family_legend), and a legend below naming each policy with its n."""
+    rows, steps = _path_panels(cfg.environment.setup), int(cfg.steps)
+    cols = max(len(row) for row in rows)
+    fig, axes = plt.subplots(len(rows), cols, figsize=(4.6 * cols, 3 * len(rows)), squeeze=False,
+                             layout="constrained")
+    fig.set_facecolor(SURFACE)
+    fig.suptitle("Path statistics", x=0, ha="left", color=INK_HEX, fontsize=12)
+    drawn = []  # each panel and the families drawn in it
+    for row, axs in zip(rows, axes):
+        for ax in axs[len(row):]:  # blank a row's spare panels
+            ax.set_axis_off()
+        for ax, (metric, title, label) in zip(axs, row):
+            families, top = {}, 1.0
+            for policy, v in values["policies"].items():
+                colour, child = CATEGORICAL[ORDER.index(_parent(policy))], policy not in ORDER
+                x, mean = v["x"], np.array(v[metric]["mean"])
+                ax.plot(x, mean, color=colour, lw=1, ls="--" if child else "-", ms=4,
+                        marker="o" if len(x) == 1 else "None", label=policy)  # a lone point
+                hi = mean
+                if v[metric]["std"] is not None:  # shade ±1 std of the seeds
+                    hi = mean + v[metric]["std"]
+                    ax.fill_between(x, mean - v[metric]["std"], hi, color=colour, alpha=0.15,
+                                    lw=0, zorder=1)
+                families[_family(policy, colour)] = None
+                top = max(top, hi.max())
+            _style(ax, steps)
+            ax.set_xlim(-steps / 40, steps * 41 / 40)
+            ax.set_ylim(0, 1.15 * top)
+            ax.set_title(title, color=INK_HEX, fontsize=9, loc="left")
+            ax.set_ylabel(label, color=INK_HEX, fontsize=9)
+            drawn.append((ax, families))
+    for ax in axes[-1]:
+        ax.set_xlabel("loop step", color=MUTED_HEX, fontsize=9)
+    handles, policies = axes[0, 0].get_legend_handles_labels()
+    labels = [f"{p} (n={values['policies'][p]['n']})" for p in policies]
+    fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 0), ncol=cols,
+               frameon=False, fontsize=8, labelcolor=INK_HEX)
+    fig.draw_without_rendering()  # lay the panels out, then place the family legends
+    for ax, families in drawn:
+        _family_legend(ax, families, steps)
+    return fig
 
 
 def _rgb(hex_):
@@ -1038,7 +1344,8 @@ def _angle_error(angle, goal):
 
 
 def main(argv):
-    commands = {"figure": lambda a: figure(a[0], a[1:]), "video": _video_main}
+    commands = {"figure": lambda a: figure(a[0], a[1:]), "video": _video_main,
+                "pathstats": lambda a: pathstats(a[0], a[1:])}
     if not argv or argv[0] not in commands:
         sys.exit(f"usage: readout.py {{{'|'.join(commands)}}} ...; see its docstring")
     commands[argv[0]](argv[1:])
