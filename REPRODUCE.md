@@ -125,8 +125,8 @@ Then draw:
 python analysis/paper/figures.py  # all five, to results/paper-figures/; or name some: paths success
 ```
 
-Each figure is a pdf, a png and a json of the values it draws. `--data <dir>` reads the runs and
-the inputs from another folder; `--out <dir>` writes elsewhere.
+Each of these five figures has a PDF, a PNG and a JSON of the values it draws.
+`--data <dir>` reads the runs and inputs from another folder. `--out <dir>` writes elsewhere.
 
 ## Figures and tables
 
@@ -146,49 +146,127 @@ best cell (`analysis/paper/heatmaps.py` defines them).
 
 ### Figure 4: DNS search
 
-These runs repeat the three curiosity policies with dominated novelty search (DNS) in place of CEM
-during exploration (`policy.cem.dns_k: 3`); everything else is as in the runs above, which are the
-CEM side of the comparison. One run, into `eval_outputs/online/online-paper-dns/`:
+Draw the six prediction-error paths from the two groups of Square-teleport runs (seeds 0–2).
+Pass the two group folders directly. For the original logs, use the paths to
+`online-explorers-long-plan-execution` (CEM) and `paper-dns` (DNS). The commands below use
+the group names from fresh training.
 
 ```bash
-python online_train.py +experiment=paper_dns/prederror environment=square_teleport seed=0 \
-  ckpt_base_path=$PWD/checkpoints/pushobj_shape_shift
+python -m pip install reportlab==4.4.3  # only for this PDF
+root=eval_outputs/online
+python -m analysis.paper.dns_paths "$root/report" "$root/online-paper-dns" --oracle
 ```
 
-- `paper_dns/` holds the configs, one per policy. `paper_dns_prior/` has the same policies on the
-  first sweep's settings, for seed 0 of `square` and `square_circle`. Their sweep tags are
-  `sweep/2026-12-19-online-paper-dns` and `sweep/2026-12-19-online-paper-dns-prior`.
-- To compare the two searches goal by goal, evaluate every run on both the contact and the oracle
-  goals. The first command expects the CEM runs in the original groups' folders:
+- `results/paper-figures/dns-prediction-error-paths.pdf` shows online steps 9,001–10,000.
+  Paths break at teleports. Contact counts all 5,000 simulator steps per panel.
+- The accompanying JSON gives the contact percentages by seed and their means. With `--oracle`
+  it also recounts the 10,000-step MPC successes from the final states. Omit it to draw from
+  just the training configs and the two trajectory files per run.
+- To train the DNS side from scratch, use the same release as the CEM runs above. DNS changes
+  exploration alone (`policy.cem.dns_k=3`). Frozen evaluation still uses CEM.
 
-  ```bash
-  python -m analysis.dns_pairs eval_outputs/online eval_outputs/online/online-paper-dns dns.csv
-  python -m analysis.dns_figure dns.csv dns.pdf
-  ```
-- The script that draws Figure 4's path panels is not included. `figures.py paths` draws the same
-  kind of panel for the runs above.
+```bash
+for seed in 0 1 2; do
+  python online_train.py +experiment=paper_dns/prederror environment=square_teleport \
+    seed="$seed" ckpt_base_path="$PWD/checkpoints/pushobj_shape_shift"
+  run="$PWD/eval_outputs/online/online-paper-dns/prederror-square_teleport_seed$seed"
+  python online_eval.py run_dir="$run" step=10000 goal_set=oracle_short variant=oracle-short-goals
+done
+```
+
+The figure uses `sweep/2026-12-19-online-paper-dns`. The other DNS config family,
+`paper_dns_prior`, uses the first sweep's settings for seed 0 of square and square_circle
+(`sweep/2026-12-19-online-paper-dns-prior`). The separate `analysis.dns_pairs` and
+`analysis.dns_figure` commands compare success across checkpoints and require both goal sets.
 
 ### Table 1: DINO-WM
 
-The DINO-WM row runs the same five policies on the released DINO-WM PushT model instead of
-AdaJEPA's. The code supports it through two settings: `updater.microbatch`, which splits an update
-into smaller batches to fit in memory (with a frozen encoder only), and the planner's `fast_dino`,
-which runs the predictor in half precision. The sweep tags are `sweep/2026-12-20-paper-dino*`; the
-launch commands are not included.
-
-The JEPA row is the runs above: seed 0 on `square_circle` at step 2,000, on the oracle goals.
+Recount the 150 short oracle goals for each policy on Square-circle, seed 0, step 2,000.
+The reader checks the training and evaluation configs, the episode seeds and the goal pairs.
+It scores the last simulator state of each episode and checks it against the saved outcome.
 
 ```bash
-solved() {  # <success npz> ...: the goals each file solved, of 150
-  python -c 'import sys, numpy as np
-for f in sys.argv[1:]: print(int(np.load(f)["success"].sum()), f)' "$@"
-}
-P=eval_outputs/online/online-explorers-prior-work-forms
-L=eval_outputs/online/online-explorers-long-plan-execution
+root=eval_outputs/online
+python -m analysis.paper.dino_table "$root/report" "$root/paper-dino" --other-seeds "$root/report"
+```
+
+- `results/paper-figures/dino-table.tex` is the table body (requires `booktabs`).
+  `dino-table.json` gives counts and GPU types. Both commands accept `--out <dir>`.
+- Omit `--other-seeds` if you only need Table 1. It adds Figure 2's JEPA percentages over
+  seeds 0–2 to the JSON. For the original logs, use `online-explorers-prior-work-forms` for
+  JEPA seed 0 and `online-explorers-long-plan-execution` for the other seeds.
+
+#### Training the DINO-WM row from scratch
+
+Download `outputs.zip` from the [DINO-WM checkpoints][dino-release] and unpack it here.
+Use the released PushT weights with the pixel decoder disabled in a separate config.
+The encoder loads DINOv2 ViT-S/14 through Torch Hub. Allow that download or use a populated
+`TORCH_HOME`.
+
+```bash
+python - <<'PY'
+import hashlib
+from pathlib import Path
+import yaml
+
+src = Path("outputs/pusht")
+dst = Path("checkpoints/dino-pusht")
+weights = src / "checkpoints/model_latest.pth"
+expected = "e909f0cec958fc0b49a79f2e85730ae6b5f83dee61a224705f91883eb3bb74c5"
+if hashlib.sha256(weights.read_bytes()).hexdigest() != expected:
+    raise ValueError("Unexpected DINO-WM PushT checkpoint")
+cfg = yaml.safe_load((src / "hydra.yaml").read_text())
+cfg["has_decoder"] = cfg["model"]["train_decoder"] = False
+dst.mkdir(parents=True)
+(dst / "checkpoints").mkdir()
+(dst / "checkpoints/model_latest.pth").symlink_to(weights.resolve())
+(dst / "hydra.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
+PY
+```
+
+First train a separate DINO-WM contact model for 10,000 steps. All five policies start from
+that same checkpoint, including the contact row. Each update processes four windows at a time
+with the encoder frozen. Run these commands in Bash with fresh output folders.
+
+```bash
+set -e
+export NVIDIA_TF32_OVERRIDE=0 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+export SDL_VIDEODRIVER=dummy
+D="$PWD/eval_outputs/online/paper-dino"
+start="$D/start-square_circle_seed0"
+python online_train.py policy=contact environment=square_circle +experiment=env_suite/adapting_10k \
+  seed=0 ckpt_base_path="$PWD/checkpoints/dino-pusht" +updater.microbatch=4 \
+  wandb.group=paper-dino-start hydra.run.dir="$start"
+
 for arm in prederror disagree_ensemble_p2e_lr novelty_urlb contact random; do
-  solved $P/$arm-square_circle_seed0/success/oracle-short-goals/step2000.npz  # 41 26 29 41 31
+  run="$D/$arm-square_circle_seed0"
+  extra=(record_trajectory=false probe.rows=0)
+  case "$arm" in
+    novelty_urlb) extra=() ;;
+    prederror|disagree_ensemble_p2e_lr) extra+=(+policy.cem.fast_dino=true) ;;
+  esac
+  python online_train.py +experiment=explorers_prior_work_forms/"$arm" environment=square_circle \
+    seed=0 ckpt_base_path="$start" model_epoch=step10000 +updater.microbatch=4 \
+    wandb.group=paper-dino hydra.run.dir="$run" steps=2000 "${extra[@]}"
+  python online_eval.py run_dir="$run" step=2000 goal_set=oracle_short variant=fast-oracle \
+    +planner.sub_planner.fast_dino=true
 done
 ```
+
+The original novelty run kept diagnostic maps and used full precision for exploration.
+We read its 2,000-step checkpoint from a 10,000-step run. The commands stop there for every
+policy. Prediction error and disagreement used the accelerated planner during exploration.
+All five DINO-WM evaluations used it with the same CEM budget and seed 100 as JEPA. It uses
+FP16 predictor inference and frame-causal attention.
+
+| phase | original sweep tag |
+|---|---|
+| contact start | `sweep/2026-12-05-dino-wm-contact-5k` (10,000 steps for this start) |
+| novelty training | `sweep/2026-12-20-paper-dino-prior` |
+| other four trainings | `sweep/2026-12-20-paper-dino-fast-prior` |
+| short oracle evaluation | `sweep/2026-12-20-paper-dino-fast-latest` |
+
+[dino-release]: https://github.com/gaoyuezhou/dino_wm#pre-trained-model-checkpoints
 
 ## Policy Variants (appendix)
 
@@ -203,6 +281,12 @@ Goals solved of 150 at step 10,000: the first three rows on the oracle goals
 | evals planning 5, 10 or 20 steps | the 18 runs of [#97] (9 policies, square and square_circle, seed 0), evaluated in [#104], tag `sweep/2026-12-07-eval-objective-horizon` | on square: `contact` 88, 37, 14; `novelty_urlb` 83, 17, 9 |
 
 ```bash
+solved() {  # <success npz> ...: the goals each file solved, of 150
+  python -c 'import sys, numpy as np
+for f in sys.argv[1:]: print(int(np.load(f)["success"].sum()), f)' "$@"
+}
+P=eval_outputs/online/online-explorers-prior-work-forms
+L=eval_outputs/online/online-explorers-long-plan-execution
 O=success/oracle-short-goals/step10000.npz
 solved $L/prederror_recent_mix-*_seed[012]/$O $L/prederror-*_seed[012]/$O $P/prederror-*_seed0/$O
 solved $P/prederror_no_action-square_seed0/$O $P/disagree_ensemble_p2e_lr-square_seed0/$O
