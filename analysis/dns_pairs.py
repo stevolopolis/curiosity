@@ -73,10 +73,15 @@ def _read(file, pairs, step):
 
 
 def _run(root, arm, world, seed):
-    """The arm's run in root, its folder under the arm's old name or not."""
-    (cfg,) = [f for f in root.glob(f"*-{world}_seed{seed}/.hydra/config.yaml")
-              if arm_name(yaml.safe_load(f.read_text())["policy"]) == arm]
-    return cfg.parents[1]
+    """The arm's run in root, a folder named after its policy: the arm's name now or its old one."""
+    runs = []
+    for cfg in root.glob(f"*-{world}_seed{seed}/.hydra/config.yaml"):
+        run, policy = cfg.parents[1], yaml.safe_load(cfg.read_text())["policy"]
+        if arm_name(policy) == arm and run.name == f"{policy['name']}-{world}_seed{seed}":
+            runs.append(run)
+    if len(runs) != 1:
+        raise ValueError(f"{root}: {len(runs)} runs of {arm} in {world}, seed {seed}")
+    return runs[0]
 
 
 def _check_cfg(cem, dns):
