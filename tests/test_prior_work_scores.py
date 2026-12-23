@@ -1,19 +1,19 @@
 """The explorers' scores in their prior work's forms (online/explorers/curiosity.py, novelty.py,
 ngu.py).
-- prederror's target and disagree_ensemble's variance read the visual dims alone: an offset on
+- prederror's target and disagree_wm_lr's variance read the visual dims alone: an offset on
   the predictions' proprio dims leaves them as they were; one on the visual dims does not.
-- novelty_urlb's bonus is URLB's APT, log(1 + the mean distance to the k nearest latents), on
+- novelty's bonus is URLB's APT, log(1 + the mean distance to the k nearest latents), on
   points on a line, where Proto-RL's k-th distance differs.
 - Its batch: min(knn_batch, n) distinct memory frames, drawn at each add from the memory's own
   generator seeded by the run's seed: the same seed draws the same, the global RNG is untouched.
   One draw per chunk start, and every score of the chunk (its map, each CEM iteration) reads that
-  draw's latents; the NGU arms' memories draw as novelty_urlb's does, the warm-up's chunk starts
+  draw's latents; the NGU arms' memories draw as novelty's does, the warm-up's chunk starts
   joining them.
 - NGU's modulator: the errors' running mean and sample std, alpha = 1 + (err - mean) / std, 1
   before two errors or at std 0, its factor clipped to [1, 5]. Each NGU arm's score is the bonus
   of the next token times that factor of its error, and its stats are the real transitions'.
-- Where alpha <= 1 everywhere, each NGU arm plans novelty_urlb's plan, bit for bit.
-- disagree_ensemble_p2e_lr: the members' optimizers, of the update's class, take member_lr; null
+- Where alpha <= 1 everywhere, each NGU arm plans novelty's plan, bit for bit.
+- disagree: the members' optimizers, of the update's class, take member_lr; null (disagree_wm_lr)
   keeps the update's predictor lr.
 - prederror_no_action: the head reads one frame's visual dims, the frame the transition arrived
   at, and regresses that transition's error, prederror's target; CEM sums e over the predicted
@@ -205,7 +205,7 @@ def test_one_draw_per_chunk_feeds_every_score_of_the_chunk(cls):
         assert all(r is memory.latents for r in read)  # all read the chunk's draw
         latents.append(memory.latents)
     assert latents[0] is not latents[1]
-    urlb = _spy(_policy(NoveltyURLBPolicy)._memory)  # novelty_urlb's draws on the same frames
+    urlb = _spy(_policy(NoveltyURLBPolicy)._memory)  # novelty's draws on the same frames
     for frame in memory.frames:
         urlb.add({"visual": frame.numpy()})
     assert all(torch.equal(a, b) for a, b in zip(urlb.drawn, memory.drawn))
@@ -355,7 +355,7 @@ def test_novelty_disagree_stats_are_the_newest_real_transitions_variance():
 
 
 @pytest.mark.parametrize("cls", NGU)
-def test_ngu_plans_novelty_urlbs_plan_where_alpha_is_at_most_one(cls):
+def test_ngu_plans_noveltys_plan_where_alpha_is_at_most_one(cls):
     plans = []
     for arm in (NoveltyURLBPolicy, cls):
         policy = _policy(arm)

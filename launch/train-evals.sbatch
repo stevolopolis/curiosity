@@ -13,7 +13,7 @@
 # usage, from the repo root with environment.yaml's env active:
 #   mkdir -p eval_outputs/logs
 #   sbatch --account=<account> launch/train-evals.sbatch <arm> <env> <seed> [hydra override ...]
-#   arm: prederror | disagree_ensemble_p2e_lr | novelty_urlb | contact | random
+#   arm: prederror | disagree | novelty | contact | random
 #   env: square | square_teleport | square_circle
 # The job runs the checkout it is submitted from: leave that on the launch's commit until it ends.
 # --constraint names the NYU Torch GPUs the env's torch has kernels for, --time covers the slowest

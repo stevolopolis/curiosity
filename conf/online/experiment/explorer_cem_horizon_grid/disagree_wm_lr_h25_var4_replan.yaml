@@ -1,0 +1,12 @@
+# @package _global_
+# disagree_wm_lr planning 25 env steps (5 model steps) ahead at var_scale 4, replanning every
+# model step.
+defaults:
+  - /experiment/explorer_cem_horizon_grid/base
+  - override /policy: disagree_wm_lr
+  - _self_
+
+policy:
+  name: disagree_wm_lr_h25_var4_replan  # its own run dir and wandb run
+  cem: {horizon: 25, var_scale: 4}  # horizon in env steps: 5 model steps
+  execute_full_plan: false    # execute each plan's first model step, then replan

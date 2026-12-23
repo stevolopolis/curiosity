@@ -2,13 +2,13 @@
 an episodic novelty modulated by a life-long error signal, summed over each imagined rollout,
     r_t = r_episodic(z_hat_{t+1}) * min(max(alpha_t, 1), L),
     alpha_t = 1 + (err_t - mu_e) / sigma_e,  L = 5.
-- r_episodic: novelty_urlb's bonus (online/explorers/novelty.py's _APTMemory: log(1 + the mean
+- r_episodic: novelty's bonus (online/explorers/novelty.py's _APTMemory: log(1 + the mean
   distance to the k nearest latents of the chunk's batch of knn_batch memory frames)) of the
   step's predicted token's visual part.
 - err_t, the step's error signal from z_t under a_t:
   - novelty_prederror (NoveltyPredErrorPolicy): exp of prederror's head e(z_t, a_t), the raw
     one-step error it estimates on the visual dims (NGU's err is a squared error, not its log);
-  - novelty_disagree (NoveltyDisagreePolicy): disagree_ensemble's members' variance at
+  - novelty_disagree (NoveltyDisagreePolicy): disagree_wm_lr's members' variance at
     z_hat_{t+1}, over its visual dims.
 - mu_e, sigma_e: the running mean and std over the whole run (_Modulator, Welford's) of the same
   signal at the real transitions: novelty_prederror's, the actual one-step error of each
@@ -16,7 +16,7 @@ an episodic novelty modulated by a life-long error signal, summed over each imag
   the newest real transition after each chunk, before they train on it. alpha_t = 1 until two
   are in.
 The head and the members train exactly as in their own arm (online/explorers/curiosity.py), and
-the memory takes every chunk start, the contact warm-up's too, as novelty_urlb's does.
+the memory takes every chunk start, the contact warm-up's too, as novelty's does.
 observe returns, beside the arm's own stats, alpha at the newest real transition
 (policy/<arm>/modulator) and the statistics it used (policy/<arm>/modulator_mean, mu_e;
 policy/<arm>/modulator_std, sigma_e; NaN while undefined).
@@ -84,7 +84,7 @@ class _Modulator:
 
 
 class NoveltyPredErrorPolicy(PredErrorPolicy):
-    """PredErrorPolicy whose CEM maximizes NGU's r_t: novelty_urlb's bonus of z_hat_{t+1} times
+    """PredErrorPolicy whose CEM maximizes NGU's r_t: novelty's bonus of z_hat_{t+1} times
     the modulator's factor of exp e(z_t, a_t). Each transition it records adds its actual error
     to the modulator; each chunk start adds its frame to the memory (_APTMemory)."""
 
@@ -120,7 +120,7 @@ class NoveltyPredErrorPolicy(PredErrorPolicy):
 
 
 class NoveltyDisagreePolicy(EnsembleDisagreePolicy):
-    """EnsembleDisagreePolicy whose CEM maximizes NGU's r_t: novelty_urlb's bonus of z_hat_{t+1}
+    """EnsembleDisagreePolicy whose CEM maximizes NGU's r_t: novelty's bonus of z_hat_{t+1}
     times the modulator's factor of the members' variance there. After each chunk, the variance
     at the newest real transition joins the modulator; each chunk start adds its frame to the
     memory (_APTMemory)."""

@@ -8,8 +8,8 @@ from analysis.paper.oracle import _oracle, _run
 
 POLICIES = {
     "prederror": "Prediction error",
-    "disagree_ensemble_p2e_lr": "Disagreement",
-    "novelty_urlb": "Novelty",
+    "disagree": "Disagreement",
+    "novelty": "Novelty",
     "contact": "Contact",
     "random": "Random",
 }

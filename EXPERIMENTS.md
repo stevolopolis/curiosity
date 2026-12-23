@@ -10,7 +10,8 @@ leaves out. [REPRODUCE.md](REPRODUCE.md) covers the runs behind the report's fig
 - **Noise.** One checkpoint, evaluated twice on different GPUs and versions of the evaluation code,
   solved 82 goals once and 93 the other time. Read differences under about 15 goals between
   single runs as ties.
-- **Arms** are the policies being compared, named as in `conf/online/policy/`. The curiosity
+- **Arms** are the policies being compared, named as in `conf/online/policy/`. Some had other names
+  when they ran, which the sweep tags keep: [AGENTS.md](AGENTS.md) has the table. The curiosity
   policies plan with the cross-entropy method (CEM), as the evaluation does.
 - **Environments:** S = `square`, SC = `square_circle`, T = `square_teleport`.
 - **To rerun an experiment,** check out its sweep tag, the commit it was launched from, and use its
@@ -37,8 +38,8 @@ Three seeds: seed 0 of S and SC from [#97], every other run from [#108], with th
 | Arm | S oracle | S contact | SC oracle | SC contact | T oracle | T contact |
 |---|---|---|---|---|---|---|
 | `contact` (heuristic) | 102.7 | 88.7 | 58.0 | 48.7 | 78.3 | 84.0 |
-| `novelty_urlb` (novelty) | 91.0 | 79.0 | 42.7 | 31.7 | 84.3 | 69.7 |
-| `disagree_ensemble_p2e_lr` (disagreement) | 95.3 | 73.3 | 44.3 | 34.3 | 63.7 | 62.0 |
+| `novelty` (novelty) | 91.0 | 79.0 | 42.7 | 31.7 | 84.3 | 69.7 |
+| `disagree` (disagreement) | 95.3 | 73.3 | 44.3 | 34.3 | 63.7 | 62.0 |
 | `prederror` (prediction error) | 63.0 | 43.7 | 30.7 | 25.0 | 51.3 | 45.0 |
 | `random` | 24.0 | 18.7 | 14.0 | 9.7 | 17.0 | 16.3 |
 
@@ -51,8 +52,8 @@ angle that depends on the block's. Three seeds; `random` was not run.
 | Arm | oracle | contact |
 |---|---|---|
 | `contact` | 70.7 | 81.7 |
-| `novelty_urlb` | 61.0 | 61.0 |
-| `disagree_ensemble_p2e_lr` | 55.7 | 55.7 |
+| `novelty` | 61.0 | 61.0 |
+| `disagree` | 55.7 | 55.7 |
 | `prederror` | 41.0 | 48.7 |
 
 **Other environments** ([#55], seed 0, contact goals; an earlier version of the arms, without the
@@ -61,8 +62,8 @@ angle that depends on the block's. Three seeds; `random` was not run.
 | Arm | `square` | `square_circle` | `square_growing` | `square_circle_kick` | `square_circle_triangle` |
 |---|---|---|---|---|---|
 | `contact` | 82 | 35 | 93 | 26 | 31 |
-| `novelty` | 69 | 22 | 96 | 22 | 20 |
-| `disagree_ensemble` | 53 | 30 | 70 | 11 | 17 |
+| `novelty_kth` | 69 | 22 | 96 | 22 | 20 |
+| `disagree_wm_lr` | 53 | 30 | 70 | 11 | 17 |
 | `prederror` | 32 | 15 | 68 | 19 | 20 |
 | `empowerment` | 35 | 10 | 53 | 3 | 13 |
 
@@ -72,13 +73,13 @@ Contact goals, S / SC. (n) is the number of seeds.
 
 | Objective | Variant | S / SC | PR |
 |---|---|---|---|
-| Novelty | mean distance to the nearest neighbours, as in [APT](https://arxiv.org/abs/2103.04551) (`novelty_urlb`, used in the report) | 79.0 / 31.7 (3) | [#97], [#108] |
-| | 10th nearest neighbour, no contact warm-up (`novelty`) | 78.0 / 21.0 (3) | [#61] |
+| Novelty | mean distance to the nearest neighbours, as in [APT](https://arxiv.org/abs/2103.04551) (`novelty`, used in the report) | 79.0 / 31.7 (3) | [#97], [#108] |
+| | 10th nearest neighbour, no contact warm-up (`novelty_kth`) | 78.0 / 21.0 (3) | [#61] |
 | | 3rd nearest neighbour, no contact warm-up (`novelty_k3`) | 68.0 / 24.0 (3) | [#61] |
 | | times prediction error (`novelty_prederror`) | 76 / 34 (1) | [#97] |
 | | times disagreement (`novelty_disagree`) | 75 / 26 (1) | [#97] |
-| Disagreement | [Plan2Explore](https://arxiv.org/abs/2005.05960)'s learning rate (`disagree_ensemble_p2e_lr`, used in the report) | 73.3 / 34.3 (3) | [#97], [#108] |
-| | the world model's learning rate (`disagree_ensemble`) | 63 / 29 (1) | [#97] |
+| Disagreement | [Plan2Explore](https://arxiv.org/abs/2005.05960)'s learning rate (`disagree`, used in the report) | 73.3 / 34.3 (3) | [#97], [#108] |
+| | the world model's learning rate (`disagree_wm_lr`) | 63 / 29 (1) | [#97] |
 | | the same, in an earlier implementation | 64.0 / 22.0 (3) | [#61] |
 | Prediction error | used in the report (`prederror`) | 43.7 / 25.0 (3) | [#97], [#108] |
 | | 32 of the head's 256 samples always the newest (`prederror_recent_mix`) | 43.7 / 27.7 (3) | [#108] |
@@ -89,8 +90,8 @@ Contact goals, S / SC. (n) is the number of seeds.
 | Empowerment | (`empowerment`) | 39.3 / 16.7 (3) | [#61] |
 
 - No variant of an objective beats the report's form by more than the noise.
-- On the growing square ([#61], 3 seeds): novelty 109.0, 3rd neighbour 102.3, disagreement 77.3,
-  prediction error 66.7, empowerment 48.3.
+- On the growing square ([#61], 3 seeds): `novelty_kth` 109.0, 3rd neighbour 102.3, disagreement
+  77.3, prediction error 66.7, empowerment 48.3.
 
 ## 3. Does planning further ahead help exploration?
 
@@ -102,8 +103,8 @@ that many before planning again.
 | Prediction error | 44 / 24 / 51 | 26 / 31 / 47 | 25 / 30 / 49 |
 | Disagreement | 75 / 32 / 59 | 79 / 31 / 73 | 73 / 31 / 73 |
 
-- **Action cap** ([#57] against [#55], S, seed 0, uncapped to capped at 50 px): novelty 69 to 78,
-  disagreement 53 to 50, prediction error 32 to 29, empowerment 35 to 30.
+- **Action cap** ([#57] against [#55], S, seed 0, uncapped to capped at 50 px): `novelty_kth` 69
+  to 78, disagreement 53 to 50, prediction error 32 to 29, empowerment 35 to 30.
 - **Horizon, spread and execution grid** ([#89]): stopped early and never evaluated, so it has no
   results. Its configs set `execute_full_plan`, which only the code at its sweep tag reads.
 - **Dominated novelty search** (DNS) in place of CEM, in the report: [#120] and [#121], configs
@@ -121,8 +122,8 @@ The same checkpoints, evaluated again with other planner settings.
 | Arm | 5 steps (default) | 10 steps | 20 steps |
 |---|---|---|---|
 | `contact` | 88 / 43 | 37 / 13 | 14 / 1 |
-| `novelty_urlb` | 83 / 35 | 17 / 5 | 9 / 1 |
-| `disagree_ensemble_p2e_lr` | 75 / 32 | 16 / 7 | 9 / 1 |
+| `novelty` | 83 / 35 | 17 / 5 | 9 / 1 |
+| `disagree` | 75 / 32 | 16 / 7 | 9 / 1 |
 | `prederror` | 44 / 24 | 11 / 7 | 7 / 3 |
 
 - **Objective weight** ([#104], `alpha0`, `alpha-dims`): no arm gains more than the noise.
@@ -193,7 +194,7 @@ its own play, then the contact play named in its row; (n) is the number of seeds
 |---|---|---|---|---|
 | `novelty_contact75`: novelty, then 75 contact steps (5) | 85.9 | 68.4 | 34.1 | 24.3 |
 | `novelty_contact50`: novelty, then 25 contact steps (3) | 83.7 | 68.5 | 27.8 | 20.4 |
-| `novelty` alone (3) | 74.9 | 62.1 | 23.1 | 14.1 |
+| `novelty_kth` alone (3) | 74.9 | 62.1 | 23.1 | 14.1 |
 | `contact` alone (5) | 80.8 | 56.2 | 37.2 | 23.3 |
 | `prederror_contact_dns50`: prediction error with DNS, then 25 contact steps (3) | 77.2 | 63.8 | 23.3 | 19.3 |
 

@@ -8,6 +8,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.ticker import MaxNLocator
 
+from analysis.arm_names import RENAMED
 from analysis.dns_pairs import ARMS, STEPS, WORLDS
 
 LABELS = ("Prediction error", "Novelty (APT)", "Disagreement")
@@ -30,7 +31,7 @@ def _deltas(rows, pilot):
         elif r["split"] != "oracle_short":
             raise ValueError(r)
         n = 50 if i == 3 else 150
-        j = arms.index(r["arm"])
+        j = arms.index(RENAMED.get(r["arm"], r["arm"]))  # a csv from before the renames
         k = seeds.index(int(r["seed"]))
         t = STEPS.index(int(r["step"]))
         diff = int(r["dns"]) - int(r["cem"])

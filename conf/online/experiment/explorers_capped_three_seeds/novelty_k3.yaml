@@ -1,7 +1,8 @@
 # @package _global_
-# The capped novelty arm with novelty the distance to the 3rd nearest memory frame, not the 10th.
+# The capped novelty_kth arm with novelty the distance to the 3rd nearest memory frame, not the
+# 10th.
 defaults:
-  - /experiment/explorers_capped_three_seeds/novelty
+  - /experiment/explorers_capped_three_seeds/novelty_kth
   - _self_
 
 policy:

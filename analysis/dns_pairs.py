@@ -14,8 +14,10 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+from analysis.arm_names import arm_name
+
 ENV = Path(__file__).resolve().parents[1] / "conf/online/environment"
-ARMS = ("prederror", "novelty_urlb", "disagree_ensemble_p2e_lr")
+ARMS = ("prederror", "novelty", "disagree")
 WORLDS = ("square", "square_circle", "square_teleport")
 STEPS = range(0, 10001, 1000)
 
@@ -70,6 +72,18 @@ def _read(file, pairs, step):
         return ok, str(data["gpu"])
 
 
+def _run(root, arm, world, seed):
+    """The arm's run in root, a folder named after its policy: the arm's name now or its old one."""
+    runs = []
+    for cfg in root.glob(f"*-{world}_seed{seed}/.hydra/config.yaml"):
+        run, policy = cfg.parents[1], yaml.safe_load(cfg.read_text())["policy"]
+        if arm_name(policy) == arm and run.name == f"{policy['name']}-{world}_seed{seed}":
+            runs.append(run)
+    if len(runs) != 1:
+        raise ValueError(f"{root}: {len(runs)} runs of {arm} in {world}, seed {seed}")
+    return runs[0]
+
+
 def _check_cfg(cem, dns):
     def read(run, name):
         return yaml.safe_load((run / name).read_text())
@@ -78,6 +92,7 @@ def _check_cfg(cem, dns):
     if b["policy"].pop("cem") != {"dns_k": 3} or a["policy"].pop("cem") != {}:
         raise ValueError(f"{dns}: unexpected policy overrides")
     b["wandb"]["group"] = a["wandb"]["group"]
+    b["policy"]["name"] = a["policy"]["name"]  # one arm (_run), under its old name or not
     if a != b or read(dns, "cem.yaml") != dict(read(cem, "cem.yaml"), dns_k=3):
         raise ValueError(f"{dns}: training configuration differs")
     oracle = "success/oracle-short-goals/config.yaml"
@@ -90,10 +105,9 @@ def _rows(args):
     for arm, world, seed in product(arms, WORLDS, range(1 if args.pilot else 3)):
         prior = seed == 0 and world != "square_teleport"
         source = "prior-work-forms" if prior else "long-plan-execution"
-        name = f"{arm}-{world}_seed{seed}"
-        cem = args.original / f"online-explorers-{source}" / name
-        dns = args.dns / name
+        cem = _run(args.original / f"online-explorers-{source}", arm, world, seed)
         if not args.reference_only:
+            dns = _run(args.dns, arm, world, seed)
             _check_cfg(cem, dns)
         for split in ("contact", "oracle_short"):
             pairs, groups = _goals(world, split)
@@ -112,7 +126,7 @@ def _rows(args):
                                    lost=int((base & ~new & mask).sum()))
                         row["delta"] = row["dns"] - row["cem"]
                     yield row
-        print(f"checked {name}", flush=True)
+        print(f"checked {arm}-{world}_seed{seed}", flush=True)
 
 
 def _main():

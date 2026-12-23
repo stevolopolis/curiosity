@@ -31,12 +31,13 @@ train those.
 
 | in the report | in the configs |
 |---|---|
-| Prediction error, Disagreement, Novelty | `prederror`, `disagree_ensemble_p2e_lr`, `novelty_urlb` |
+| Prediction error, Disagreement, Novelty | `prederror`, `disagree`, `novelty` |
 | Contact heuristic, Random | `contact`, `random` |
 | Square, Square-teleport, Square-circle | `square`, `square_teleport`, `square_circle` |
 
 They come from two sweeps, each launched from a tagged commit. A run is in
-`eval_outputs/online/<group>/<policy>-<environment>_seed<k>/`:
+`eval_outputs/online/<group>/<policy>-<environment>_seed<k>/`. At the tags and in these folders,
+`disagree` is `disagree_ensemble_p2e_lr` and `novelty` is `novelty_urlb`:
 
 | runs | group | sweep tag | PR |
 |---|---|---|---|
@@ -44,9 +45,10 @@ They come from two sweeps, each launched from a tagged commit. A run is in
 | the rest (35) | `online-explorers-long-plan-execution` | `sweep/2026-12-07-long-plan-execution` | [#108] |
 
 - `conf/online/experiment/report.yaml` is one config for all 45. Composed for each run, it equals
-  the run's own `.hydra/config.yaml` except for `wandb.group` and, in the 10 runs of the first
-  sweep, keys added to the code later, here at their defaults (`policy.execute_steps: 1`,
-  `policy.recent_batch: 0`, the names of the environment's oracle goal files).
+  the run's own `.hydra/config.yaml` except for `wandb.group`, the `policy.name` of `disagree` and
+  `novelty`, and, in the 10 runs of the first sweep, keys added to the code later, here at their
+  defaults (`policy.execute_steps: 1`, `policy.recent_batch: 0`, the names of the environment's
+  oracle goal files).
 - The current training and evaluation code gives the same results, bit for bit, as the second
   sweep's tag in the runs we compared on one GPU. For the first sweep's own code, check out its
   tag.
@@ -65,14 +67,14 @@ To train and evaluate a single run, into
 `eval_outputs/online/report/<policy>-<environment>_seed<k>/`:
 
 ```bash
-python online_train.py +experiment=report policy=novelty_urlb environment=square seed=0 \
+python online_train.py +experiment=report policy=novelty environment=square seed=0 \
   ckpt_base_path=$PWD/checkpoints/pushobj_shape_shift
 # square_circle starts from the contact run instead:
 #   C=online-explorers-10k-replay-default/contact-square_circle_seed0
 #   ckpt_base_path=$PWD/eval_outputs/online/$C model_epoch=step10000
 
 # MPC success of its 11 checkpoints on the oracle goals, beside the training or after it
-python online_eval.py run_dir=$PWD/eval_outputs/online/report/novelty_urlb-square_seed0 \
+python online_eval.py run_dir=$PWD/eval_outputs/online/report/novelty-square_seed0 \
   step=watch goal_set=oracle_short variant=oracle-short-goals
 ```
 
@@ -81,7 +83,7 @@ check of their files (`launch/train-evals.sbatch`; its header has the options):
 
 ```bash
 mkdir -p eval_outputs/logs
-for arm in prederror disagree_ensemble_p2e_lr novelty_urlb contact random; do
+for arm in prederror disagree novelty contact random; do
   for env in square square_teleport square_circle; do
     for seed in 0 1 2; do
       sbatch --account=<account> --job-name=$arm-$env-s$seed \
@@ -101,20 +103,21 @@ the heatmaps' estimation error, `results/score-map-accuracy/long-plan/square/all
 run() {  # <policy> <environment> <seed>: its folder, as trained above
   echo eval_outputs/online/report/$1-$2_seed$3
   # the original runs: group online-explorers-prior-work-forms for seed 0 of square and
-  # square_circle, online-explorers-long-plan-execution for the rest
+  # square_circle, online-explorers-long-plan-execution for the rest; there disagree is
+  # disagree_ensemble_p2e_lr and novelty is novelty_urlb
 }
 for env in square square_teleport square_circle; do
   args=()
-  for seed in 0 1 2; do  # <label>=<run>: readout.py colours by label and has none for random
-    args+=(prederror=$(run prederror $env $seed) novelty_urlb=$(run novelty_urlb $env $seed)
-      disagree_ensemble=$(run disagree_ensemble_p2e_lr $env $seed)
-      contact=$(run contact $env $seed) goal_random=$(run random $env $seed))
+  for seed in 0 1 2; do  # <label>=<run>: readout.py colours by label
+    args+=(prederror=$(run prederror $env $seed) novelty=$(run novelty $env $seed)
+      disagree=$(run disagree $env $seed)
+      contact=$(run contact $env $seed) random=$(run random $env $seed))
   done
   python analysis/readout.py pathstats results/path-stats/shortlist/$env.png "${args[@]}"
 done
 for env in square square_circle; do  # square_circle: for the heatmap section's text alone
   args=()
-  for arm in prederror disagree_ensemble_p2e_lr novelty_urlb; do
+  for arm in prederror disagree novelty; do
     for seed in 0 1 2; do args+=($arm:$env=$(run $arm $env $seed)); done
   done
   python analysis/readout.py scoremap results/score-map-accuracy/long-plan/$env/all.png \
@@ -234,12 +237,12 @@ python online_train.py policy=contact environment=square_circle +experiment=env_
   seed=0 ckpt_base_path="$PWD/checkpoints/dino-pusht" +updater.microbatch=4 \
   wandb.group=paper-dino-start hydra.run.dir="$start"
 
-for arm in prederror disagree_ensemble_p2e_lr novelty_urlb contact random; do
+for arm in prederror disagree novelty contact random; do
   run="$D/$arm-square_circle_seed0"
   extra=(record_trajectory=false probe.rows=0)
   case "$arm" in
-    novelty_urlb) extra=() ;;
-    prederror|disagree_ensemble_p2e_lr) extra+=(+policy.cem.fast_dino=true) ;;
+    novelty) extra=() ;;
+    prederror|disagree) extra+=(+policy.cem.fast_dino=true) ;;
   esac
   python online_train.py +experiment=explorers_prior_work_forms/"$arm" environment=square_circle \
     seed=0 ckpt_base_path="$start" model_epoch=step10000 +updater.microbatch=4 \
@@ -288,7 +291,7 @@ Goals solved of 150 at step 10,000: the first three rows on the oracle goals
 | the prediction-error head's batch always holds the 32 newest transitions | `prederror_recent_mix-<env>_seed{0,1,2}`, [#108] | means of 3 seeds on square, square_teleport, square_circle: 55.0, 48.0, 32.0; `prederror` 63.0, 51.3, 30.7 |
 | the prediction-error head reads the next latent alone | `prederror_no_action-square_seed0`, [#97] | 58; `prederror` 52 |
 | 20-step plans, executing 5 or 20 steps | `{prederror,disagree_ensemble_p2e_lr}_plan20_do{5,20}-square_seed0`, [#108] | prediction error 48, 36; disagreement 96, 84, and 91 with 5-step plans |
-| evals planning 5, 10 or 20 steps | the 18 runs of [#97] (9 policies, square and square_circle, seed 0), evaluated in [#104], tag `sweep/2026-12-07-eval-objective-horizon` | on square: `contact` 88, 37, 14; `novelty_urlb` 83, 17, 9 |
+| evals planning 5, 10 or 20 steps | the 18 runs of [#97] (9 policies, square and square_circle, seed 0), evaluated in [#104], tag `sweep/2026-12-07-eval-objective-horizon` | on square: `contact` 88, 37, 14; `novelty` 83, 17, 9 |
 
 ```bash
 solved() {  # <success npz> ...: the goals each file solved, of 150

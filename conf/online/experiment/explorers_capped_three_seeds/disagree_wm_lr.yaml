@@ -1,0 +1,12 @@
+# @package _global_
+# The capped explorers over three seeds: disagree_wm_lr under a 50 px action cap, 10000 steps, a
+# checkpoint and the oracle-set held-out losses every 500 (env_suite/adapting_10k). The
+# environment and seed come from the command line: environment=<name> seed=<k>.
+defaults:
+  - /experiment/env_suite/adapting_10k  # absolute: resolves the same where included
+  - override /policy: disagree_wm_lr
+  - _self_
+
+max_action: 50                # px: about the p95 of the pretraining actions' norm (#57)
+wandb:
+  group: online-explorers-capped-three-seeds

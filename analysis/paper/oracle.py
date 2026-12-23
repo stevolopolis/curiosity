@@ -10,12 +10,12 @@ def _setup(world):
 
 
 def _run(group, policy, world, seed, *, dns=False, dino=False):
-    run = group / f"{policy}-{world}_seed{seed}"
+    run = dns_pairs._run(group, policy, world, seed)
     cfg = yaml.safe_load((run / ".hydra/config.yaml").read_text())
-    if (cfg["policy"]["name"], cfg["environment"]["name"], cfg["seed"]) != (policy, world, seed):
-        raise ValueError(f"{run}: wrong policy, environment or training seed")
+    if (cfg["environment"]["name"], cfg["seed"]) != (world, seed):
+        raise ValueError(f"{run}: wrong environment or training seed")
     cem = {"dns_k": 3} if dns else {}
-    if dino and policy in ("prederror", "disagree_ensemble_p2e_lr"):
+    if dino and policy in ("prederror", "disagree"):
         cem = {"fast_dino": True}
     if cfg["policy"].get("cem", {}) != cem:
         raise ValueError(f"{run}: unexpected exploration planner")

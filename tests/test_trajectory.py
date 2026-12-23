@@ -14,7 +14,7 @@ bit.
   - prederror with a checkpoint every step, its lrs raised: each row's latents (z_visual,
     z_proprio) are its frames encoded by the checkpoint before its step, the model the row ran
     under, in float16, not by its step's own, after the update;
-  - prederror and novelty_urlb, each with probe rows at steps 4 and 8 (probe.every 4, rows 1)
+  - prederror and novelty, each with probe rows at steps 4 and 8 (probe.every 4, rows 1)
     and without: every field of the run without them is the same, but mapped, and so are its
     held-out files and checkpoints; the probe rows after the warm-up alone hold a score map,
     and with it the true map, NaN where the map is, and the candidates extended to 20 model
@@ -115,15 +115,15 @@ MODEL_CFG = {  # the released model's hydra.yaml, the part online_train.py reads
 }
 PREDERROR = ["policy=prederror", "environment=square", "steps=8", "chunks_per_target=4",
              "policy.warmup=3", "policy.hidden=16", "max_action=50", "eval.every=4"]
-NOVELTY = ["policy=novelty_urlb"] + PREDERROR[1:5] + PREDERROR[6:]
+NOVELTY = ["policy=novelty"] + PREDERROR[1:5] + PREDERROR[6:]
 PROBE = ["probe.every=4", "probe.rows=1"]  # probe rows at steps 4 and 8
 CONTACT = ["policy=contact", "steps=40", "chunks_per_target=10", "eval.every=null"]
 RUNS = {  # online_train.py's overrides, past ckpt_base_path and the run dir
     "prederror": PREDERROR,
     "prederror_plain": PREDERROR + ["record_trajectory=false"],
     "prederror_probe": PREDERROR + PROBE,
-    "novelty_urlb": NOVELTY,
-    "novelty_urlb_probe": NOVELTY + PROBE,
+    "novelty": NOVELTY,
+    "novelty_probe": NOVELTY + PROBE,
     "kick": ["policy=contact", "environment=square_circle_kick", "steps=100",
              "chunks_per_target=25", "eval.every=null"],  # puts the circle back at env step 241
     "kick_per_task": CONTACT + ["environment=square_circle_kick", "reset=per_task"],
@@ -318,7 +318,7 @@ def test_recording_leaves_training_alone(runs):
         assert np.abs(path[:FRAMESKIP] - log["states"][k, 1:, :2]).max() < TOL  # as executed
 
 
-@pytest.mark.parametrize("name", ["prederror", "novelty_urlb"])
+@pytest.mark.parametrize("name", ["prederror", "novelty"])
 def test_the_probe_rows_alone_hold_score_maps(runs, name):
     """A run without probe rows holds no score map; with them, its probe rows after the warm-up
     (steps 4 and 8) each hold one, the last of its probe rows: (40, 40) float16, NaN on the
@@ -333,7 +333,7 @@ def test_the_probe_rows_alone_hold_score_maps(runs, name):
     assert not np.array_equal(maps[0], maps[1], equal_nan=True)
 
 
-@pytest.mark.parametrize("name", ["prederror", "novelty_urlb"])
+@pytest.mark.parametrize("name", ["prederror", "novelty"])
 def test_probe_rows_leave_training_alone(runs, name):
     (plain, _), (probed, _) = runs[name], runs[f"{name}_probe"]
     log, base = load(probed), load(plain)
@@ -346,7 +346,7 @@ def test_probe_rows_leave_training_alone(runs, name):
     _same_models(probed, plain)
 
 
-@pytest.mark.parametrize("name", ["prederror_probe", "novelty_urlb_probe"])
+@pytest.mark.parametrize("name", ["prederror_probe", "novelty_probe"])
 def test_a_probe_row_holds_its_true_map_and_long_candidates(runs, name):
     run, _ = runs[name]
     log = load(run)

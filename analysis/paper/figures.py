@@ -42,6 +42,7 @@ from omegaconf import OmegaConf  # noqa: E402
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))  # for analysis, env and online
 from analysis import readout as R  # noqa: E402  (registers the gym ids)
+from analysis.arm_names import arm_name  # noqa: E402
 from analysis.paper import heatmaps as H  # noqa: E402
 from env.pusht import pusht_env  # noqa: E402
 from online.environment import (AGENT_RADIUS, ENV_DIR, EPISODE_SEED, WALLS,  # noqa: E402
@@ -53,8 +54,8 @@ PATHSTATS = "results/path-stats/shortlist"
 SCOREMAP = "results/score-map-accuracy/long-plan"
 
 ARMS = [("prederror", "Prediction error", "#eb6834"),
-        ("disagree_ensemble_p2e_lr", "Disagreement", "#1baf7a"),
-        ("novelty_urlb", "Novelty", "#eda100"),
+        ("disagree", "Disagreement", "#1baf7a"),
+        ("novelty", "Novelty", "#eda100"),
         ("contact", "Contact heuristic", "#2a78d6"),
         ("random", "Random", "#6250d6")]  # arm, label, readout colour; the CEM arms first
 ENVS = {"square": "Square", "square_teleport": "Square-teleport",
@@ -98,15 +99,19 @@ def _save(fig, out, name, values, dpi="figure"):
 
 def _arm_stats(data, env):
     """{arm: its entry of the env's path-stats file}, `runs` its run dirs of seeds 0-2 under data.
-    An arm's entry is found by its runs' names, <arm>-<env>_seed<k>, whatever its label."""
+    An arm's entry is found by its runs' arm (arm_name), whatever its label and their folders."""
     policies = json.loads((data / PATHSTATS / f"{env}.json").read_text())["policies"].values()
+    entries = []
+    for p in policies:
+        runs = [data / RUNS / Path(r).parent.name / Path(r).name for r in p["runs"]]
+        cfgs = [OmegaConf.load(r / ".hydra" / "config.yaml") for r in runs]
+        entries.append(({arm_name(cfg.policy) for cfg in cfgs}, {**p, "runs": runs}))
     stats = {}
     for arm, *_ in ARMS:
-        names = [f"{arm}-{env}_seed{k}" for k in SEEDS]
-        (p,) = [p for p in policies if [Path(r).name for r in p["runs"]] == names]
+        (p,) = [p for names, p in entries if names == {arm}]
+        assert [r.name.split("-")[1] for r in p["runs"]] == [f"{env}_seed{k}" for k in SEEDS], arm
         assert p["n"] == 3 and p["seeds"] == SEEDS, (env, arm, p["seeds"])
-        runs = [data / RUNS / Path(r).parent.name / Path(r).name for r in p["runs"]]
-        stats[arm] = {**p, "runs": runs}
+        stats[arm] = p
     return stats
 
 
@@ -456,10 +461,11 @@ def scoremap(data, out):
     fig.legend(handles=marks, loc="upper center", ncol=3, frameon=False, fontsize=6.5,
                bbox_to_anchor=((lab + a_right) / 2 / WIDTH, (bottom - 0.36) / h), handlelength=1.6,
                handletextpad=0.4, columnspacing=1.0, labelspacing=0.25, borderaxespad=0)
-    d = json.loads((data / SCOREMAP / "square" / "all.json").read_text())["arms"]
-    for arm, *_ in arms:  # the accuracy file's runs are the figure's; heatmaps.py's checks on them
+    entries = json.loads((data / SCOREMAP / "square" / "all.json").read_text())["arms"].values()
+    d = {}
+    for arm, *_ in arms:  # the arm's entry holds the figure's runs; heatmaps.py's checks on them
         names = [r.name for r in stats[arm]["runs"]]
-        assert [Path(r).name for r in d[arm]["runs"]] == names, (arm, d[arm]["runs"])
+        (d[arm],) = [a for a in entries if [Path(r).name for r in a["runs"]] == names]
         checks = [H.checks(r) for r in stats[arm]["runs"]]
         checks = {key: np.stack([v[key] for v in checks]) for key in checks[0]}  # seeds, windows
         assert np.allclose(checks["optimum_distance"], d[arm]["distance"]["per_seed"]), arm

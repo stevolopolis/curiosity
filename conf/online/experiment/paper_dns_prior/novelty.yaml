@@ -1,0 +1,10 @@
+# @package _global_
+defaults:
+  - /experiment/explorers_prior_work_forms/novelty
+  - _self_
+
+policy:
+  cem:
+    dns_k: 3
+wandb:
+  group: online-paper-dns
