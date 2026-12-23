@@ -125,9 +125,11 @@ Each file has one entry per stage:
 `validate` in `online/environment.py` makes these checks, also at the start of every run. Each stage
 needs:
 
-- at least 1 train pair (the run repeats them when it needs more), 150 eval pairs and 100 held-out
-  segments. With fewer eval pairs, the noise of the score hides the differences between policies;
+- at least 1 train pair if the run sets a target in it (pairs repeat when it needs more), 150 eval
+  pairs and 100 held-out segments. With fewer eval pairs, the noise of the score hides the
+  differences between policies;
 - valid states: every object inside the walls, and no two bodies more than 5 px into each other;
 - no pair whose start already meets its goal, and no state shared by the train and eval pairs;
-- in the oracle files, a tag per pair, and the pairs split evenly over the objects they move. In the
-  long set of a world with two or more objects, 25 of the pairs move all of them.
+- in the oracle files, a tag per pair and a fixed split. In the short set, each pair moves one
+  object, and the pairs split evenly over the objects. In the long set of a world with several
+  objects, 25 pairs move all of them, and the rest split evenly over the other combinations.

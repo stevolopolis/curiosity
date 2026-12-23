@@ -188,6 +188,8 @@ python plan.py --config-name adajepa_plan_cem_pushobj.yaml \
 
 ## Process
 
+This process is shared. To change it, open a `docs/` PR against this file.
+
 ### Branches and worktrees
 
 - One change per branch, named `<type>/<area>-<change>`: lowercase words joined by hyphens, one
