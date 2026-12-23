@@ -127,7 +127,7 @@ and merged like any other change.
     `full` (`FullFinetuner`, the default): every module pretraining trained, on the world
     model's own loss, with `train.py`'s optimizers started fresh at a hundredth of its lrs, on 64
     windows drawn from the whole stream per update (`buffer/stream_replay_hanqi.yaml`, its frames
-    kept on the GPU; #45). The decoder never trains.
+    kept on the GPU). The decoder never trains.
   - `environment.py`: the environment standard: reads an environment's goal and held-out files,
     and `validate`, which `online_train.py` and `online_eval.py` run first. In a never-reset
     world, `put_back` moves each object pushed out through a wall back.
@@ -211,10 +211,10 @@ and merged like any other change.
   standard.
 - Checkpoints go in `checkpoints/`, data in `data/`, outputs in `eval_outputs/`, readouts in
   `results/`; all are gitignored. `README.md` links the downloads.
-- Explorer arms renamed in #116 (the Python classes kept their names). Runs from before it
-  keep the old names in their run dirs, `eval_outputs/`, `results/` and wandb; an old
-  `novelty-*` run is `novelty_kth`, not today's `novelty`. `analysis/arm_names.py` reads a stored
-  run's arm as its name now:
+- Explorer arms renamed in [#116](https://github.com/stevolopolis/curiosity/pull/116) (the Python
+  classes kept their names). Runs from before it keep the old names in their run dirs,
+  `eval_outputs/`, `results/` and wandb; an old `novelty-*` run is `novelty_kth`, not today's
+  `novelty`. `analysis/arm_names.py` reads a stored run's arm as its name now:
 
   | old name | name now |
   |---|---|
@@ -545,7 +545,8 @@ oracle_short_goals: square.oracle_short.goals.json  # the same, reached within 2
 
 ### The results log
 
-Issue #12 is the program's results log. Its body keeps `## Goal` and `## Recipe`, then:
+[Issue #12](https://github.com/stevolopolis/curiosity/issues/12) is the project's results log. Its
+body keeps `## Goal` and `## Recipe`, then:
 
 - `### Environments`: an entry per environment, a GIF of contact play in it, then two
   sentences: how the environment works, and what an optimal explorer would do there.
