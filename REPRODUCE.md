@@ -61,7 +61,8 @@ They come from two sweeps, each launched from a tagged commit. A run is in
 
 ## Train and evaluate
 
-One run, into `eval_outputs/online/report/<policy>-<environment>_seed<k>/`:
+To train and evaluate a single run, into
+`eval_outputs/online/report/<policy>-<environment>_seed<k>/`:
 
 ```bash
 python online_train.py +experiment=report policy=novelty_urlb environment=square seed=0 \
@@ -75,8 +76,8 @@ python online_eval.py run_dir=$PWD/eval_outputs/online/report/novelty_urlb-squar
   step=watch goal_set=oracle_short variant=oracle-short-goals
 ```
 
-All 45 on Slurm, each job a training, its evals and a check of their files
-(`launch/train-evals.sbatch`; its header has the options):
+Or all 45 on Slurm (leave out any run you already trained), each job a training, its evals and a
+check of their files (`launch/train-evals.sbatch`; its header has the options):
 
 ```bash
 mkdir -p eval_outputs/logs
@@ -92,9 +93,9 @@ done
 
 ## Draw
 
-For Figures 1, 2, 3, 5 and 6, first make two inputs from the runs: the list of runs with their
-path statistics, `results/path-stats/shortlist/<env>.json`, and the heatmaps' estimation error,
-`results/score-map-accuracy/long-plan/square/all.json`.
+Draw once every run has finished. For Figures 1, 2, 3, 5 and 6, first make two inputs from the
+runs: the list of runs with their path statistics, `results/path-stats/shortlist/<env>.json`, and
+the heatmaps' estimation error, `results/score-map-accuracy/long-plan/square/all.json`.
 
 ```bash
 run() {  # <policy> <environment> <seed>: its folder, as trained above
@@ -150,10 +151,21 @@ best cell (`analysis/paper/heatmaps.py` defines them).
 ### Figure 4: DNS search
 
 Figure 4 compares two planners for prediction-error exploration on square_teleport: CEM, as in the
-runs above, and dominated novelty search (DNS). It draws seeds 0–2 of each. Pass the two group
-folders directly. For the original logs, use the paths to
-`online-explorers-long-plan-execution` (CEM) and `paper-dns` (DNS). The commands below use
-the group names from fresh training.
+runs above, and dominated novelty search (DNS). It draws seeds 0–2 of each.
+
+Train and evaluate the DNS side from the same release as the CEM runs. DNS changes exploration alone
+(`policy.cem.dns_k=3`); the evaluation still uses CEM.
+
+```bash
+for seed in 0 1 2; do
+  python online_train.py +experiment=paper_dns/prederror environment=square_teleport \
+    seed="$seed" ckpt_base_path="$PWD/checkpoints/pushobj_shape_shift"
+  run="$PWD/eval_outputs/online/online-paper-dns/prederror-square_teleport_seed$seed"
+  python online_eval.py run_dir="$run" step=10000 goal_set=oracle_short variant=oracle-short-goals
+done
+```
+
+Then draw the figure from the two groups' folders:
 
 ```bash
 python -m pip install reportlab==4.4.3  # only for this PDF
@@ -166,19 +178,9 @@ python -m analysis.paper.dns_paths "$root/report" "$root/online-paper-dns" --ora
 - The accompanying JSON gives the contact percentages by seed and their means. With `--oracle`
   it also recounts the 10,000-step MPC successes from the final states. Omit it to draw from
   just the training configs and the two trajectory files per run.
-- To train the DNS side from scratch, use the same release as the CEM runs above. DNS changes
-  exploration alone (`policy.cem.dns_k=3`). Frozen evaluation still uses CEM.
 
-```bash
-for seed in 0 1 2; do
-  python online_train.py +experiment=paper_dns/prederror environment=square_teleport \
-    seed="$seed" ckpt_base_path="$PWD/checkpoints/pushobj_shape_shift"
-  run="$PWD/eval_outputs/online/online-paper-dns/prederror-square_teleport_seed$seed"
-  python online_eval.py run_dir="$run" step=10000 goal_set=oracle_short variant=oracle-short-goals
-done
-```
-
-The figure uses `sweep/2026-12-19-online-paper-dns`. The other DNS config family,
+The original logs are in the groups `online-explorers-long-plan-execution` (CEM) and `paper-dns`
+(DNS). The figure uses `sweep/2026-12-19-online-paper-dns`. The other DNS config family,
 `paper_dns_prior`, uses the first sweep's settings for seed 0 of square and square_circle
 (`sweep/2026-12-19-online-paper-dns-prior`). The separate `analysis.dns_pairs` and
 `analysis.dns_figure` commands compare success across checkpoints and require both goal sets.
@@ -186,22 +188,11 @@ The figure uses `sweep/2026-12-19-online-paper-dns`. The other DNS config family
 ### Table 1: DINO-WM
 
 Table 1 runs the same five policies with the DINO-WM PushT model in place of AdaJEPA's, and counts
-the oracle goals solved (of 150) on square_circle, seed 0, step 2,000. The script checks the
-training and evaluation configs, the episode seeds and the goal pairs. It scores the last
-simulator state of each episode and checks it against the saved outcome.
+the oracle goals solved (of 150) on square_circle, seed 0, step 2,000. The script checks the main
+training settings, the evaluation settings, the episode seeds and the goal pairs. It scores the
+last simulator state of each episode and checks it against the saved outcome.
 
-```bash
-root=eval_outputs/online
-python -m analysis.paper.dino_table "$root/report" "$root/paper-dino" --other-seeds "$root/report"
-```
-
-- `results/paper-figures/dino-table.tex` is the table body (requires `booktabs`).
-  `dino-table.json` gives counts and GPU types. Both commands accept `--out <dir>`.
-- Omit `--other-seeds` if you only need Table 1. It adds Figure 2's JEPA percentages over
-  seeds 0–2 to the JSON. For the original logs, use `online-explorers-prior-work-forms` for
-  JEPA seed 0 and `online-explorers-long-plan-execution` for the other seeds.
-
-#### Training the DINO-WM row from scratch
+#### Training the DINO-WM row
 
 Download `outputs.zip` from the [DINO-WM checkpoints][dino-release] and unpack it here.
 Use the released PushT weights with the pixel decoder disabled in a separate config.
@@ -270,6 +261,20 @@ FP16 predictor inference and frame-causal attention.
 | novelty training | `sweep/2026-12-20-paper-dino-prior` |
 | other four trainings | `sweep/2026-12-20-paper-dino-fast-prior` |
 | short oracle evaluation | `sweep/2026-12-20-paper-dino-fast-latest` |
+
+#### Making the table
+
+```bash
+root=eval_outputs/online
+python -m analysis.paper.dino_table "$root/report" "$root/paper-dino" --other-seeds "$root/report"
+```
+
+- `results/paper-figures/dino-table.tex` is the table body (requires `booktabs`).
+  `dino-table.json` gives counts and GPU types. This script and Figure 4's both accept
+  `--out <dir>`.
+- Omit `--other-seeds` if you only need Table 1. It adds Figure 2's JEPA percentages over
+  seeds 0–2 to the JSON. For the original logs, use `online-explorers-prior-work-forms` for
+  JEPA seed 0 and `online-explorers-long-plan-execution` for the other seeds.
 
 [dino-release]: https://github.com/gaoyuezhou/dino_wm#pre-trained-model-checkpoints
 
