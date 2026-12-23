@@ -19,15 +19,17 @@ conda activate ts
 
 Download AdaJEPA's released
 [checkpoints and data](https://drive.google.com/drive/folders/11IVDIrVDU6W47txR_ku1RkhRUj9F4ybs?usp=sharing)
-into `checkpoints/` and `data/` at the repo root. The online runs need
-`checkpoints/pushobj_shape_shift` alone.
+into `checkpoints/` and `data/` at the repo root. The online runs start from
+`checkpoints/pushobj_shape_shift`, except the report's square_circle runs, which start from a
+trained run ([REPRODUCE.md](REPRODUCE.md)). They need nothing from `data/`. The medium-maze data,
+linked in [AdaJEPA's README](https://github.com/agentic-learning-ai-lab/adajepa), is separate.
 
 ## Get started with a contact policy baseline
 
 Scripted contact play in the square's never-reset world, with AdaJEPA adapting on what it
 collects: 2000 steps, a checkpoint every 200, each scored by MPC on the square's 150 eval goals.
-From the repo root, on a GPU; `<release>` is the AdaJEPA release (`checkpoints/`; see
-[Released Checkpoints and Eval Data](#released-checkpoints-and-eval-data)).
+From the repo root, on a GPU, with the
+[released checkpoint](#released-checkpoints-and-eval-data) in place.
 
 ```bash
 RUN=eval_outputs/online/contact-baseline/contact-square_seed0
@@ -35,7 +37,7 @@ RUN=eval_outputs/online/contact-baseline/contact-square_seed0
 # 1. the online phase (a rerun into an existing $RUN fails: remove it or change seed)
 python online_train.py policy=contact environment=square updater=full \
   +experiment=exploration/adapting steps=2000 eval.every=200 wandb.group=contact-baseline \
-  ckpt_base_path=<release>/checkpoints/pushobj_shape_shift
+  ckpt_base_path=$PWD/checkpoints/pushobj_shape_shift
 
 # 2. in a second shell, on a GPU: MPC success at steps 0, 200, ..., 2000 as each checkpoint lands
 until [ -f $RUN/.hydra/config.yaml ]; do sleep 10; done
@@ -58,7 +60,7 @@ python analysis/readout.py video contact.mp4 $RUN --chart contact
 ```bash
 # the online phase: one run = environment x policy x seed, into
 # eval_outputs/online/<wandb.group>/<policy>-<environment>_seed<seed>
-python online_train.py ckpt_base_path=<release>/checkpoints/pushobj_shape_shift \
+python online_train.py ckpt_base_path=$PWD/checkpoints/pushobj_shape_shift \
   environment=square policy=prederror +experiment=exploration/adapting steps=2000
 # beside it: each checkpoint's MPC success, as it is saved
 python online_eval.py run_dir=<run dir> step=watch
