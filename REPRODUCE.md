@@ -103,8 +103,8 @@ The figures take the list of runs and the path statistics from
 overwrites them):
 
 ```bash
-declare -A old=([disagree]=disagree_ensemble_p2e_lr [novelty]=novelty_urlb)  # the stored names
-run() {  # <policy> <environment> <seed>: its dir; for your own runs, group=report and no old names
+declare -A old=([disagree]=disagree_ensemble_p2e_lr [novelty]=novelty_urlb)
+run() {  # <policy> <environment> <seed>: its dir; for your own runs, set group=report and old=()
   local group=online-explorers-long-plan-execution
   [ $3 = 0 ] && [ $2 != square_teleport ] && group=online-explorers-prior-work-forms
   echo eval_outputs/online/$group/${old[$1]:-$1}-$2_seed$3

@@ -1812,6 +1812,7 @@ def scoremap(out, args):
         assert cfg.environment.name == name, f"{path}: a run of {cfg.environment.name}"
         assert int(cfg.seed) not in runs.get(arm, {}), f"{arm}: two runs of seed {cfg.seed}"
         assert arm in ARM_STYLES, f"{arm}: add it to ARM_STYLES"
+        assert arm == arm_name(cfg.policy), f"{path}: a run of {arm_name(cfg.policy)}, not {arm}"
         runs.setdefault(arm, {})[int(cfg.seed)] = path
         envs.add(name)
         lengths.add(int(cfg.steps))

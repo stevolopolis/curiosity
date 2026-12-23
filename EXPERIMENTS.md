@@ -85,7 +85,7 @@ Contact goals, S / SC. (n) is the number of seeds.
 | Empowerment | (`empowerment`) | 39.3 / 16.7 (3) | #61 |
 
 - No variant of an objective beats the report's form by more than the noise.
-- On the growing square (#61, 3 seeds): novelty 109.0, 3rd neighbour 102.3, disagreement 77.3,
+- On the growing square (#61, 3 seeds): `novelty_kth` 109.0, 3rd neighbour 102.3, disagreement 77.3,
   prediction error 66.7, empowerment 48.3.
 
 ## 3. Does planning further ahead help exploration?
@@ -98,8 +98,8 @@ that many before planning again.
 | Prediction error | 44 / 24 / 51 | 26 / 31 / 47 | 25 / 30 / 49 |
 | Disagreement | 75 / 32 / 59 | 79 / 31 / 73 | 73 / 31 / 73 |
 
-- **Action cap** (#57 against #55, S, seed 0, uncapped to capped at 50 px): novelty 69 to 78,
-  disagreement 53 to 50, prediction error 32 to 29, empowerment 35 to 30.
+- **Action cap** (#57 against #55, S, seed 0, uncapped to capped at 50 px): `novelty_kth` 69 to
+  78, disagreement 53 to 50, prediction error 32 to 29, empowerment 35 to 30.
 - **Horizon, spread and execution grid** (#89): stopped early. 38 of its 216 trainings started, 5
   finished, none was evaluated. Its configs set `execute_full_plan`, which only the code at its
   sweep tag reads; later code ignores it.
