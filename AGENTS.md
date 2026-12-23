@@ -241,8 +241,8 @@ and merged like any other change.
 
 An environment is one yaml, `conf/online/environment/<name>.yaml`, with its goal and held-out
 files beside it, in JSON. It has five parts, and two more, `oracle_long_goals` and
-`oracle_short_goals`, which every environment made from 2026-12-07 on has (the older ones may
-lack them):
+`oracle_short_goals`: every environment made from 2026-12-07 on has the short set (the older
+ones may lack both):
 
 ```yaml
 name: square
@@ -417,7 +417,7 @@ oracle_short_goals: square.oracle_short.goals.json  # the same, reached within 2
   In a world with a rotated control (square_rotated_control), each kind splits over the halves,
   left and right of its x (square_rotated_control: 75 and 75, kinds 0 and 1): a pair is drawn
   again until the agent and each moved object lie on its half's side at both ends, the objects
-  40 px or more from x, so the turn is off or on for the whole pair.
+  40 px or more from x, so the turn is off, or on, at both ends; the path between may cross x.
 
   ```bash
   python -m online.collect_oracle_goals <name> --set oracle_long|oracle_short \
