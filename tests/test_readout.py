@@ -37,7 +37,8 @@
    check's tests each failed episode fails, by the symmetric rule (a square's angle folded); in
    two objects, a position test per object and no circle angle; the end-state figure's mean
    line per column, over all its episodes; each episode's latent distance to its goal at its end
-   state, green where the eval succeeded; the three figures' titles.
+   state, green where the eval succeeded; the three figures' titles;
+8. a stored run's arm by its name now (analysis/arm_names.py).
 8. the score-map accuracy: a map against itself has no gap and no distance; the gap is per
    model step over the cells both maps hold, the distance between the maps' best cells, px; a
    run's maps pair with its true maps by row, whether it maps every CEM row (before #105) or
@@ -58,6 +59,7 @@ from matplotlib.legend import Legend
 from omegaconf import OmegaConf
 
 from analysis import readout as R
+from analysis.arm_names import arm_name
 from online.environment import ENV_DIR, stage_world
 from online.trajectory import (SCORE_MAP_CELLS, probe_row, save_config, save_heldout,
                                save_success, save_trajectory)
@@ -1031,7 +1033,7 @@ def test_score_maps_pair_with_true_maps_by_row(tmp_path, every_cem_row):
 def test_the_score_map_figure_stacks_two_wide_panels_under_its_titles():
     arms = {arm: {"x": [1000, 2000], "n": 2, **{m: {"mean": [0.5, 0.25], "std": [0.1, 0.1]}
                                                 for m in R.MAP_METRICS}}
-            for arm in ("prederror", "novelty_urlb")}
+            for arm in ("prederror", "novelty")}
     fig = R._scoremap_figure(arms, 2000)
     top, bottom = fig.axes
     assert fig._suptitle.get_text() == "Score-map accuracy"
@@ -1041,3 +1043,18 @@ def test_the_score_map_figure_stacks_two_wide_panels_under_its_titles():
                                                                              (2, 1, 1, 1)]
     assert top.get_box_aspect() == bottom.get_box_aspect() == 1 / 5
     R.plt.close(fig)
+
+
+@pytest.mark.parametrize("name, cls, now", [
+    ("disagree_ensemble_p2e_lr", "EnsembleDisagreePolicy", "disagree"),
+    ("disagree_ensemble_p2e_lr_plan20_do5", "EnsembleDisagreePolicy", "disagree_plan20_do5"),
+    ("disagree_ensemble", "EnsembleDisagreePolicy", "disagree_wm_lr"),
+    ("novelty_urlb", "NoveltyURLBPolicy", "novelty"),
+    ("novelty", "NoveltyPolicy", "novelty_kth"),  # the k-th distance, stored as novelty
+    ("novelty_h100_var1_replan", "NoveltyPolicy", "novelty_kth_h100_var1_replan"),
+    ("novelty", "NoveltyURLBPolicy", "novelty"),  # the arm named novelty now
+    ("novelty_kth", "NoveltyPolicy", "novelty_kth"),
+    ("novelty_k3", "NoveltyPolicy", "novelty_k3"),
+    ("disagree_wm_lr", "EnsembleDisagreePolicy", "disagree_wm_lr")])
+def test_a_run_goes_by_its_arms_name_now(name, cls, now):
+    assert arm_name({"name": name, "_target_": f"online.explorers.x.{cls}"}) == now

@@ -52,9 +52,9 @@ load and load_steps. Five groups, a subcommand each.
    refinement. Columns and curves follow the arguments' order; one legend below the panels names
    them all, as lines. Each panel also names its policy families in a compact legend: an entry
    per family drawn in it, its policies' parents' first word (prederror for prederror_plan20_do5,
-   disagree for disagree_ensemble_p2e_lr), a line in the family's base colour: its word's first
+   disagree for disagree_plan20_do5), a line in the family's base colour: its word's first
    ORDER slot's, of which a caller's variants may draw shades (the long-plan's). A policy drawn in
-   another hue (a hybrid, e.g. prior-work's novelty_prederror in pink beside novelty_urlb's
+   another hue (a hybrid, e.g. prior-work's novelty_prederror in pink beside novelty's
    yellow) keeps an entry of its own: its parent, in its colour. The legend takes the columns
    and the spot, over steps 0 to the last, that fit the panel and cover the fewest of its marks
    (its curves' points and lines, bands, levels and texts), the fewest rows on a tie.
@@ -83,8 +83,9 @@ load and load_steps. Five groups, a subcommand each.
    - the header: the env (an eval's checkpoint step beside it), then the loop step and env step,
      or the goal and env step; with --goal, a green square at its top right in every frame of a
      goal the eval's success field counts, from the goal's first frame;
-   - the title: <policy>, seed <s>; with --goal, <policy> (<reached> / <episodes>) over the
-     episodes so far, the seed on the right. <path>=<title> puts the title for the policy;
+   - the title: <policy>, by its name now (arm_names.py), seed <s>; with --goal, <policy>
+     (<reached> / <episodes>) over the episodes so far, the seed on the right. <path>=<title>
+     puts the title for the policy;
    - the env: with --cem, the row's CEM candidates (its cem_* fields) drawn in ascending score
      rank over the frame, coloured by their percentile in the call: their paths through the
      model steps' ends, with the plan's marks (the executed model step thick, the rest thin, a
@@ -226,6 +227,7 @@ from scipy.stats import rankdata  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the repo root, for env and online
 import env  # noqa: E402,F401  registers the gym ids
+from analysis.arm_names import arm_name  # noqa: E402
 from env.pusht import pusht_env  # noqa: E402
 from online.environment import (AGENT_RADIUS, ENV_DIR, WALLS, block_polygons, stage,  # noqa
                                 stage_world)
@@ -260,7 +262,7 @@ HUE = 10 / 360  # the most a family's shades stray from its base's hue (long-pla
 PATH_WINDOW = 1000  # loop steps per point of pathstats' curves
 JUMP = 200  # px: an object moving farther in one env step was teleported (marker to `to`: 448)
 CELLS = 40  # pathstats' coverage grid: cells per side of the arena (WALLS)
-FAMILY_HUES = {"prederror": "prederror", "disagree": "disagree_ensemble",
+FAMILY_HUES = {"prederror": "prederror", "disagree": "disagree",
                "novelty": "novelty"}  # scoremap's families: the ORDER policy giving each its hue
 ARM_STYLES = {  # scoremap's arms: family, shade (< 0 darker, > 0 lighter), line, marker
     "prederror": ("prederror", 0, "-", "o"),
@@ -269,11 +271,11 @@ ARM_STYLES = {  # scoremap's arms: family, shade (< 0 darker, > 0 lighter), line
     "prederror_no_action_recent_mix": ("prederror", -0.6, "--", "v"),
     "prederror_plan20_do5": ("prederror", 0.45, ":", "D"),
     "prederror_plan20_do20": ("prederror", -0.45, ":", "X"),
-    "disagree_ensemble_p2e_lr": ("disagree", 0, "-", "o"),
-    "disagree_ensemble": ("disagree", 0, "--", "s"),
-    "disagree_ensemble_p2e_lr_plan20_do5": ("disagree", 0.45, ":", "D"),
-    "disagree_ensemble_p2e_lr_plan20_do20": ("disagree", -0.45, ":", "X"),
-    "novelty_urlb": ("novelty", 0, "-", "P"),
+    "disagree": ("disagree", 0, "-", "o"),
+    "disagree_wm_lr": ("disagree", 0, "--", "s"),
+    "disagree_plan20_do5": ("disagree", 0.45, ":", "D"),
+    "disagree_plan20_do20": ("disagree", -0.45, ":", "X"),
+    "novelty": ("novelty", 0, "-", "P"),
     "novelty_prederror": ("novelty", 0.35, "-.", "d"),
     "novelty_disagree": ("novelty", -0.45, "-.", "*")}
 MAP_METRICS = {  # scoremap's panels: title, y label
@@ -1000,7 +1002,7 @@ class _Column:
         self.t = load(path)
         self.fs = self.t["actions"].shape[1]
         cfg = OmegaConf.load(run / ".hydra" / "config.yaml")
-        self.env_cfg, self.policy, self.seed = cfg.environment, cfg.policy.name, cfg.seed
+        self.env_cfg, self.policy, self.seed = cfg.environment, arm_name(cfg.policy), cfg.seed
         self.steps = cfg.steps  # the run's loop steps, configured
         self.resets = cfg.get("reset") == "per_task"  # each episode restarts the env
         self.title = title or self.policy
