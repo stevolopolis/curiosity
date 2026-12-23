@@ -43,7 +43,7 @@ the details this file leaves out.
 - `environment.py`: reads and validates an environment. `collect.py`, `collect_oracle_goals.py`:
   make its goal and held-out files.
 - `stream.py`: the run's targets. `buffer.py`: the chunks an update trains on.
-- `updaters.py`: how the world model trains. `full`, the default, trains every module except the
+- `updaters.py`: how the world model trains. `full`, which the report uses, trains every module except the
   decoder on the pretraining loss, at a hundredth of `train.py`'s learning rates, on 64 windows from
   the whole run. `adajepa` is AdaJEPA's own update.
 - `trajectory.py`: the run logs, their format and their loader.
@@ -67,7 +67,7 @@ the details this file leaves out.
 
 ```bash
 # explore and train, into eval_outputs/online/<wandb.group>/<policy>-<environment>_seed<seed>
-python online_train.py environment=square policy=prederror +experiment=exploration/adapting \
+python online_train.py +experiment=report policy=prederror environment=square seed=0 \
   ckpt_base_path=$PWD/checkpoints/pushobj_shape_shift
 # beside it: score each checkpoint as it is saved
 python online_eval.py run_dir=<run dir> step=watch

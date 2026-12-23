@@ -83,8 +83,8 @@ RUN=eval_outputs/online/quickstart/$POLICY-square_seed0
 export WANDB_MODE=disabled  # remove this line to log to your Weights & Biases account
 
 # 1. explore and train; saves a checkpoint every 500 steps
-python online_train.py policy=$POLICY environment=square seed=0 steps=2000 \
-  +experiment=exploration/adapting wandb.group=quickstart \
+python online_train.py +experiment=report policy=$POLICY environment=square seed=0 \
+  steps=2000 eval.every=500 wandb.group=quickstart \
   ckpt_base_path=$PWD/checkpoints/pushobj_shape_shift
 
 # 2. score every checkpoint with MPC, then print the table of successes per step
