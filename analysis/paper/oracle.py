@@ -5,6 +5,10 @@ import yaml
 from analysis import dns_pairs
 
 
+def _setup(world):
+    return yaml.safe_load((dns_pairs.ENV / f"{world}.yaml").read_text())["setup"]
+
+
 def _run(group, policy, world, seed, *, dns=False, dino=False):
     run = group / f"{policy}-{world}_seed{seed}"
     cfg = yaml.safe_load((run / ".hydra/config.yaml").read_text())
@@ -17,8 +21,12 @@ def _run(group, policy, world, seed, *, dns=False, dino=False):
         raise ValueError(f"{run}: unexpected exploration planner")
     if cfg["updater"].get("microbatch") != (4 if dino else None):
         raise ValueError(f"{run}: unexpected update microbatch")
-    if world == "square_circle" and cfg["model_epoch"] != "step10000":
-        raise ValueError(f"{run}: expected the step-10000 contact start")
+    env = cfg["environment"]
+    if env["setup"] != _setup(world) or env["curriculum"]:
+        raise ValueError(f"{run}: unexpected environment setup")
+    epoch = "step10000" if world == "square_circle" else "latest"
+    if cfg["model_epoch"] != epoch:
+        raise ValueError(f"{run}: expected starting checkpoint {epoch}")
     return run
 
 

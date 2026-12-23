@@ -10,7 +10,8 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
 from analysis.paper.figures import _panel_paths, _window
-from analysis.paper.oracle import _oracle, _run
+from analysis.paper.oracle import _oracle, _run, _setup
+from env.pusht.pusht_env import MARKER_COLOR, marker_box
 
 SIZE = 84  # panel width in points
 HEIGHT = 218
@@ -30,7 +31,8 @@ def _panel(agent, square):
     image = Image.new("RGB", (512 * scale, 512 * scale), "white")
     draw = ImageDraw.Draw(image)
     draw.rectangle((7 * scale, 7 * scale, 504 * scale, 504 * scale), outline="#555555", width=17)
-    draw.rectangle((414 * scale, 408 * scale, 444 * scale, 438 * scale), fill="#00a03c")
+    marker = marker_box(_setup("square_teleport")["teleport"]["marker"])
+    draw.rectangle(tuple(scale * v for v in marker.bounds), fill=MARKER_COLOR)
     for path, points, colors in (
         (agent, 0.30, list(_ramp("84b9f3", "338ced", "1b64be", "0e3d7e"))),
         (square, 1.0, list(_ramp("f8ac80", "f47230", "c44a0e", "7a2804"))),
@@ -83,7 +85,8 @@ def _draw(pdf, groups, oracle):
         panels = []
         for seed in range(3):
             run = _run(group, "prederror", "square_teleport", seed, dns=arm == "DNS")
-            agent, (square,), contact, jumps = _panel_paths(_window(run), n=1, teleport=True)
+            window = _window(run)
+            agent, (square,), contact, jumps = _panel_paths(window, n=1, teleport=True)
             panel = {"seed": seed, "contact_percent": 100 * contact, "teleports": jumps}
             if oracle:
                 panel["oracle"] = _oracle(run, "square_teleport", 10000)
@@ -92,7 +95,7 @@ def _draw(pdf, groups, oracle):
             if row == 0:
                 _label(pdf, x + SIZE / 2, HEIGHT - 20, f"Seed {seed}", 8.5)
             pdf.drawImage(ImageReader(_panel(agent, square)), x, bottom, SIZE, SIZE)
-            u, v = square[-1, 1].tolist()
+            u, v = window["states"][-1, -1, 2:4].tolist()
             pdf.setFillColor(HexColor("#7a2804"))
             pdf.setStrokeColor(HexColor("#ffffff"))
             pdf.setLineWidth(0.5)

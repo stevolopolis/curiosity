@@ -147,8 +147,9 @@ best cell (`analysis/paper/heatmaps.py` defines them).
 ### Figure 4: DNS search
 
 Draw the six prediction-error paths from the two groups of Square-teleport runs (seeds 0–2).
-Use the group folders directly. For the original CEM logs, replace `report` with
-`online-explorers-long-plan-execution`.
+Pass the two group folders directly. For the original logs, use the paths to
+`online-explorers-long-plan-execution` (CEM) and `paper-dns` (DNS). The commands below use
+the group names from fresh training.
 
 ```bash
 python -m pip install reportlab==4.4.3  # only for this PDF
