@@ -1,0 +1,6 @@
+# @package _global_
+# contact: scripted contact play, the reference.
+defaults:
+  - /experiment/explorers_rotated_control/base
+  - override /policy: contact
+  - _self_

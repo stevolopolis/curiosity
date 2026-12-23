@@ -1,6 +1,6 @@
 """The oracle goals: online/collect_oracle_goals.py's kinds, goal bounds, teleport pairs,
-acceptance and tags, and online_eval.py's goal_set (the standard's checks of the part are in
-test_environment.py).
+halves, acceptance and tags, and online_eval.py's goal_set (the standard's checks of the part are
+in test_environment.py).
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -510,6 +510,34 @@ def test_the_short_set_plays_5_replans_from_its_own_streams(tmp_path, monkeypatc
     cfg.oracle_long_goals = str(tmp_path / "short.json")
     with pytest.raises(ValueError, match="oracle_long_goals stage 0: its eval pairs move"):
         validate(cfg, RUN.steps, RUN.chunks_per_target)
+
+
+def test_a_rotated_control_splits_the_short_set_in_halves(tmp_path, monkeypatch):
+    """collect with goal_set=oracle_short in square_rotated_control, its oracle faked: 75 left
+    pairs then 75 right (_kinds' halves), each tagged with its half; at both ends of each, the
+    agent's x on its half's side of the control's x and the block's centre HALF_MARGIN (40) px
+    or more past it, the draws coming within 5 px of that margin; the file passes validate."""
+    assert C._kinds(1, False, False, True) == [{"moved": [0], "n": 75, "half": "left"},
+                                               {"moved": [0], "n": 75, "half": "right"}]
+    monkeypatch.setattr(C, "_attempt", _fake_attempt)
+    CEM.clear()  # square's first batch, from the same stream, shares this one's first pair
+    cfg, world, _ = _world("square_rotated_control")
+    x = world["rotated_control"]["x"]
+    mpc, make, _ = C._planner(_model(tmp_path), 2)
+    stages, _, _ = C.collect(cfg, mpc, make, 0, tmp_path / "short", lambda line: None,
+                             goal_set="oracle_short")
+    tags = stages[0]["eval_tags"]
+    assert tags == [{"moved": [0], "teleport": False, "half": half}
+                    for half in ["left"] * 75 + ["right"] * 75]
+    agents, blocks = [], []
+    for pair, tag in zip(stages[0]["eval"], tags):
+        side = 1.0 if tag["half"] == "right" else -1.0
+        agents += [side * (state[0] - x) for state in (pair["start"], pair["goal"])]
+        blocks += [side * (state[2] - x) for state in (pair["start"], pair["goal"])]
+    assert min(agents) > 0 and C.HALF_MARGIN == 40 <= min(blocks) < 45
+    write(tmp_path / "short.json", {"stages": stages})
+    cfg.oracle_short_goals = str(tmp_path / "short.json")  # absolute: read in place of one beside
+    validate(cfg, RUN.steps, RUN.chunks_per_target)
 
 
 def test_goal_set_picks_the_oracle_pairs(tmp_path, monkeypatch):

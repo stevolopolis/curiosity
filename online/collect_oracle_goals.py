@@ -34,7 +34,12 @@ its own stream, default_rng([seed, stage, kind, part]):
    of their own drawn by TELEPORT's recipe (_teleport_pair, PR #107's): the block starts within
    100 px of the marker, the agent beside it (15-40 px from its footprint) and behind it as the
    marker sees it (within 60 deg); its goal lies within 10 px of where the teleport lands it,
-   turned within 10 deg, the agent beside it. The other 100 split as above.
+   turned within 10 deg, the agent beside it. The other 100 split as above. In a world with a
+   rotated control (square_rotated_control), each kind splits in two halves (HALVES), left and
+   right of the control's x, the earlier taking the remainder: a pair is drawn again until it
+   lies in its kind's half (_in_half), the agent's x and each moved object's x on the half's
+   side at both ends, the objects at least HALF_MARGIN px from x, so the turn is off (left) or
+   on (right) for the whole pair, but where the oracle's play crosses x.
 4. Keep: a kind's pairs are drawn and tried in parts, in order, until the kind has its share:
    part p draws PART pairs from default_rng([seed, stage, kind, p]) and plays them as one
    OracleMPC loop (its _loop, run's loop, which also returns the executed actions), with the
@@ -67,8 +72,9 @@ its own stream, default_rng([seed, stage, kind, part]):
 
 Writes conf/online/environment/<name>.<set>.goals.json, {"stages": [{"eval": [{"start",
 "goal"}, ...], "eval_tags": [{"moved": [the objects whose goal pose is not their start pose],
-"teleport": bool}, ...]}]} (environment.write's format; the yaml names it under <set>_goals;
-the two sets' files have the same fields), the pairs in kind order; and, as
+"teleport": bool[, "half": "left" | "right", in a world with a rotated control]}, ...]}]}
+(environment.write's format; the yaml names it under <set>_goals; the two sets' files have the
+same fields), the pairs in kind order; and, as
 oracle_eval_hanqi.py writes its own (run outputs, not committed), in
 eval_outputs/oracle_goals/<name>/ (oracle_short: eval_outputs/oracle_short_goals/<name>/):
 config.yaml, the settings; parts/stage<s>-kind<j>-part<p>.npz,
@@ -126,6 +132,8 @@ SETS = {  # a goal set's recipe: the oracle's replans to reach a pair; whether t
     # steps, the CEM horizon: a goal one planning horizon away, as the contact goals'
 }
 TRIES = 500  # draws of an agent behind a push before the pair is drawn again
+HALVES = ("left", "right")  # a rotated control's sides of its x: the turn off, then on
+HALF_MARGIN = 40.0  # px a half pair's moved objects lie from the control's x, at least
 TELEPORT = {  # the teleport pairs' recipe (PR #107's tight-behind), px and deg
     "start_r": 100.0,  # the start block's centre: uniform in this disk about the marker
     "agent": [float(AGENT_RADIUS), 40.0],  # the agent's distance from the block's footprint
@@ -135,15 +143,31 @@ TELEPORT = {  # the teleport pairs' recipe (PR #107's tight-behind), px and deg
 }
 
 
-def _kinds(n_objects, teleport=False, all_move=True):
+def _kinds(n_objects, teleport=False, all_move=True, halves=False):
     """The kinds of pair, each the objects it moves and its share of the pairs, [{"moved", "n"}]:
     the standard's split (environment.oracle_split; all_move: the set has the kind that moves
     every object). In a world with a teleport, a third of N_PAIRS are the teleport recipe's, a
-    last kind of their own ({"teleport": True}), and the other kinds split the rest."""
+    last kind of their own ({"teleport": True}), and the other kinds split the rest. With
+    halves (a world with a rotated control), each kind splits over HALVES ({"half"}), the
+    first taking the remainder."""
     third = N_PAIRS // 3 if teleport else 0
     kinds = [{"moved": m, "n": n}
              for m, n in oracle_split(n_objects, N_PAIRS - third, all_move)]
-    return kinds + [{"moved": [0], "n": third, "teleport": True}] * teleport
+    kinds += [{"moved": [0], "n": third, "teleport": True}] * teleport
+    if halves:
+        kinds = [{**kind, "n": n, "half": half} for kind in kinds
+                 for half, n in zip(HALVES, (kind["n"] - kind["n"] // 2, kind["n"] // 2))]
+    return kinds
+
+
+def _in_half(start, goal, moved, half, x):
+    """The pair lies in the half of the rotated control's x: at both ends the agent's x on the
+    half's side (left: below x) and each moved object's x HALF_MARGIN px or more past x."""
+    side = -1.0 if half == HALVES[0] else 1.0
+    agents = [side * (state[0] - x) > 0 for state in (start, goal)]
+    objects = [side * (state[2 + 3 * i] - x) >= HALF_MARGIN for state in (start, goal)
+               for i in moved]
+    return all(agents) and all(objects)
 
 
 def _foot(body, pose, keep_off):
@@ -377,7 +401,12 @@ def _part(mpc, make, world, kind, rng, stage, path, recipe=SETS["oracle_long"]):
                  for _ in range(PART)]
     else:
         draw = _pair_behind if recipe["behind"] else _pair
-        pairs = [draw(rng, bodies, objects, kind["moved"], keep_off) for _ in range(PART)]
+        pairs = []
+        while len(pairs) < PART:  # draw again a pair off its kind's half
+            pair = draw(rng, bodies, objects, kind["moved"], keep_off)
+            if "half" not in kind or _in_half(*pair, kind["moved"], kind["half"],
+                                              world["rotated_control"]["x"]):
+                pairs.append(pair)
     replans = recipe["replans"]
     success, rows, margins = _plays(mpc, make, world, pairs, int(rng.integers(2**31)), stage,
                                     replans)
@@ -447,24 +476,26 @@ def _log(line):
     print(line, flush=True)
 
 
-def _tag(start, goal, n_objects, teleport):
-    """The pair's tag: the objects whose goal pose is not their start pose, and whether the
-    oracle needs the teleport to reach it."""
+def _tag(start, goal, n_objects, teleport, half=None):
+    """The pair's tag: the objects whose goal pose is not their start pose, whether the oracle
+    needs the teleport to reach it and, in a world with a rotated control, its half."""
     moved = [i for i in range(n_objects)
              if (start[2 + 3 * i : 5 + 3 * i] != goal[2 + 3 * i : 5 + 3 * i]).any()]
-    return {"moved": moved, "teleport": teleport}
+    return {"moved": moved, "teleport": teleport, **({} if half is None else {"half": half})}
 
 
 def collect(env_cfg, mpc, make, seed, out_dir, log, only=None, goal_set="oracle_long"):
     """Per stage: its part of the oracle goals file, {"eval": [{"start", "goal"}], "eval_tags":
-    [{"moved", "teleport"}]}, the kept pairs in kind order; the oracle's plays of them, (the
-    eval's rows, each pair's log margin); and its summary. The parts are read from out_dir/parts,
-    or played into it. only: the one kind to fill (the lists then hold that kind alone)."""
+    [{"moved", "teleport"[, "half"]}]}, the kept pairs in kind order; the oracle's plays of them,
+    (the eval's rows, each pair's log margin); and its summary. The parts are read from
+    out_dir/parts, or played into it. only: the one kind to fill (the lists then hold that kind
+    alone)."""
     stages, plays, summaries = [], [], []
     for s in range(len(env_cfg.curriculum) + 1):
         world = stage_world(env_cfg, s)
         rows, margins, tags, kinds = [], [], [], []
-        kinds_ = _kinds(len(world["objects"]), "teleport" in world, SETS[goal_set]["all_move"])
+        kinds_ = _kinds(len(world["objects"]), "teleport" in world, SETS[goal_set]["all_move"],
+                        "rotated_control" in world)
         for j, kind in enumerate(kinds_):
             if only in (None, j):
                 mine, summary = _kind(mpc, make, world, seed, s, j, kind, out_dir / "parts", log,
@@ -473,7 +504,7 @@ def collect(env_cfg, mpc, make, seed, out_dir, log, only=None, goal_set="oracle_
                     rows += [{**row, "episode": len(margins)} for row in play]
                     margins.append(margin)
                     tags.append(_tag(play[0]["start"], play[0]["goal"], len(world["objects"]),
-                                     teleport))
+                                     teleport, kind.get("half")))
                 kinds.append(summary)
         pairs = [(row["start"], row["goal"]) for row in rows if row["step"] == 0]
         stages.append({"eval": [{"start": start, "goal": goal} for start, goal in pairs],
@@ -491,7 +522,8 @@ def fill(env_cfg, mpc, make, seed, out_dir, log, j, span, goal_set="oracle_long"
     at once."""
     for s in range(len(env_cfg.curriculum) + 1):
         world = stage_world(env_cfg, s)
-        kind = _kinds(len(world["objects"]), "teleport" in world, SETS[goal_set]["all_move"])[j]
+        kind = _kinds(len(world["objects"]), "teleport" in world, SETS[goal_set]["all_move"],
+                      "rotated_control" in world)[j]
         for p in range(*span):
             _played(mpc, make, world, seed, s, j, kind, p, out_dir / "parts", log, SETS[goal_set])
 
