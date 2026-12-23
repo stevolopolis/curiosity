@@ -55,6 +55,6 @@ TRAIN=$!
 until [ -f "$RUN/.hydra/config.yaml" ] || ! kill -0 $TRAIN 2>/dev/null; do sleep 10; done
 (for g in $GOAL_SETS; do _score "$g" || exit 1; done) &  # the evals read the run's config
 EVALS=$!
-wait $TRAIN || { echo "training failed $(date '+%F %T %Z')"; exit 1; }  # ends the evals too
+wait $TRAIN || { echo "training failed $(date '+%F %T %Z')"; exit 1; }  # Slurm then ends the evals
 wait $EVALS || { echo "evals failed $(date '+%F %T %Z')"; exit 1; }
 python launch/check_success.py "$RUN" $GOAL_SETS && echo "done $(date '+%F %T %Z')"

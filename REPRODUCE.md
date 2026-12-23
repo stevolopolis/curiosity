@@ -3,8 +3,10 @@
 How to get each figure and table of the report *CurioJEPA: Enabling JEPA to Explore by Itself*
 from this repo, and the numbers of its Policy Variants appendix.
 
-- **Redrawing from the stored logs is exact.** The figures read npz files alone; the commands
-  below give the report's figures pixel for pixel. No GPU.
+- **Redrawing from the stored logs is exact.** The figures read stored files alone, no model and
+  no GPU: the runs' npz logs and configs, two kinds of json made from them ([Draw](#draw)), and
+  the environments' configs and goals in git. The commands below give the report's figures pixel
+  for pixel.
 - **Retraining matches only statistically.** GPU updates are not deterministic, so a rerun's
   model differs from the stored one. A success eval also varies by GPU type on one checkpoint:
   the contact run on square, seed 0, step 10,000, solved 92 of the 150 contact goals on an H200
@@ -14,6 +16,10 @@ from this repo, and the numbers of its Policy Variants appendix.
 Commands run from the repo root in `environment.yaml`'s env. `checkpoints/pushobj_shape_shift` is
 the AdaJEPA release ([README.md](README.md#released-checkpoints-and-eval-data)). `eval_outputs/`
 and `results/` are gitignored: they sit in the checkout the runs were launched from.
+
+A sweep's own config writes to the stored runs' folders. Where those exist, add
+`wandb.group=<new name>` to its command: a rerun into a used folder stops, but only after Hydra
+has rewritten the folder's `.hydra/config.yaml`. `experiment=report` has a group of its own.
 
 ## The runs
 
