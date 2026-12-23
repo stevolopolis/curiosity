@@ -10,7 +10,8 @@ leaves out. [REPRODUCE.md](REPRODUCE.md) covers the runs behind the report's fig
 - **Noise.** One checkpoint, evaluated twice on different GPUs and versions of the evaluation code,
   solved 82 goals once and 93 the other time. Read differences under about 15 goals between
   single runs as ties.
-- **Arms** are the policies being compared, named as in `conf/online/policy/`.
+- **Arms** are the policies being compared, named as in `conf/online/policy/`. The curiosity
+  policies plan with the cross-entropy method (CEM), as the evaluation does.
 - **Environments:** S = `square`, SC = `square_circle`, T = `square_teleport`.
 - **To rerun an experiment,** check out its sweep tag, the commit it was launched from, and use its
   configs in `conf/online/experiment/<configs>/`. The configs are kept as launched, but some
@@ -71,12 +72,12 @@ Contact goals, S / SC. (n) is the number of seeds.
 
 | Objective | Variant | S / SC | PR |
 |---|---|---|---|
-| Novelty | mean distance to the nearest neighbours, as in APT (`novelty_urlb`, used in the report) | 79.0 / 31.7 (3) | [#97], [#108] |
+| Novelty | mean distance to the nearest neighbours, as in [APT](https://arxiv.org/abs/2103.04551) (`novelty_urlb`, used in the report) | 79.0 / 31.7 (3) | [#97], [#108] |
 | | 10th nearest neighbour, no contact warm-up (`novelty`) | 78.0 / 21.0 (3) | [#61] |
 | | 3rd nearest neighbour, no contact warm-up (`novelty_k3`) | 68.0 / 24.0 (3) | [#61] |
 | | times prediction error (`novelty_prederror`) | 76 / 34 (1) | [#97] |
 | | times disagreement (`novelty_disagree`) | 75 / 26 (1) | [#97] |
-| Disagreement | Plan2Explore's learning rate (`disagree_ensemble_p2e_lr`, used in the report) | 73.3 / 34.3 (3) | [#97], [#108] |
+| Disagreement | [Plan2Explore](https://arxiv.org/abs/2005.05960)'s learning rate (`disagree_ensemble_p2e_lr`, used in the report) | 73.3 / 34.3 (3) | [#97], [#108] |
 | | the world model's learning rate (`disagree_ensemble`) | 63 / 29 (1) | [#97] |
 | | the same, in an earlier implementation | 64.0 / 22.0 (3) | [#61] |
 | Prediction error | used in the report (`prederror`) | 43.7 / 25.0 (3) | [#97], [#108] |
@@ -216,8 +217,8 @@ These used early code and settings, so their results are not comparable with the
 
 The noisy TV ([#38], `env/pusht/noisy_tv.py`, gym id `pushobj_noisy_tv`) is a distractor: once the
 agent has left the first block alone for more than 2 s, the block takes a new random colour at every
-env step. No experiment uses it, and runs cannot select it yet, since `plan.py` accepts only the
-`pusht` and `pushobj` environments.
+env step. No experiment uses it, and online runs cannot select it yet: they take their simulator
+from the model checkpoint's config.
 
 [#11]: https://github.com/stevolopolis/curiosity/pull/11
 [#20]: https://github.com/stevolopolis/curiosity/pull/20

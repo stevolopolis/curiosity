@@ -4,13 +4,12 @@ How to get each figure and table of the report *CurioJEPA: Enabling JEPA to Expl
 with this repo, and the numbers of its Policy Variants appendix. [EXPERIMENTS.md](EXPERIMENTS.md)
 covers every other experiment.
 
-- **Redrawing from a run's logs is exact.** The figures read logs alone, no model and
-  no GPU: the runs' npz logs and configs, two kinds of json made from them ([Draw](#draw)), and
-  the environments' configs and goals in git. The commands below give the report's figures pixel
-  for pixel.
-- **Retraining matches only statistically.** GPU updates are not deterministic, so a rerun's
-  model differs from ours. A success eval also varies by GPU type on one checkpoint:
-  the contact run on square, seed 0, step 10,000, solved 92 of the 150 contact goals on an H200
+- **Drawing needs no model and no GPU.** Figures 1, 2, 3, 5 and 6 are drawn from the runs' npz logs
+  and configs, two kinds of json made from them ([Draw](#draw)), and the environments' configs and
+  goals in git. From the same logs, the commands below give the report's figures pixel for pixel.
+- **Retraining matches only statistically.** GPU updates are not deterministic, so your models will
+  differ from ours. A success eval also varies by GPU type on one checkpoint: the contact run on
+  square, seed 0, step 10,000, solved 92 of the 150 contact goals on an H200
   (`success/step10000.npz`) and 88 on an L40S (`success/latents/step10000.npz`, the same
   settings). Compare means over seeds, not single runs.
 
@@ -91,23 +90,15 @@ done
 
 ## Draw
 
-```bash
-python analysis/paper/figures.py  # all five, to results/paper-figures/; or name some: paths success
-```
-
-Each figure is a pdf, a png and a json of the values it draws. `--data <dir>` reads the runs and
-the inputs from another folder; `--out <dir>` writes elsewhere.
-
-The figures take the list of runs and the path statistics from
-`results/path-stats/shortlist/<env>.json`, and the heatmaps' estimation error from
-`results/score-map-accuracy/long-plan/square/all.json`. To make these inputs from the runs (this
-overwrites them):
+First make the figures' two inputs from the runs: the list of runs with their path statistics,
+`results/path-stats/shortlist/<env>.json`, and the heatmaps' estimation error,
+`results/score-map-accuracy/long-plan/square/all.json`.
 
 ```bash
-run() {  # <policy> <environment> <seed>: its dir; for your own runs, group=report
-  local group=online-explorers-long-plan-execution
-  [ $3 = 0 ] && [ $2 != square_teleport ] && group=online-explorers-prior-work-forms
-  echo eval_outputs/online/$group/$1-$2_seed$3
+run() {  # <policy> <environment> <seed>: its folder, as trained above
+  echo eval_outputs/online/report/$1-$2_seed$3
+  # the original runs: group online-explorers-prior-work-forms for seed 0 of square and
+  # square_circle, online-explorers-long-plan-execution for the rest
 }
 for env in square square_teleport square_circle; do
   args=()
@@ -127,6 +118,15 @@ for env in square square_circle; do  # square_circle: for the heatmap section's 
     "${args[@]}"
 done
 ```
+
+Then draw:
+
+```bash
+python analysis/paper/figures.py  # all five, to results/paper-figures/; or name some: paths success
+```
+
+Each figure is a pdf, a png and a json of the values it draws. `--data <dir>` reads the runs and
+the inputs from another folder; `--out <dir>` writes elsewhere.
 
 ## Figures and tables
 
@@ -158,8 +158,13 @@ python online_train.py +experiment=paper_dns/prederror environment=square_telepo
 - `paper_dns/` holds the configs, one per policy. `paper_dns_prior/` has the same policies on the
   first sweep's settings, for seed 0 of `square` and `square_circle`. Their sweep tags are
   `sweep/2026-12-19-online-paper-dns` and `sweep/2026-12-19-online-paper-dns-prior`.
-- `python -m analysis.dns_pairs <CEM runs> <DNS runs> <out.csv>` compares the two searches goal by
-  goal, and `python -m analysis.dns_figure` plots the comparison.
+- To compare the two searches goal by goal, evaluate every run on both the contact and the oracle
+  goals. The first command expects the CEM runs in the original groups' folders:
+
+  ```bash
+  python -m analysis.dns_pairs eval_outputs/online eval_outputs/online/online-paper-dns dns.csv
+  python -m analysis.dns_figure dns.csv dns.pdf
+  ```
 - The script that draws Figure 4's path panels is not included. `figures.py paths` draws the same
   kind of panel for the runs above.
 
@@ -167,9 +172,9 @@ python online_train.py +experiment=paper_dns/prederror environment=square_telepo
 
 The DINO-WM row runs the same five policies on the released DINO-WM PushT model instead of
 AdaJEPA's. The code supports it through two settings: `updater.microbatch`, which splits an update
-into smaller batches to fit in memory, and the planner's `fast_dino`, which runs the predictor in
-half precision. The sweep tags are `sweep/2026-12-20-paper-dino*`; the launch commands are not
-included.
+into smaller batches to fit in memory (with a frozen encoder only), and the planner's `fast_dino`,
+which runs the predictor in half precision. The sweep tags are `sweep/2026-12-20-paper-dino*`; the
+launch commands are not included.
 
 The JEPA row is the runs above: seed 0 on `square_circle` at step 2,000, on the oracle goals.
 
