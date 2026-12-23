@@ -1,0 +1,7 @@
+# @package _global_
+# base with both: windows drawn from the whole stream, and the EMA of the weights
+defaults:
+  - /experiment/anti_collapse/base
+  - override /buffer: stream_replay_hanqi
+  - override /updater: full_ema_hanqi
+  - _self_
