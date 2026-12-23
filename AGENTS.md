@@ -330,9 +330,10 @@ oracle_short_goals: square.oracle_short.goals.json  # the same, reached within 2
 - `oracle_long_goals`, `oracle_short_goals` (the same fields): `{"stages": [{"eval": [...],
   "eval_tags": [...]}]}`, each pair as the goals
   file's, each tag `{"moved": [<the objects whose goal pose is not their start pose>],
-  "teleport": <bool: the oracle reaches the goal with the world's teleport and, on 3 CEM
-  seeds, never without it>}`, and in a world with a rotated control `"half": "left" | "right"`,
-  the side of its x the agent and each moved object lie on at both ends. The contact collector's
+  "teleport": <bool: the oracle reaches the goal with the world's teleport and, in 3 plays of
+  80 env steps on other CEM seeds, never without it>}`, and in a world with a rotated control
+  `"half": "left" | "right"`, the side of its x the agent and each moved object lie on at both
+  ends. The contact collector's
   goals favour the contact arm; no policy draws these. `online_eval.py`'s goals under
   `goal_set=oracle_long` and `goal_set=oracle_short`.
 - `validate` asks each object for known fields (`shape`, `kick`) and a kick for p in (0, 1]
@@ -357,8 +358,9 @@ oracle_short_goals: square.oracle_short.goals.json  # the same, reached within 2
     trivial), a tag per pair: `moved` the objects whose goal pose differs from their start
     pose, `teleport` a bool, true only in a world with a teleport, `half` (a world with a
     rotated control alone) the side the pair lies in, left or right; and the split over the sets
-    of objects the pairs move (`oracle_split`: of two or more objects' pairs, 25 move every
-    object and the others split evenly over the other sets).
+    of objects the pairs move (`oracle_split`; of two or more objects' pairs, the long set: 25
+    move every object and the others split evenly over the other sets; the short set: each
+    pair moves one object, split evenly over the objects).
 - Collect the goal pairs and held-out segments with the collector, then name the files under
   `goals` and `heldout`. The yaml's `recipe` sets the play, e.g. `{warmup: 50, pair_steps: 25}`.
   Per stage, from seeded random rests (every object at a random pose 20 px inside the walls,
@@ -393,12 +395,12 @@ oracle_short_goals: square.oracle_short.goals.json  # the same, reached within 2
   marker, the agent beside it (15 to 40 px from its footprint) and behind it as the marker
   sees it (within 60°); the goal has the block within 10 px of where the teleport lands it,
   turned at most 10°, the agent beside it. There the oracle plays each pair it reached again
-  without the teleport, on 3 CEM seeds: the pair's tag is `teleport: true` when none reaches
-  it, and a teleport pair is kept only then. A kind's pairs are tried in parts of 50, each from
-  its own seed stream and kept on disk, so `--kind <k>` plays one kind as a job of its own (in
-  parallel, or carried on by a second job; `--parts <first> <end>` plays a span of its parts,
-  for a kind the oracle seldom reaches), and the run without it plays what is missing and
-  writes the files.
+  without the teleport, on 3 CEM seeds, for 16 replans (80 env steps) in both sets: the pair's
+  tag is `teleport: true` when none reaches it, and a teleport pair is kept only then. A kind's
+  pairs are tried in parts of 50, each from its own seed stream and kept on disk, so
+  `--kind <k>` plays one kind as a job of its own (in parallel, or carried on by a second job;
+  `--parts <first> <end>` plays a span of its parts, for a kind the oracle seldom reaches), and
+  the run without it plays what is missing and writes the files.
   `oracle_short` puts the goal one planning horizon away (25 env steps, CEM's horizon), as
   DINO-WM's and AdaJEPA's goals and the contact goals are; the long set's pairs take the oracle
   a median of 35 env steps. It is the long set with three changes: a pair is kept when the
@@ -406,7 +408,12 @@ oracle_short_goals: square.oracle_short.goals.json  # the same, reached within 2
   footprint of an object the pair moves and within 60° of straight behind its push, at the
   start (the start footprint) and at the goal (the goal footprint); and no pair moves two
   objects, the pairs split evenly over the objects (square_circle: 75 the square, 75 the
-  circle). The shift, the turn and the teleport pairs' recipe are the long set's.
+  circle). The shift, the turn and the teleport pairs' recipe are the long set's. A short
+  pair is one the oracle reached once within 25 env steps, not every time: square_teleport's
+  101 reached ordinary pairs, played again on 3 other CEM seeds in the world without its
+  teleport, are reached that soon 43, 49 and 49 times (the summary's
+  `reached_without_teleport_within_replans`, over every reached pair of the parts read, kept
+  or not; `reached_without_teleport` is the same within 80 env steps: 100, 100, 101).
   In a world with a rotated control (square_rotated_control), each kind splits over the halves,
   left and right of its x (square_rotated_control: 75 and 75, kinds 0 and 1): a pair is drawn
   again until the agent and each moved object lie on its half's side at both ends, the objects

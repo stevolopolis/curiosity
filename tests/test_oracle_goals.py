@@ -417,39 +417,81 @@ def test_the_short_kinds_move_one_object_a_pair():
 def test_the_plays_without_the_teleport_keep_16_replans_in_the_short_set(tmp_path, monkeypatch):
     """square_teleport's kind 0, the oracle faked, in both sets: the batches in the world with
     the teleport get the set's replans (5 short, 16 long), the plays without it 16 in both, so
-    the tag means one thing. The faked plays without the teleport reach at their 6th replan:
-    the summary counts them all as reached without it, and as reached within the set's replans
-    none in the short set (5), all in the long set (16)."""
-    def _six_without(mpc, make, world, pairs, cem_seed, replans):
+    the tag means one thing. The faked plays without the teleport reach half of their pairs at
+    replan 5 and half at replan 6: the summary counts all as reached without it, and as
+    reached within the set's replans those at replan 5 alone in the short set (5), all in the
+    long set (16)."""
+    fifth = []  # per faked play without the teleport: the pairs it reached at replan 5
+
+    def _late_without(mpc, make, world, pairs, cem_seed, replans):
         hits, actions, finals = _fake_teleport_attempt(mpc, make, world, pairs, cem_seed, replans)
-        if "teleport" not in world:  # stretch a play without the teleport to 6 replans
-            hits, (actions, finals) = [h if h is None else 5 for h in hits], \
-                _at_rest(make, world, pairs, 6)
+        if "teleport" not in world:  # stretch its plays: reached at replan 5, or at replan 6
+            hits = [h if h is None else 4 + k // 4 % 2 for k, h in enumerate(hits)]
+            actions, finals = _at_rest(make, world, pairs, 6)
+            actions = [a if h is None else a[: 5 * (h + 1)] for a, h in zip(actions, hits)]
+            fifth.append(hits.count(4))
         return hits, actions, finals
 
-    monkeypatch.setattr(C, "_attempt", _six_without)
+    monkeypatch.setattr(C, "_attempt", _late_without)
     cfg, _, _ = _world("square_teleport")
     mpc, make, _ = C._planner(_model(tmp_path), 2)
     for goal_set, replans in (("oracle_short", 5), ("oracle_long", 16)):
         BUDGETS.clear()
         BARE.clear()
+        fifth.clear()
         _, _, summaries = C.collect(cfg, mpc, make, 0, tmp_path / goal_set, lambda line: None,
                                     only=0, goal_set=goal_set)
         assert set(BUDGETS) == {(True, replans), (False, 16)}
         kind = summaries[0]["kinds"][0]
         without = kind["reached_without_teleport"]
-        assert min(without) > 0
+        soon = [sum(fifth[k::3]) for k in range(3)]  # a part's three plays, in order
+        assert all(0 < a < b for a, b in zip(soon, without))
         assert kind["reached_without_teleport_within_replans"] == \
-            ([0, 0, 0] if goal_set == "oracle_short" else without)
+            (soon if goal_set == "oracle_short" else without)
+
+
+def test_a_rest_no_agent_fits_behind_is_drawn_again(monkeypatch):
+    """_pair_behind draws the rest again when TRIES goals from it place no pair (here no agent
+    is found behind a push from the first rest), after TRIES goals and no sooner: the pair is
+    the second rest's. And _beside with tries gives None when none of its draws fits (the
+    footprint all ahead of the ray)."""
+    _, world, bodies = _world("square")
+    rested, beside, shifted, rests, calls, goals = C._rested, C._beside, C._shifted, [], [], []
+
+    def _counted(rng, bodies, keep_off):
+        rests.append(rested(rng, bodies, keep_off))
+        return rests[-1]
+
+    def _goal(rng, start, objects, moved):
+        goals.append(len(rests))  # note the rest each goal is drawn from
+        return shifted(rng, start, objects, moved)
+
+    def _none_at_first(rng, foot, centre, ray, tries=None):
+        if len(rests) > 1:
+            return beside(rng, foot, centre, ray, tries)
+        calls.append(tries)
+        assert len(calls) <= 2 * C.TRIES, "the first rest is never drawn again"
+        return None
+
+    monkeypatch.setattr(C, "_rested", _counted)
+    monkeypatch.setattr(C, "_shifted", _goal)
+    monkeypatch.setattr(C, "_beside", _none_at_first)
+    start, _ = C._pair_behind(np.random.default_rng(0), bodies, world["objects"], [0], [])
+    assert len(rests) == 2 and np.array_equal(start[2:], rests[1][2:])
+    assert goals.count(1) == C.TRIES == 500 and set(calls) == {C.TRIES}
+    foot = Polygon(_pose_xy(bodies[0], *start[2:5]))
+    off = start[2:4].astype(np.float64) + [1000, 0]  # see the footprint from 1000 px ahead
+    assert beside(np.random.default_rng(0), foot, off, np.array([1.0, 0]), 50) is None
 
 
 @pytest.mark.parametrize("name", ["square", "square_circle"])
 def test_a_short_goal_has_its_agent_behind_the_push(name):
     """oracle_short's pairs (_pair_behind), each kind: the moved object shifted at most R px, a
-    square turned at most THETA, and moved past eval_state's tolerance (20 px or 20 deg); the
-    other object at its start pose; the agent 15 to 40 px from the moved object's footprint and
-    within 60 deg of straight behind its push, at the start (the start footprint) and at the
-    goal (the goal footprint); both states pass check_state. The draws fill the bounds."""
+    square turned at most THETA, a circle not turned, and moved past eval_state's tolerance (20
+    px or 20 deg); the other object at its start pose; the agent 15 to 40 px from the moved
+    object's footprint and within 60 deg of straight behind its push, at the start (the start
+    footprint) and at the goal (the goal footprint); both states pass check_state. The draws
+    fill the bounds."""
     cfg, world, bodies = _world(name)
     env = PushTWrapper(with_velocity=True)
     env.update_env(world)
@@ -464,7 +506,7 @@ def test_a_short_goal_has_its_agent_behind_the_push(name):
             shifts.append(np.linalg.norm(push))
             turn = _turn(start[4 + 3 * i], goal[4 + 3 * i])
             if world["objects"][i]["shape"] == "circle":
-                turn = 0.0
+                assert turn == 0
             assert turn <= C.THETA + TOL and (shifts[-1] >= 20 or turn >= np.pi / 9)
             for state in (start, goal):
                 check_state(env, cfg, name, state)
@@ -569,8 +611,9 @@ def test_goal_set_picks_the_oracle_pairs(tmp_path, monkeypatch):
 def test_a_run_from_before_a_goal_set_is_scored_on_the_checkouts_file(tmp_path, monkeypatch):
     """online_eval.py's workspace (its model and envs stubbed), goal_set=oracle_long: a run whose
     saved environment lacks oracle_long_goals plans the pairs of the file the checkout's yaml of
-    its environment names; a run whose saved environment names a file keeps its own; and a goal
-    set neither names (oracle_short) fails, saying so."""
+    its environment names, in its own saved world (the checkout's yaml holds another: that one
+    key alone is read from it); a run whose saved environment names a file keeps its own; and a
+    goal set neither names (oracle_short) fails, saying so."""
     cfg = OmegaConf.load(ENV_DIR / "square.yaml")
     contact = load(cfg, "goals")["stages"][0]["eval"]
     for key in ("oracle_long_goals", "oracle_short_goals"):  # a run saved before the oracle goals
@@ -582,7 +625,9 @@ def test_a_run_from_before_a_goal_set_is_scored_on_the_checkouts_file(tmp_path, 
     theirs_pairs, mine_pairs = (load({"file": f}, "file")["stages"][0]["eval"]
                                 for f in (theirs, mine))
     assert theirs_pairs != mine_pairs
-    OmegaConf.save(OmegaConf.merge(cfg, {"oracle_long_goals": theirs}), tmp_path / "square.yaml")
+    checkout = OmegaConf.merge(cfg, {"oracle_long_goals": theirs,
+                                     "setup": {"objects": [{"shape": "circle"}]}})
+    OmegaConf.save(checkout, tmp_path / "square.yaml")
     monkeypatch.setattr(online_eval, "ENV_DIR", tmp_path)  # the checkout's yaml of the run's env
     run = tmp_path / "run"
     (run / "checkpoints").mkdir(parents=True)
@@ -591,16 +636,19 @@ def test_a_run_from_before_a_goal_set_is_scored_on_the_checkouts_file(tmp_path, 
     monkeypatch.setattr(online_eval, "load_model", lambda *a, **k: SimpleNamespace(eval=int))
     monkeypatch.setattr(online_eval, "SubprocVectorEnv", lambda fns: SimpleNamespace(close=int))
     monkeypatch.setattr(online_eval, "make_workspace", lambda plan, wm, dset, envs, model_cfg,
-                        pairs, world, seed: pairs)
+                        pairs, world, seed: (pairs, world))
     defaults = OmegaConf.load(ROOT / "conf" / "online" / "eval.yaml")
     settings = OmegaConf.merge(defaults, {"goal_set": "oracle_long"})
     before = OmegaConf.create({"environment": cfg, "steps": RUN.steps})
-    with online_eval._workspace(settings, run, before, 0) as (pairs, s):
-        assert pairs == theirs_pairs and "oracle_long_goals" not in before.environment
+    saved = stage_world(cfg, 0)
+    assert saved != stage_world(checkout, 0)
+    with online_eval._workspace(settings, run, before, 0) as ((pairs, world), s):
+        assert pairs == theirs_pairs and world == saved
+        assert "oracle_long_goals" not in before.environment
     own = OmegaConf.create({"environment": OmegaConf.merge(cfg, {"oracle_long_goals": mine}),
                             "steps": RUN.steps})
-    with online_eval._workspace(settings, run, own, 0) as (pairs, s):
-        assert pairs == mine_pairs
+    with online_eval._workspace(settings, run, own, 0) as ((pairs, world), s):
+        assert pairs == mine_pairs and world == saved
     settings = OmegaConf.merge(defaults, {"goal_set": "oracle_short"})
     with pytest.raises(ValueError, match="square has no oracle_short_goals: neither"):
         with online_eval._workspace(settings, run, before, 0):

@@ -58,8 +58,7 @@ CHANGES = ("grow", "reshape")  # the curriculum's change types
 MIN_EVAL = 150  # eval pairs per stage: the n that separated arms in the October noise study
 MIN_HELDOUT = 100  # held-out segments per stage
 ALL_MOVE = 25  # oracle eval pairs per stage that move every object, of two or more objects
-ORACLE_PARTS = {"oracle_long_goals": True, "oracle_short_goals": False}  # an oracle goals part:
-# whether its pairs include the kind that moves every object (oracle_split's all_move)
+ORACLE_PARTS = {"oracle_long_goals": True, "oracle_short_goals": False}  # a part: its all_move
 CONTACT_PX = 5.0  # px the agent, or an object, may sink into an object: contact under pushes
 AGENT_RADIUS = 15  # px, as PushTEnv._setup builds the agent
 EPISODE_SEED = 0  # the env seed collect.py plays each episode with, and its replays: kicks replay
