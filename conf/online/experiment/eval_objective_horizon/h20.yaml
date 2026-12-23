@@ -1,0 +1,6 @@
+# @package _global_
+# CEM plans 20 model steps (100 env steps), not 5.
+variant: h20
+planner:
+  sub_planner:
+    horizon: 100               # env steps: 20 model steps of frameskip 5

@@ -1,7 +1,7 @@
 # AGENTS.md
 
 The guide for anyone working in this repo, people and coding agents alike. Codex reads this file;
-Claude reads it through `CLAUDE.md`. `README.md` is AdaJEPA's own run-it guide.
+Claude reads it through `CLAUDE.md`. `README.md` is the run-it guide.
 
 The process below is shared. To change it, open a `docs/` PR against this file; it is reviewed
 and merged like any other change.
@@ -179,6 +179,19 @@ and merged like any other change.
     to the frame alone) and `--chart distance` below; `--part k/n` renders a part, for
     parallel jobs, and a run's parts join into one video. An eval gives each goal a fixed slot,
     its replan limit's states, so evals rendered apart stay in sync.
+  - `scoremap`: whether an explorer's world model predicts what it tracks: per probe window,
+    the gap between its predicted and true score maps per model step (log y), and the distance
+    between their best cells; a curve per arm of every family in one environment, its seeds in
+    a band, each family in its policy's colour.
+- `analysis/paper/`: the report's figures. `figures.py` draws them from the runs' logs and
+  `readout.py`'s path statistics and score-map accuracy, to `results/paper-figures/`, each beside
+  a json of its values; `heatmaps.py` holds the heatmap section's numbers.
+- `launch/`: the report's runs on Slurm. `train-evals.sbatch` trains one run of
+  `conf/online/experiment/report.yaml` and scores its checkpoints; `check_success.py` checks a
+  run's success files.
+- `REPRODUCE.md`: per figure and table of the report, its runs and the commands to train, score
+  and draw them. `EXPERIMENTS.md`: every experiment, by question, with its results, configs, run
+  folder and sweep tag.
 - `planning/`:
   - `adajepa.py`: `AdaJEPATrainer`, the test-time update. Each `finetune` call builds a fresh
     optimizer, unless `persistent_optimizer` keeps one across calls until `reset()`.
@@ -226,7 +239,7 @@ and merged like any other change.
   - The frozen baseline: `planner._target_=planning.mpc.MPCPlanner` plus
     `'hydra.run.dir=eval_outputs/${model_name}/cem_frozen_seed${seed}'` (`gd_` for the GD
     configs). `MPCPlanner` drops the `adapt` block through `**kwargs`. Do not delete the block
-    with `~planner.adapt`, as README.md suggests: the run-dir templates read it, so Hydra fails
+    with `~planner.adapt`, as AdaJEPA's README does: the run-dir templates read it, so Hydra fails
     with `InterpolationKeyError`.
   - A frozen eval runs faster with `planner.replay_env=false planner.skip_done=true`; the envs
     are deterministic, so stepping on reaches the states a replay would. `AdaJEPAMPCPlanner`
@@ -249,8 +262,8 @@ and merged like any other change.
 
 An environment is one yaml, `conf/online/environment/<name>.yaml`, with its goal and held-out
 files beside it, in JSON. It has five parts, and two more, `oracle_long_goals` and
-`oracle_short_goals`, which every environment made from 2026-12-07 on has (the older ones may
-lack them):
+`oracle_short_goals`: every environment made from 2026-12-07 on has the short set (the older
+ones may lack both):
 
 ```yaml
 name: square
@@ -338,9 +351,10 @@ oracle_short_goals: square.oracle_short.goals.json  # the same, reached within 2
 - `oracle_long_goals`, `oracle_short_goals` (the same fields): `{"stages": [{"eval": [...],
   "eval_tags": [...]}]}`, each pair as the goals
   file's, each tag `{"moved": [<the objects whose goal pose is not their start pose>],
-  "teleport": <bool: the oracle reaches the goal with the world's teleport and, on 3 CEM
-  seeds, never without it>}`, and in a world with a rotated control `"half": "left" | "right"`,
-  the side of its x the agent and each moved object lie on at both ends. The contact collector's
+  "teleport": <bool: the oracle reaches the goal with the world's teleport and, in 3 plays of
+  80 env steps on other CEM seeds, never without it>}`, and in a world with a rotated control
+  `"half": "left" | "right"`, the side of its x the agent and each moved object lie on at both
+  ends. The contact collector's
   goals favour the contact arm; no policy draws these. `online_eval.py`'s goals under
   `goal_set=oracle_long` and `goal_set=oracle_short`.
 - `validate` asks each object for known fields (`shape`, `kick`) and a kick for p in (0, 1]
@@ -365,8 +379,9 @@ oracle_short_goals: square.oracle_short.goals.json  # the same, reached within 2
     trivial), a tag per pair: `moved` the objects whose goal pose differs from their start
     pose, `teleport` a bool, true only in a world with a teleport, `half` (a world with a
     rotated control alone) the side the pair lies in, left or right; and the split over the sets
-    of objects the pairs move (`oracle_split`: of two or more objects' pairs, 25 move every
-    object and the others split evenly over the other sets).
+    of objects the pairs move (`oracle_split`; of two or more objects' pairs, the long set: 25
+    move every object and the others split evenly over the other sets; the short set: each
+    pair moves one object, split evenly over the objects).
 - Collect the goal pairs and held-out segments with the collector, then name the files under
   `goals` and `heldout`. The yaml's `recipe` sets the play, e.g. `{warmup: 50, pair_steps: 25}`.
   Per stage, from seeded random rests (every object at a random pose 20 px inside the walls,
@@ -401,12 +416,12 @@ oracle_short_goals: square.oracle_short.goals.json  # the same, reached within 2
   marker, the agent beside it (15 to 40 px from its footprint) and behind it as the marker
   sees it (within 60°); the goal has the block within 10 px of where the teleport lands it,
   turned at most 10°, the agent beside it. There the oracle plays each pair it reached again
-  without the teleport, on 3 CEM seeds: the pair's tag is `teleport: true` when none reaches
-  it, and a teleport pair is kept only then. A kind's pairs are tried in parts of 50, each from
-  its own seed stream and kept on disk, so `--kind <k>` plays one kind as a job of its own (in
-  parallel, or carried on by a second job; `--parts <first> <end>` plays a span of its parts,
-  for a kind the oracle seldom reaches), and the run without it plays what is missing and
-  writes the files.
+  without the teleport, on 3 CEM seeds, for 16 replans (80 env steps) in both sets: the pair's
+  tag is `teleport: true` when none reaches it, and a teleport pair is kept only then. A kind's
+  pairs are tried in parts of 50, each from its own seed stream and kept on disk, so
+  `--kind <k>` plays one kind as a job of its own (in parallel, or carried on by a second job;
+  `--parts <first> <end>` plays a span of its parts, for a kind the oracle seldom reaches), and
+  the run without it plays what is missing and writes the files.
   `oracle_short` puts the goal one planning horizon away (25 env steps, CEM's horizon), as
   DINO-WM's and AdaJEPA's goals and the contact goals are; the long set's pairs take the oracle
   a median of 35 env steps. It is the long set with three changes: a pair is kept when the
@@ -414,11 +429,16 @@ oracle_short_goals: square.oracle_short.goals.json  # the same, reached within 2
   footprint of an object the pair moves and within 60° of straight behind its push, at the
   start (the start footprint) and at the goal (the goal footprint); and no pair moves two
   objects, the pairs split evenly over the objects (square_circle: 75 the square, 75 the
-  circle). The shift, the turn and the teleport pairs' recipe are the long set's.
+  circle). The shift, the turn and the teleport pairs' recipe are the long set's. A short
+  pair is one the oracle reached once within 25 env steps, not every time: square_teleport's
+  101 reached ordinary pairs, played again on 3 other CEM seeds in the world without its
+  teleport, are reached that soon 43, 49 and 49 times (the summary's
+  `reached_without_teleport_within_replans`, over every reached pair of the parts read, kept
+  or not; `reached_without_teleport` is the same within 80 env steps: 100, 100, 101).
   In a world with a rotated control (square_rotated_control), each kind splits over the halves,
   left and right of its x (square_rotated_control: 75 and 75, kinds 0 and 1): a pair is drawn
   again until the agent and each moved object lie on its half's side at both ends, the objects
-  40 px or more from x, so the turn is off or on for the whole pair.
+  40 px or more from x, so the turn is off, or on, at both ends; the path between may cross x.
 
   ```bash
   python -m online.collect_oracle_goals <name> --set oracle_long|oracle_short \

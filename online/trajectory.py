@@ -350,10 +350,11 @@ def probe_row(step, every, rows):
 
 
 def latent_columns(z, prefix="z"):
-    """The columns of frames encoded alone (encode_obs's z: visual (n, 1, 1, E), proprio (n, 1,
-    P)): <prefix>_visual (n, E) and <prefix>_proprio (n, P), float16. Raises unless each frame
-    is one visual token."""
-    return {f"{prefix}_visual": rearrange(z["visual"], "n 1 1 e -> n e").half().cpu().numpy(),
+    """The columns of frames encoded alone (encode_obs's z: visual (n, 1, patches, E), proprio (n, 1,
+    P)): <prefix>_visual (n, E) and <prefix>_proprio (n, P), float16. Store the patch mean
+    for DINO diagnostics only."""
+    visual = z["visual"].mean(dim=2)
+    return {f"{prefix}_visual": rearrange(visual, "n 1 e -> n e").half().cpu().numpy(),
             f"{prefix}_proprio": rearrange(z["proprio"], "n 1 p -> n p").half().cpu().numpy()}
 
 

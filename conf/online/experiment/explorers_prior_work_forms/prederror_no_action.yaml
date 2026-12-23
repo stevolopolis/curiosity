@@ -1,0 +1,6 @@
+# @package _global_
+# prederror_no_action: the head reads z_{t+1} alone, the error of the transition that arrived there.
+defaults:
+  - /experiment/explorers_prior_work_forms/base
+  - override /policy: prederror_no_action
+  - _self_

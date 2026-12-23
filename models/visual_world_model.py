@@ -177,7 +177,7 @@ class VWorldModel(nn.Module):
         b = visual.shape[0]
         visual = rearrange(visual, "b t ... -> (b t) ...")
         visual = self.encoder_transform(visual)
-        visual_embs = self.encoder.forward(visual)
+        visual_embs = self.encoder(visual)
         visual_embs = rearrange(visual_embs, "(b t) p d -> b t p d", b=b)
 
         proprio = obs['proprio']

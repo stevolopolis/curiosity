@@ -1,5 +1,5 @@
 """Readouts of runs and evals from their logs: online/trajectory.py's npz files, read through its
-load and load_steps. Two groups, a subcommand each.
+load and load_steps. Five groups, a subcommand each.
 
 1. figure: the environment suite's figure, `<out>.png`: a column per environment, a curve per
    policy against the step, in six rows:
@@ -8,13 +8,13 @@ load and load_steps. Two groups, a subcommand each.
       segments: heldout/step<k>.npz's mean of the stage (online/trajectory.py's heldout_means:
       the mean over the segments of each one's mean over its rows; a file converted from an old
       heldout.jsonl, its stage_z_visual_loss), from the held-out file the runs' config names
-      (`environment.heldout`, above the panel);
+      (`environment.heldout`);
    3. and 4. the agent's movement per env step, in pixels: per window, the mean and the std
       (ddof=0) of ‖Δ(x, y)‖, the distance the agent moves in an env step, from the rows' states
       (state[:2]; a row holds the state before its first action, then one per env step), never
       the commanded actions, which the env's PD control covers only in part;
    5. and 6. the agent's contact ratio with object 1 and with object 2 (the objects as the
-      environment lists them, named above the panels): per window, the fraction of its env
+      environment lists them, named in the panels' titles): per window, the fraction of its env
       steps in which the agent touches the object. An env step touches object k when the row's
       contacts[e, 0, k] is not NaN: pymunk reported a contact point between the agent and
       object k in one of the step's physics substeps. One object leaves row 6 blank.
@@ -27,6 +27,12 @@ load and load_steps. Two groups, a subcommand each.
    checkpoint at the change scores the new one. The suite's changes (e.g. 2500, 5000, 7500 of
    10,000 steps) fall on window ends, so no window plays two stages. Each curve's last value is
    labelled at its end, in row 1 with its seed count n, e.g. 54 (n=3).
+
+   The figure's title, top left, is Exploration runs; with the success row alone (a caller's
+   METRICS), MPC success, then the evals' goal set if they name one (success/config.yaml's
+   goal_set): MPC success, oracle-short goals. A column's title is its environment, less a
+   trailing goal count " (k of n)". A panel's title is its row's (TITLES), a contact
+   row's by its object's shape (Square contact).
 
    Several dirs of one <policy>:<env> are seeds of one curve: the line is their mean, in a band
    from their min to their max (light, in the curve's colour; none for one seed), at each point
@@ -44,7 +50,21 @@ load and load_steps. Two groups, a subcommand each.
    <parent>_<variant> (e.g. novelty_kth), takes its parent's, dashed. Curves draw lines
    alone, save a stage's lone point, which a small marker keeps visible, hollow for a
    refinement. Columns and curves follow the arguments' order; one legend below the panels names
-   them all, as lines.
+   them all, as lines. Each panel also names its policy families in a compact legend: an entry
+   per family drawn in it, its policies' parents' first word (prederror for prederror_plan20_do5,
+   disagree for disagree_ensemble_p2e_lr), a line in the family's base colour: its word's first
+   ORDER slot's, of which a caller's variants may draw shades (the long-plan's). A policy drawn in
+   another hue (a hybrid, e.g. prior-work's novelty_prederror in pink beside novelty_urlb's
+   yellow) keeps an entry of its own: its parent, in its colour. The legend takes the columns
+   and the spot, over steps 0 to the last, that fit the panel and cover the fewest of its marks
+   (its curves' points and lines, bands, levels and texts), the fewest rows on a tie.
+
+   --split <policy>,<policy>,... (repeatable) splits rows 3-6 into groups of policies: for k
+   splits, each of those rows draws as k panels, 1/k of its height each, a split's policies
+   alone in each, on the y-range of all; rows 1-2 keep every policy. Each policy drawn sits in
+   exactly one split; a split may name a policy an environment lacks. A row's y-label, and
+   the one-object note, span its panels. A split's panel title adds its group: the first
+   split's standard arms, the others' variants (Movement mean, variants).
 
 2. video: one run's or one eval's video (a policy in an environment), a frame per env step,
    --scale times the full size. The input is a run dir (its trajectory/) or an eval's success
@@ -81,24 +101,112 @@ load and load_steps. Two groups, a subcommand each.
      configured steps (its config's steps), drawn from the run's start up to the frame's state
      alone, so parts rendered apart join into one video; --chart distance (evals),
      the distance to the goal over the goal's slot: the agent's and each object's (x, y), px, on
-     one plot, and each object's angle but a circle's, degrees, shortest arc, on another, its
-     range the goal's angles, min to max, padded; where the eval holds goal_latent_dist, the
-     latent distance to the goal per state on a third, log y over whole decades;
+     one plot, and each object's angle, degrees, on another: the shortest arc, folded by the
+     object's rotational symmetry (SYMMETRY: a square looks the same every 90 deg, so its arc
+     folds to 0-45; a square grown on keeps its arc), a circle's raw and dashed, as the env does
+     not score it; y from 0 to 45 with folded squares alone, else to 180; where the eval holds
+     goal_latent_dist, the latent distance to the goal per state on a third, log y over whole
+     decades;
    - a legend, stacked to the chart's width.
    The output is an MP4 (H.264, CRF 28 or --crf, yuv420p), FPS frames a second. --part <k>/<n>
    writes the k-th of n near-equal frame ranges alone, for parallel jobs; ffmpeg's concat demuxer
    joins the parts' MP4s.
 
+3. pathstats: how each policy moves the agent and the objects, `<out .png>` ("Path
+   statistics"): the policies given, in one environment, a curve per policy against the loop
+   step, a point per window of PATH_WINDOW (1,000) loop steps (5,000 env steps) at the window's
+   last step, from the trajectory's rows (states, contacts, put_backs). A panel per metric, a
+   row per kind:
+   1. per object, the agent's contact: the % of the window's env steps in which it touches the
+      object (contacts[e, 0, k] not NaN, as the suite figure's contact rows); in a world with a
+      teleport, the teleports: the env steps in which an object moves more than JUMP (200) px
+      (the teleport's marker to its `to` is 448 px); per pair of objects, their touches: the env
+      steps in which their contact starts (contacts[e, i, j] not NaN, NaN the env step before;
+      the run's first env step has none before it);
+   2. per object and the agent, its path, px: the sum of its centre's moves over the window's
+      env steps, each less the shift put_back gave it in that step (put_backs; the agent has
+      none), a teleport's env steps left out (the agent's too: a teleport moves it by the
+      block's vector);
+   3. per object and the agent, its coverage, cumulative: the % of the CELLS x CELLS (40 x 40)
+      cells over the arena (the walls' inner faces, WALLS) that its centre has been in, at any
+      state from the run's first to the window's last. A centre stays its body's half-width
+      from the walls, so no curve reaches 100.
+   Several dirs of a policy are its seeds: the curve is their mean, in a band of ±1 std (ddof=1;
+   none for one seed). A policy keeps the suite figure's colour (ORDER; a refinement dashed),
+   each panel names its families as the suite figure's do, and the legend below names each
+   policy with its seeds' count, n. <out>.json, beside the png, holds the values drawn: per
+   metric its title and y label; per policy, x, n, the seeds and runs, and per metric the mean,
+   the std and each seed's values. The runs share their environment, run length and saved
+   windows; their world has no curriculum.
+4. results: one checkpoint's eval results per environment, from the evals' rows
+   (`<policy>:<env>=<success npz>`; several of one policy are its seeds, pooled), to
+   <out>/<env>/: an episode's end state is its last row's last state, where the eval stopped (at
+   its success, else after its last replan); the success check (eval_state, by its symmetric
+   rule) passes it iff, per object, the 4-D norm of the agent's and the object's (x, y) to the
+   goal is < 20 px and the object's angle error, folded by its symmetry, < 20 deg; a circle's
+   angle is free. The fold is the video's (_fold, _period): a square's shortest arc to 0-45 deg;
+   a grown square's (square_growing's past stage 0) stays the arc. An object goes by its shape.
+   1. failure_causes.png, "Failure causes": per policy, the share of its failed episodes that
+      fail each test: each object's position >= 20 px, each counted angle >= 20 deg (folded, as
+      the check takes it) and the agent's position >= 20 px, alone; they overlap, not stacked.
+      The caption gives the failures of a 4-D norm alone (none of the tests, an object's 4-D norm
+      >= 20 px).
+   2. end_distance.png, "End-state errors": per policy, a dot per episode at its end state in a
+      column per test, jittered: each object's and the agent's position error, px, log from
+      0.1 px to the errors' top whole decade, on the left axis (an error below 0.1 px, e.g. 0 px
+      for an object whose goal is its start, on the axis' floor, counted in the caption); each
+      counted angle's error, folded, deg, on the right (its column shaded); green if the eval
+      counts the episode a success, gray if not; solid, each column's mean over all its
+      episodes, succeeded and failed; dashed, the tolerances, 20 px and 20 deg.
+   3. end_latent.png, "End-state latent distance": a strip per policy, a dot per episode,
+      jittered: its goal_latent_dist at its end state, log (the planner's objective between the
+      state's and the goal's latents: visual MSE + proprio MSE); green and gray as in 2; solid,
+      the strip's mean over all its episodes. Evals without goal_latent_dist are left out, a
+      policy without any named in the caption.
+   `pending:<env>=<note>` adds a note to the env's captions, e.g. the seeds still to come. An
+   eval whose end states the check above does not pass exactly as the eval did is refused, as
+   is one of a world with no angle the check counts (a lone circle).
+5. scoremap: how well an explorer's world model predicts what it tracks, `<out .png>`: every
+   arm given in one environment ("Score-map accuracy"), two panels, each 5 times as wide as
+   tall, one above the other against the loop step, from each probe row's cem_score_map (pred:
+   the score the model predicts for the held-action plan ending in each cell) and
+   cem_score_map_true (true: the same plans run in env copies, scored on the real frames),
+   paired by row as online/trajectory.py indexes them, before #105 or after:
+   1. top, log y ("Score-map gap"): the mean, over the cells where both maps are finite, of
+      |pred - true| / T, T the run's exploration CEM horizon (cem.yaml), the model steps each
+      map sums its score over: a score per model step, in each family's own units;
+   2. below, linear y ("Best-cell distance"), px: between the centres of pred's and true's best
+      cells (each map's np.nanargmax, as the score-map videos' white square), a cell 512 / 40 =
+      12.8 px.
+   Per run, the mean over each probe window's rows (the probe.rows of every probe.every loop
+   steps), at the window's last loop step; per arm, its seeds' mean in a band of ±1 std (ddof=1;
+   none for one seed), on the log axis clipped below at the axis' floor (the decade under the
+   lowest mean). An arm keeps one style in every scoremap figure (ARM_STYLES): its family's hue,
+   the suite figure's colour of the family's policy (FAMILY_HUES), the family's standard arm in
+   it and each variant in a lighter or darker shade, with a line and marker of its own. The
+   legend below gives a column per family. <out>.json, beside the png, holds the values drawn:
+   per arm, x, n, the seeds and runs, and per metric the mean, the std and each seed's window
+   means.
+
 usage (repo root, ts env):
   python analysis/readout.py figure <out> [<policy>:<env>=<run dir> ...]
       [released:<env>=<dir> ...] [oracle:<env>=<dir> ...] [pending:<env>=<note> ...]
+      [--split <policy>,<policy>,... ...]
   python analysis/readout.py video <out .mp4> <run dir | success .npz>[=<title>]
       [--goal] [--cem] [--chart contact|distance] [--steps <first>-<last>]
       [--window <loop steps>] [--scale <x>] [--crf <n>] [--part <k>/<n>]
+  python analysis/readout.py pathstats <out .png> <policy>=<run dir> ...
+  python analysis/readout.py results <out dir> <policy>:<env>=<success npz> ...
+      [pending:<env>=<note> ...]
+  python analysis/readout.py scoremap <out .png> <arm>:<env>=<run dir> ...
 """
 
 import argparse
+import json
+import re
 import sys
+import textwrap
+from itertools import combinations
 from pathlib import Path
 
 import cv2
@@ -109,15 +217,19 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
-from matplotlib import ticker  # noqa: E402
+from matplotlib import colors, ticker  # noqa: E402
+from matplotlib.collections import PolyCollection  # noqa: E402
+from matplotlib.legend import Legend  # noqa: E402
+from matplotlib.transforms import Bbox  # noqa: E402
 from omegaconf import OmegaConf  # noqa: E402
 from scipy.stats import rankdata  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the repo root, for env and online
 import env  # noqa: E402,F401  registers the gym ids
 from env.pusht import pusht_env  # noqa: E402
-from online.environment import AGENT_RADIUS, ENV_DIR, block_polygons, stage, stage_world  # noqa
-from online.trajectory import heldout_means, load, load_steps  # noqa: E402
+from online.environment import (AGENT_RADIUS, ENV_DIR, WALLS, block_polygons, stage,  # noqa
+                                stage_world)
+from online.trajectory import SCORE_MAP_CELLS, heldout_means, load, load_steps  # noqa: E402
 
 ORDER = ["contact", "prederror", "disagree", "novelty", "goal",
          "empowerment", "random"]  # a policy's colour: CATEGORICAL at its index, in every figure
@@ -130,12 +242,44 @@ METRICS = {"success": "MPC success\n(successes of {n} eval goals)",
            "movement_std": "agent movement per env step, std\n(pixels, ‖Δ(x, y)‖)",
            "contact1": "contact ratio, object 1\n(env steps touching it, per window)",
            "contact2": "contact ratio, object 2\n(env steps touching it, per window)"}
+TITLES = {"success": "MPC success", "heldout": "Held-out prediction error",
+          "movement_mean": "Movement mean", "movement_std": "Movement std",
+          "contact1": "{} contact", "contact2": "{} contact"}  # a panel's, by its row
 FORMATS = {"success": "{:.0f}", "heldout": "{:.3g}", "movement_mean": "{:.1f}",
            "movement_std": "{:.1f}", "contact1": "{:.2f}", "contact2": "{:.2f}"}
 LEVELS = {"released": ("released model (step 0)", dict(color=MUTED_HEX, lw=0.75, ls=(0, (1, 2)))),
           "oracle": ("oracle: the eval's MPC with the simulator as the model",
                      dict(color=INK_HEX, lw=0.6, ls=(0, (5, 3))))}  # a level's label, style
 WINDOW = 100  # loop steps per point of the movement and contact rows
+SPLIT = ("movement_mean", "movement_std", "contact1", "contact2")  # the rows --split divides
+FAMILY = dict(fontsize=6.5, handlelength=1.2, handletextpad=0.4, labelspacing=0.2,
+              columnspacing=0.9, borderpad=0.3, borderaxespad=0, frameon=False,
+              labelcolor=INK_HEX)  # a panel's family legend
+SPOT = 4  # pt between a family legend's candidate spots
+HUE = 10 / 360  # the most a family's shades stray from its base's hue (long-plan's: < 4 deg)
+PATH_WINDOW = 1000  # loop steps per point of pathstats' curves
+JUMP = 200  # px: an object moving farther in one env step was teleported (marker to `to`: 448)
+CELLS = 40  # pathstats' coverage grid: cells per side of the arena (WALLS)
+FAMILY_HUES = {"prederror": "prederror", "disagree": "disagree_ensemble",
+               "novelty": "novelty"}  # scoremap's families: the ORDER policy giving each its hue
+ARM_STYLES = {  # scoremap's arms: family, shade (< 0 darker, > 0 lighter), line, marker
+    "prederror": ("prederror", 0, "-", "o"),
+    "prederror_no_action": ("prederror", -0.3, "-", "s"),
+    "prederror_recent_mix": ("prederror", 0.25, "--", "^"),
+    "prederror_no_action_recent_mix": ("prederror", -0.6, "--", "v"),
+    "prederror_plan20_do5": ("prederror", 0.45, ":", "D"),
+    "prederror_plan20_do20": ("prederror", -0.45, ":", "X"),
+    "disagree_ensemble_p2e_lr": ("disagree", 0, "-", "o"),
+    "disagree_ensemble": ("disagree", 0, "--", "s"),
+    "disagree_ensemble_p2e_lr_plan20_do5": ("disagree", 0.45, ":", "D"),
+    "disagree_ensemble_p2e_lr_plan20_do20": ("disagree", -0.45, ":", "X"),
+    "novelty_urlb": ("novelty", 0, "-", "P"),
+    "novelty_prederror": ("novelty", 0.35, "-.", "d"),
+    "novelty_disagree": ("novelty", -0.45, "-.", "*")}
+MAP_METRICS = {  # scoremap's panels: title, y label
+    "gap": ("Score-map gap",
+            "score-map gap\nper model step, log\n(mean over cells of\n|pred − true| / T)"),
+    "distance": ("Best-cell distance", "best-cell\ndistance, px\n(pred's best cell\nto true's)")}
 
 FPS, CRF = 25, 28  # frames a second; the MP4's default quality (--crf)
 SIZE = 320  # px, a panel's side and a chart's width
@@ -148,11 +292,18 @@ INK, MUTED, HALO, ORANGE = (11, 11, 11), (82, 81, 78), (255, 255, 255), (235, 10
 GREEN, RED, BORDER = (0, 160, 60), (220, 30, 30), 4  # the reached goal's, a kick's border; px
 BADGE = 4, 20  # px, the success badge's margin from the frame's top right, its side
 LINES = {"agent": "#2a78d6", 0: "#e34948", 1: "#6250d6"}  # the distance lines, by object
+SYMMETRY = {"square": 90}  # deg, a shape's rotational symmetry period; others 360: the raw arc
 RAMP = np.array([[253, 226, 207], [248, 172, 128], [244, 114, 48], [196, 74, 14],
                  [122, 40, 4]], np.float64)  # the candidates' one-hue ramp, light to dark (RGB)
 LINE_OPACITY = 0.25  # a candidate path's opacity, a 1-px AA line
+DASH = 5, 9  # px, a dashed chart line's dash and gap, before its 2-px width's round caps
 KICK_STEPS = 25  # env steps a kick's border shows
 NO_CALL = "no CEM call yet: executed path"
+
+TOL = 20  # px and deg: the success check's position and angle tolerances (eval_state)
+FLOOR = 0.1  # px, end_distance's position axis floor; smaller errors drawn on it
+SUCCEEDED, FAILED = "#00a03c", MUTED_HEX  # an episode's dot, by the eval's success
+ANGLES = {0: "#eda100", 1: "#1baf7a"}  # an angle test's bar, by object; a position's: LINES
 
 
 def curves(run_dir):
@@ -238,15 +389,19 @@ def _style(ax, steps):
         ax.spines[side].set_color(AXIS)
 
 
-def _panel(ax, metric, runs, levels, cfg):
+def _panel(ax, metric, runs, levels, cfg, group=None):
     """One environment's panel of one row: its policies' curves, (policy, _seeds' curve, seeds),
-    and the levels per stage ({"released"|"oracle": {stage: value}}), their values in a legend
-    above it. Returns each curve's end, (step, value, label, colour)."""
+    those in group alone if given (a --split), on the y-range of all, and the levels per stage
+    ({"released"|"oracle": {stage: value}}), their values in a legend above it. Returns each
+    drawn curve's end, (step, value, label, colour), and the families drawn, {(label, colour):
+    None} (_family), in drawing order."""
     steps = cfg.steps
     changes = [(c.at * steps, c.change) for c in cfg.environment.curriculum]
     bounds = [0] + [at for at, _ in changes] + [steps]
-    ends = []
+    ends, families = [], {}
     for policy, points, n in runs:
+        if group is not None and policy not in group:  # skip another split's policy
+            continue
         color, child = CATEGORICAL[ORDER.index(_parent(policy))], policy not in ORDER
         segments = sorted(points[metric].items())
         for i, (s, (x, y, lo, hi)) in enumerate(segments):  # a line per stage
@@ -257,6 +412,7 @@ def _panel(ax, metric, runs, levels, cfg):
             if n > 1:  # shade the seeds' min to max
                 ax.fill_between(x, lo, hi, color=color, alpha=0.15, lw=0, zorder=1)
         if segments:
+            families[_family(policy, color)] = None
             x, y = segments[-1][1][0][-1], segments[-1][1][1][-1]
             text = FORMATS[metric].format(y) + (f" (n={n})" if metric == "success" else "")
             ends.append((x, y, text, color))
@@ -291,13 +447,25 @@ def _panel(ax, metric, runs, levels, cfg):
     else:  # a fraction of env steps
         ax.set_ylim(0, 1.1)
         ax.yaxis.set_major_locator(ticker.MultipleLocator(0.25))
-    return ends
+    return ends, families
 
 
 def _parent(policy):
     """The policy's ORDER entry: itself, or a refinement's (<parent>_<variant>) parent, the name
     before its first "_"."""
     return policy if policy in ORDER else policy.split("_", 1)[0]
+
+
+def _family(policy, color):
+    """A policy's entry in its panel's family legend, (label, colour): its parent's first word in
+    that word's base colour (its first ORDER slot's), or, drawn in color of another hue (HUE), its
+    parent in color."""
+    word = _parent(policy).split("_")[0]
+    base = next(c for p, c in zip(ORDER, CATEGORICAL) if p.split("_")[0] == word)
+    hue, base_hue = (colors.rgb_to_hsv(colors.to_rgb(c))[0] for c in (color, base))
+    if abs((hue - base_hue + 0.5) % 1 - 0.5) <= HUE:  # a shade of the base
+        return word, base
+    return _parent(policy), color
 
 
 def _seeds(seeds):
@@ -332,6 +500,47 @@ def _label_ends(ax, ends):
                     in_layout=False)
 
 
+def _family_legend(ax, families, steps):
+    """A compact legend of the panel's families ({(label, colour): None}, _family): a line of
+    each colour beside its label; in the columns and at the spot over steps 0 to steps that fit
+    the panel and cover the fewest of its marks, the fewest rows on a tie (a legend that fits
+    nowhere: the least covering). Lay the figure out first: it places the legend in pixels."""
+    if not families:
+        return
+    handles = [plt.Line2D([], [], color=c, lw=1.5) for _, c in families]
+    labels = [label for label, _ in families]
+    renderer = ax.figure.canvas.get_renderer()
+    lines = [a.get_transform().transform_path(a.get_path()) for a in ax.lines]
+    shapes = [(c.get_transform().transform_path(p), isinstance(c, PolyCollection))
+              for c in ax.collections for p in c.get_paths()]  # the bands (filled), the levels
+    texts = [t.get_window_extent(renderer) for t in ax.texts]  # the end labels, the changes
+    (x0, _), (x1, _) = ax.transData.transform([(0, 0), (steps, 0)])
+    area = Bbox.from_extents(x0, ax.bbox.y0, x1, ax.bbox.y1).padded(-2 * ax.figure.dpi / 72)
+    gap, best = SPOT * ax.figure.dpi / 72, None
+    for ncol in range(1, len(labels) + 1):  # fewer columns first: balanced rows on a tie
+        legend = Legend(ax, handles, labels, ncol=ncol, loc="upper left", **FAMILY)
+        w, h = legend.get_window_extent(renderer).size
+        if ncol > 1 and w > area.width:  # stop past the steps' width
+            break
+        fits = w <= area.width and h <= area.height
+        ys = np.linspace(area.y1 - h, area.y0, int(max(area.height - h, 0) // gap) + 1)
+        xs = np.linspace(area.x0, area.x1 - w, int(max(area.width - w, 0) // gap) + 1)
+        for y in ys:  # top first, then left first
+            for x in xs:
+                box = Bbox.from_bounds(x, y, w, h)
+                covered = (sum(box.count_contains(p.vertices) + p.intersects_bbox(box, False)
+                               for p in lines)
+                           + sum(p.intersects_bbox(box, filled) for p, filled in shapes)
+                           + sum(box.overlaps(t) for t in texts))
+                key = not fits, covered, -(-len(labels) // ncol)  # then the marks, the rows
+                if best is None or key < best[0]:
+                    best = key, legend, ax.transAxes.inverted().transform((x, y + h))
+    _, legend, corner = best
+    legend.set_bbox_to_anchor(corner, ax.transAxes)
+    legend.set_in_layout(False)
+    ax.add_artist(legend)
+
+
 def _objects(cfg, k):
     """Object k's shapes over the stages, in order, e.g. "circle → triangle"."""
     n_stages = len(cfg.environment.curriculum) + 1
@@ -339,11 +548,23 @@ def _objects(cfg, k):
     return " → ".join(dict.fromkeys(shapes))
 
 
+def _figure_args(argv):
+    p = argparse.ArgumentParser(prog="readout.py figure <out>",
+                                description="The environment suite's figure; see the docstring.")
+    p.add_argument("args", nargs="*", metavar="<kind>:<env>=<value>",
+                   help="a policy's run dir, or released, oracle or pending")
+    p.add_argument("--split", action="append", type=lambda s: s.split(","),
+                   metavar="<policy>,<policy>,...",
+                   help="rows 3-6 draw a panel of these policies alone; one --split per group")
+    return p.parse_intermixed_args(argv)
+
+
 def figure(out, args):
-    """The suite figure of the arguments (<kind>:<env>=<value>, see the docstring) to
-    <out>.png."""
-    envs, ns = {}, set()
-    for arg in args:
+    """The suite figure of the arguments (<kind>:<env>=<value> and --split, see the docstring)
+    to <out>.png."""
+    a = _figure_args(args)
+    envs, ns, goals, splits = {}, set(), set(), a.split
+    for arg in a.args:
         key, _, value = arg.partition("=")
         kind, _, name = key.partition(":")
         entry = envs.setdefault(name, {"runs": {}, "levels": {"success": {}, "heldout": {}},
@@ -369,14 +590,27 @@ def figure(out, args):
         assert cfg.environment.get("heldout") == entry["cfg"].environment.get("heldout"), (
             f"{value}: another held-out file than {name}'s first dir")
         ns |= {len(t["success"]) for t in load_steps(Path(value) / "success").values()}
+        if (Path(value) / "success" / "config.yaml").is_file():  # read the evals' goal set
+            goals.add(OmegaConf.load(Path(value) / "success" / "config.yaml").get("goal_set"))
     assert len(ns) == 1, f"the success files and oracles score different numbers of goals: {ns}"
     (n,) = ns
-    fig, axes = plt.subplots(len(METRICS), len(envs), figsize=(4.6 * len(envs), 3 * len(METRICS)),
-                             squeeze=False, layout="constrained")
+    for policy in {p for entry in envs.values() for p in entry["runs"]} if splits else ():
+        k = sum(policy in group for group in splits)
+        assert k == 1, f"{policy}: in {k} --split groups; each policy drawn goes in one"
+    rows = [(m, group) for m in METRICS for group in (splits if splits and m in SPLIT else [None])]
+    heights = [1 if m in SPLIT else len(splits) for m, _ in rows] if splits else None
+    fig, axes = plt.subplots(len(rows), len(envs), figsize=(4.6 * len(envs), 3 * len(METRICS)),
+                             squeeze=False, layout="constrained",
+                             gridspec_kw={"height_ratios": heights})
     fig.set_facecolor(SURFACE)
-    ylabels, ends = {}, []  # each row's first drawn panel; each panel's curve ends
+    ylabels, ends, spans = {}, [], []  # a row's panels in its first column; curve ends; texts
+    heading = "Exploration runs" if len(METRICS) > 1 else ", ".join(  # name a success row's goals
+        [TITLES["success"]] + [f"{g.replace('_', '-')} goals" for g in sorted(goals - {None})])
+    fig.suptitle(heading, x=0, ha="left", color=INK_HEX, fontsize=12)
     for col, (name, entry) in zip(axes.T, envs.items()):
-        col[0].set_title(name, color=INK_HEX, fontsize=10, loc="left", pad=16)
+        column = re.sub(r" \(\d+ of \d+\)$", "", name)  # drop a trailing goal count
+        col[0].set_title(name if entry["note"] is None else column, color=INK_HEX, fontsize=10,
+                         loc="left", pad=16)  # keep the full name while _panel wrappers read it
         if entry["note"] is not None:  # nothing to draw yet
             for ax in col:
                 ax.set_axis_off()
@@ -387,28 +621,37 @@ def figure(out, args):
         assert cfg is not None, f"{name}: no run or released dir to draw on"
         n_objects = len(cfg.environment.setup.objects)
         runs = [(p, _seeds(seeds), len(seeds)) for p, seeds in entry["runs"].items()]
-        for ax, metric in zip(col, METRICS):
+        panels = {m: [a for a, r in zip(col, rows) if r[0] == m] for m in METRICS}  # group by row
+        for ax, (metric, group) in zip(col, rows):
+            first = ax is panels[metric][0]  # mark a row's first panel: its title, its note
             if metric == "contact2" and n_objects < 2:
                 ax.set_axis_off()
-                ax.text(0.5, 0.5, "one object: no object 2", transform=ax.transAxes,
-                        ha="center", va="center", fontsize=9, color=MUTED_HEX)
+                if first:
+                    note = ax.text(0.5, 0.5, "one object: no object 2", transform=ax.transAxes,
+                                   ha="center", va="center", fontsize=9, color=MUTED_HEX)
+                    spans.append((note, panels[metric]))
                 continue
             levels = {"released": entry["levels"][metric]} if metric in entry["levels"] else {}
             if metric == "success":
                 levels["oracle"] = entry["oracle"]
-            ends.append((ax, metric, _panel(ax, metric, runs, levels, cfg)))
-            if metric == "heldout" and cfg.environment.get("heldout"):
-                ax.set_title(f"on {cfg.environment.heldout}", color=MUTED_HEX, fontsize=7.5,
-                             loc="left", pad=16)
-            elif metric.startswith("contact"):
-                k = int(metric[-1])  # the object's number
-                ax.set_title(f"object {k}: {_objects(cfg, k - 1)}", color=MUTED_HEX,
-                             fontsize=7.5, loc="left", pad=4)
-            ylabels.setdefault(metric, ax)
+            ends.append((ax, cfg.steps, *_panel(ax, metric, runs, levels, cfg, group)))
+            text = TITLES[metric]
+            if metric.startswith("contact"):  # name the object by its shape, capitalized
+                shape = _objects(cfg, int(metric[-1]) - 1)
+                text = text.format(shape[:1].upper() + shape[1:])
+            if group is not None:  # add a split's group
+                text += ", standard arms" if group == splits[0] else ", variants"
+            head = ax.set_title(text, color=INK_HEX, fontsize=9, loc="left",
+                                pad=16 if ax.get_legend() else 4)  # clear the levels' legend
+            if ax is col[0]:  # put the column's title above its top panel's
+                ax.annotate(column, (0, 1), xycoords=head, xytext=(0, 4),
+                            textcoords="offset points", color=INK_HEX, fontsize=10)
+            ylabels.setdefault(metric, panels[metric])
             bottom = ax
         bottom.set_xlabel("step", color=MUTED_HEX, fontsize=9)
-    for metric, ax in ylabels.items():
-        ax.set_ylabel(METRICS[metric].format(n=n), color=INK_HEX, fontsize=9)
+    for metric, axs in ylabels.items():
+        axs[0].set_ylabel(METRICS[metric].format(n=n), color=INK_HEX, fontsize=9)
+        spans.append((axs[0].yaxis.label, axs))
     legend = {}  # one shared legend below the panels, each label once
     for ax in axes.flat:
         legend |= dict(zip(*ax.get_legend_handles_labels()[::-1]))
@@ -417,12 +660,158 @@ def figure(out, args):
                         labelcolor=INK_HEX)
     for line in shared.get_lines():  # lines alone, a lone point's marker left out
         line.set_marker("None")
-    fig.draw_without_rendering()  # lay the panels out, then place the end labels in points
-    for ax, metric, curve_ends in ends:
+    fig.draw_without_rendering()  # lay the panels out, then place the end labels, legends
+    if splits:  # keep this layout: the texts moved below would push the panels apart
+        fig.set_constrained_layout(False)
+    for ax, steps, curve_ends, families in ends:
         _label_ends(ax, curve_ends)
+        _family_legend(ax, families, steps)
+    for text, axs in spans:
+        if len(axs) > 1:  # centre a split row's y-label and note on its panels
+            top, low = axs[0].get_position(), axs[-1].get_position()
+            text.set_y(((top.y1 + low.y0) / 2 - top.y0) / top.height)
     fig.savefig(f"{out}.png", dpi=130, bbox_inches="tight")
     plt.close(fig)
     print(f"wrote {out}.png")
+
+
+def _path_stats(run_dir):
+    """A run's path statistics (pathstats) per window of PATH_WINDOW loop steps it has saved in
+    full: the windows' last loop steps (windows,), and {metric: (windows,)}, keyed as
+    _path_panels keys them."""
+    run_dir = Path(run_dir)
+    setup = OmegaConf.load(run_dir / ".hydra" / "config.yaml").environment.setup
+    t = load(run_dir)
+    n, fs = len(setup.objects), t["actions"].shape[1]
+    assert t["step"].tolist() == list(range(1, len(t["step"]) + 1)), run_dir
+    w = len(t["step"]) // PATH_WINDOW  # the windows saved in full
+    assert w, f"{run_dir}: no whole window of {PATH_WINDOW} loop steps saved"
+    rows = w * PATH_WINDOW
+    st = t["states"][:rows].astype(np.float64)  # (rows, fs + 1, D): agent xy, x, y, angle a block
+    assert np.array_equal(st[:-1, -1], st[1:, 0]), f"{run_dir}: rows that do not join up"
+    xy = np.stack([st[..., :2], *(st[..., 3 * k - 1 : 3 * k + 1] for k in range(1, n + 1))], 2)
+    shift = np.concatenate([np.zeros((rows, fs, 1, 2)), t["put_backs"][:rows]], 2)  # agent: none
+    move = np.linalg.norm(np.diff(xy, axis=1) - shift, axis=-1).reshape(rows * fs, n + 1)
+    jumped = (move[:, 1:] > JUMP).any(1) & ("teleport" in setup)  # a teleport's env steps
+    touch = ~np.isnan(t["contacts"][:rows, ..., 0]).reshape(rows * fs, n + 2, n + 2)
+    onset = touch & ~np.concatenate([np.zeros_like(touch[:1]), touch[:-1]])  # a contact's start
+    at = np.concatenate([xy[:1, 0], xy[:, 1:].reshape(rows * fs, n + 1, 2)])  # (states, n + 1, 2)
+    cell = np.clip((at - WALLS[0]) // ((WALLS[1] - WALLS[0]) / CELLS), 0, CELLS - 1).astype(int)
+    ends = fs * PATH_WINDOW * np.arange(1, w + 1)  # each window's last state
+    stats = {f"contact{k}": 100 * touch[:, 0, k].reshape(w, -1).mean(1) for k in range(1, n + 1)}
+    if "teleport" in setup:
+        stats["teleports"] = jumped.reshape(w, -1).sum(1)
+    for i, j in combinations(range(1, n + 1), 2):
+        stats[f"touches{i}-{j}"] = onset[:, i, j].reshape(w, -1).sum(1)
+    for e in range(n + 1):  # the agent, then each object
+        stats[f"path{e}"] = np.where(jumped, 0, move[:, e]).reshape(w, -1).sum(1)
+        first = np.unique(cell[:, e, 1] * CELLS + cell[:, e, 0], return_index=True)[1]
+        stats[f"coverage{e}"] = 100 * (first[:, None] <= ends).sum(0) / CELLS**2  # cumulative
+    return PATH_WINDOW * np.arange(1, w + 1), stats
+
+
+def _path_panels(setup):
+    """pathstats' panels of a world's setup, a row per kind, each [(metric, title, y label)]: the
+    contacts, then the teleports and touches; the paths; the coverages (entity 0 the agent, k
+    object k; each object, then the agent)."""
+    names = ["agent", *(o.shape for o in setup.objects)]
+    names = [name[:1].upper() + name[1:] for name in names]
+    per, entities = f"per {PATH_WINDOW:,} steps", [*range(1, len(names)), 0]
+    first = [(f"contact{k}", f"{names[k]} contact", "% of env steps") for k in entities[:-1]]
+    if "teleport" in setup:
+        first.append(("teleports", "Teleports", f"teleports {per}"))
+    first += [(f"touches{i}-{j}", f"{names[i]}-{names[j].lower()} touches",
+               f"contact starts {per}") for i, j in combinations(entities[:-1], 2)]
+    return [first, [(f"path{e}", f"{names[e]} path", f"px {per}") for e in entities],
+            [(f"coverage{e}", f"{names[e]} coverage", f"% of {CELLS} × {CELLS} cells, cumulative")
+             for e in entities]]
+
+
+def pathstats(out, args):
+    """The path statistics figure of the arguments (<policy>=<run dir>, a policy's dirs its
+    seeds; one environment) to out (.png), its values to out's .json."""
+    runs, worlds = {}, {}
+    for arg in args:
+        policy, _, path = arg.partition("=")
+        cfg = OmegaConf.load(Path(path) / ".hydra" / "config.yaml")
+        assert _parent(policy) in ORDER, f"{policy}: add it to ORDER"
+        assert int(cfg.seed) not in runs.get(policy, {}), f"{policy}: two runs of seed {cfg.seed}"
+        runs.setdefault(policy, {})[int(cfg.seed)] = path
+        env = cfg.environment
+        worlds.setdefault((env.name, int(cfg.steps), OmegaConf.to_yaml(env.setup),
+                           OmegaConf.to_yaml(env.curriculum)), cfg)  # key the run's world
+    assert len(worlds) == 1, f"one world, one run length: {[w[:2] for w in worlds]}"
+    (cfg,) = worlds.values()
+    assert not cfg.environment.curriculum, "pathstats: a world without curriculum changes"
+    panels = [p for row in _path_panels(cfg.environment.setup) for p in row]
+    values = {"env": cfg.environment.name, "steps": int(cfg.steps), "window": PATH_WINDOW,
+              "metrics": {m: {"title": title, "ylabel": label} for m, title, label in panels},
+              "policies": {}}
+    x = None  # the first run's windows, every run's
+    for policy, seeds in runs.items():
+        stats = [_path_stats(seeds[s]) for s in sorted(seeds)]
+        x, n = stats[0][0] if x is None else x, len(seeds)
+        assert all(np.array_equal(s[0], x) for s in stats), f"{policy}: runs with other windows"
+        drawn = {"x": x.tolist(), "n": n, "seeds": sorted(seeds),
+                 "runs": [str(seeds[s]) for s in sorted(seeds)]}
+        for metric, _, _ in panels:
+            y = np.array([s[1][metric] for s in stats], np.float64)  # (seeds, windows)
+            drawn[metric] = {"mean": y.mean(0).tolist(),
+                             "std": y.std(0, ddof=1).tolist() if n > 1 else None,
+                             "per_seed": y.tolist()}
+        values["policies"][policy] = drawn
+    fig = _pathstats_figure(values, cfg)
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=130, bbox_inches="tight")
+    plt.close(fig)
+    Path(out).with_suffix(".json").write_text(json.dumps(values, indent=1))
+    print(f"wrote {out} and its .json")
+
+
+def _pathstats_figure(values, cfg):
+    """pathstats' figure of its values: a panel per metric in _path_panels' rows, a curve per
+    policy in its colour (ORDER; a refinement dashed) in a band of ±1 std, each panel's family
+    legend (_family_legend), and a legend below naming each policy with its n."""
+    rows, steps = _path_panels(cfg.environment.setup), int(cfg.steps)
+    cols = max(len(row) for row in rows)
+    fig, axes = plt.subplots(len(rows), cols, figsize=(4.6 * cols, 3 * len(rows)), squeeze=False,
+                             layout="constrained")
+    fig.set_facecolor(SURFACE)
+    fig.suptitle("Path statistics", x=0, ha="left", color=INK_HEX, fontsize=12)
+    drawn = []  # each panel and the families drawn in it
+    for row, axs in zip(rows, axes):
+        for ax in axs[len(row):]:  # blank a row's spare panels
+            ax.set_axis_off()
+        for ax, (metric, title, label) in zip(axs, row):
+            families, top = {}, 1.0
+            for policy, v in values["policies"].items():
+                colour, child = CATEGORICAL[ORDER.index(_parent(policy))], policy not in ORDER
+                x, mean = v["x"], np.array(v[metric]["mean"])
+                ax.plot(x, mean, color=colour, lw=1, ls="--" if child else "-", ms=4,
+                        marker="o" if len(x) == 1 else "None", label=policy)  # a lone point
+                hi = mean
+                if v[metric]["std"] is not None:  # shade ±1 std of the seeds
+                    hi = mean + v[metric]["std"]
+                    ax.fill_between(x, mean - v[metric]["std"], hi, color=colour, alpha=0.15,
+                                    lw=0, zorder=1)
+                families[_family(policy, colour)] = None
+                top = max(top, hi.max())
+            _style(ax, steps)
+            ax.set_xlim(-steps / 40, steps * 41 / 40)
+            ax.set_ylim(0, 1.15 * top)
+            ax.set_title(title, color=INK_HEX, fontsize=9, loc="left")
+            ax.set_ylabel(label, color=INK_HEX, fontsize=9)
+            drawn.append((ax, families))
+    for ax in axes[-1]:
+        ax.set_xlabel("loop step", color=MUTED_HEX, fontsize=9)
+    handles, policies = axes[0, 0].get_legend_handles_labels()
+    labels = [f"{p} (n={values['policies'][p]['n']})" for p in policies]
+    fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 0), ncol=cols,
+               frameon=False, fontsize=8, labelcolor=INK_HEX)
+    fig.draw_without_rendering()  # lay the panels out, then place the family legends
+    for ax, families in drawn:
+        _family_legend(ax, families, steps)
+    return fig
 
 
 def _rgb(hex_):
@@ -570,15 +959,28 @@ class _Plot:
             _text(img, s, y + 15, 0.34, MUTED, min(round(x - _text_w(s, 0.34) / 2),
                                                    SIZE - _text_w(s, 0.34) - 2))
 
-    def line(self, img, x, v, colour):
+    def line(self, img, x, v, colour, dashed=False):
         ok = np.isfinite(v)
         pts = np.stack([self.px(np.asarray(x)[ok]), self.py(v[ok])], -1)
-        cv2.polylines(img, [np.round(pts * 16).astype(np.int32)], False, colour, 2,
+        lines = _dashes(pts) if dashed else [pts]
+        cv2.polylines(img, [np.round(p * 16).astype(np.int32) for p in lines], False, colour, 2,
                       cv2.LINE_AA, 4)
 
     def cursor(self, img, x, x0):
         """A 1-px ink column at x across the plot area, the chart's 0 at img's column x0."""
         img[self.y0 : self.y0 + self.ph, x0 + self.col(x)] = INK
+
+
+def _dashes(pts):
+    """A polyline (n, 2) px cut by its arc length into dashes DASH[0] px long, DASH[1] px apart,
+    whatever its points' density."""
+    s = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
+    out = []
+    for a in np.arange(0, s[-1] if len(pts) > 1 else 0, sum(DASH)):
+        b = min(a + DASH[0], s[-1])
+        ends = [[np.interp(u, s, pts[:, k]) for k in (0, 1)] for u in (a, b)]
+        out.append(np.vstack([ends[0], pts[(s > a) & (s < b)], ends[1]]))
+    return out
 
 
 def _run_dir(path):
@@ -689,14 +1091,11 @@ def _contact_curves(col, i0, i1, window):
         return ((c[e] - c[lo]) / (e - lo)[:, None]).T  # NaN at the table's first state
 
 
-def _angle_range(angles):
-    """The angle plot's y range, shared by the columns: their angles' min to max, padded by 5%
-    of it (at least 0.5 deg) and rounded out to whole degrees; 0-180 without an angle."""
-    if not angles:
-        return 0.0, 180.0
-    lo, hi = min(a.min() for a in angles), max(a.max() for a in angles)
-    pad = max(0.05 * (hi - lo), 0.5)
-    return float(np.floor(lo - pad)), float(np.ceil(hi + pad))
+def _angle_range(periods):
+    """The angle plot's y range: 0 to the largest error the objects' curves can reach, half their
+    largest symmetry period (_period): 45 deg for squares with nothing grown on them alone, else
+    180."""
+    return 0.0, max(periods) / 2
 
 
 def _decades(logs):
@@ -709,15 +1108,17 @@ def _decades(logs):
     return lo, max(float(np.ceil(v.max())), lo + 1)
 
 
-def _distances(states, goal, objects):
+def _distances(states, goal, periods):
     """Per series, the distance from each state to the goal: "agent" and each object's (x, y),
-    px; ("angle", i) each object's angle but a circle's, degrees, shortest arc."""
-    st, goal = states.astype(np.float64), goal.astype(np.float64)
-    out = {"agent": np.linalg.norm(st[:, :2] - goal[:2], axis=1)}
-    for i, shape in enumerate(objects):
-        out[i] = np.linalg.norm(st[:, 2 + 3 * i : 4 + 3 * i] - goal[2 + 3 * i : 4 + 3 * i], axis=1)
-        if shape != "circle":
-            out[("angle", i)] = _angle_error(st[:, 4 + 3 * i], goal[4 + 3 * i])
+    px; ("angle", i) each object's angle, degrees: the shortest arc folded by its symmetry period
+    (periods[i], _period's): a square's to 0-45, a circle's raw though the env does not score
+    it."""
+    st, goal = states.astype(np.float64), goal.astype(np.float64)  # goal: one, or one a state
+    out = {"agent": np.linalg.norm(st[:, :2] - goal[..., :2], axis=1)}
+    for i, period in enumerate(periods):
+        xy = slice(2 + 3 * i, 4 + 3 * i)
+        out[i] = np.linalg.norm(st[:, xy] - goal[..., xy], axis=1)
+        out[("angle", i)] = _fold(_angle_error(st[:, 4 + 3 * i], goal[..., 4 + 3 * i]), period)
     return out
 
 
@@ -750,6 +1151,10 @@ def _mark(img, mark, x, y):
     if mark in ("green", "red"):  # a border's swatch
         _box(img, y - 10, x, 14, 22, GREEN if mark == "green" else RED, 3)
         return x + 28
+    if isinstance(mark, tuple):  # an object's dashed angle line, ("dashed", object)
+        for x0 in range(x, x + 18, 7):
+            img[y - 5 : y - 3, x0 : x0 + 4] = _rgb(LINES[mark[1]])
+        return x + 22
     if mark is not None:  # a distance series' line
         img[y - 5 : y - 3, x : x + 18] = _rgb(LINES[mark])
         return x + 22
@@ -761,8 +1166,9 @@ class _Video:
 
     def __init__(self, col, args):
         self.col, self.a, self.fs = col, args, col.fs
-        stage_ = int(col.t["stage"][0])  # the shapes the charts name: the first row's
-        self.objects = [o["shape"] for o in stage_world(col.env_cfg, stage_)["objects"]]
+        world = stage_world(col.env_cfg, int(col.t["stage"][0]))["objects"]  # the first row's
+        self.objects = [o["shape"] for o in world]  # the shapes the charts name
+        self.periods = [_period(o) for o in world]  # deg, each object's angle's fold
         self.y_panels = HEADER + TITLE
         self.rows = self._legend_rows()
         legend = 6 + 16 * len(self.rows) if self.rows else 0
@@ -809,6 +1215,8 @@ class _Video:
         elif a.chart == "distance":
             rows += [[("agent", "agent"), *enumerate(self.objects)],
                      [(None, "distance to goal (angle: own plot)")]]
+            rows += [[(("dashed", i), f"{o}'s angle: not scored")]
+                     for i, o in enumerate(self.objects) if o == "circle"]
         if a.goal:
             rows.append([(None, "orange: the goal"), ("green", "goal reached")])
         if col.kicks[-1]:
@@ -855,15 +1263,16 @@ class _Video:
         img = np.full((self.y_legend - self.y_chart, SIZE, 3), 255, np.uint8)
         pd, pa, *pl = plots
         pd.axes(img, "distance to goal, px", (0, pd.ys[1] / 2, pd.ys[1]))
-        angled = [i for i, o in enumerate(self.objects) if o != "circle"]
-        label = f" ({self.objects[angled[0]]})" if len(self.objects) > 1 and angled else ""
+        folds = [f"{o}: folded to 0-{p // 2}"
+                 for o, p in dict.fromkeys(zip(self.objects, self.periods)) if p < 360]
+        label = f" ({'; '.join(folds)})" if folds else ""
         pa.axes(img, "angle to goal, deg" + label, (pa.ys[0], sum(pa.ys) / 2, pa.ys[1]))
         x = np.arange(self.S + 1)
         for i in reversed(range(len(self.objects))):
             pd.line(img, x, dist[i], _rgb(LINES[i]))
         pd.line(img, x, dist["agent"], _rgb(LINES["agent"]))
-        for i in angled:
-            pa.line(img, x, dist[("angle", i)], _rgb(LINES[i]))
+        for i in reversed(range(len(self.objects))):  # a circle's dashed: the env ignores it
+            pa.line(img, x, dist[("angle", i)], _rgb(LINES[i]), self.objects[i] == "circle")
         for p in pl:
             p.axes(img, "latent distance to goal", np.arange(p.ys[0], p.ys[1] + 1), "log")
             p.line(img, x, latent, INK)
@@ -961,11 +1370,11 @@ class _Video:
                 base, plots = self.base.copy(), []
                 if self.a.chart == "distance":
                     dist = _distances(np.stack([col.t["states"][i, j] for i, j in picks]),
-                                      col.t["goal"][r[0]], self.objects)
+                                      col.t["goal"][r[0]], self.periods)
                     top = max(d.max() for k, d in dist.items() if not isinstance(k, tuple))
-                    angles = [d for k, d in dist.items() if isinstance(k, tuple)]
                     plots = [_Plot(TOP, PH_DIST, (0, S), (0, max(50.0, 50 * np.ceil(top / 50)))),
-                             _Plot(TOP + PH_DIST + GAP, PH_ANGLE, (0, S), _angle_range(angles))]
+                             _Plot(TOP + PH_DIST + GAP, PH_ANGLE, (0, S),
+                                   _angle_range(self.periods))]
                     latent = None
                     if "goal_latent_dist" in col.t:
                         with np.errstate(divide="ignore"):  # a 0 distance: -inf, not drawn
@@ -984,7 +1393,9 @@ def _video_args(argv):
     p.add_argument("input", help="<run dir | success .npz>[=<title>]")
     p.add_argument("--goal", action="store_true", help="the goal, its border, the reach count")
     p.add_argument("--cem", action="store_true", help="the CEM candidates and the plan")
-    p.add_argument("--chart", choices=("contact", "distance"), help="the bottom row")
+    p.add_argument("--chart", choices=("contact", "distance"),
+                   help="the chart: a run's contact ratios, or an eval's distance and angle to "
+                        "its goal (a square's angle folded to 0-45 deg, a circle's dashed)")
     p.add_argument("--steps", help="a run: the loop steps <first>-<last>")
     p.add_argument("--window", type=int, default=100, help="the contact chart's loop steps")
     p.add_argument("--scale", type=float, default=1.0, help="the output's size, of the full")
@@ -1033,13 +1444,456 @@ def _video_main(argv):
     print(f"{a.out}: frames {lo}-{hi - 1} of {v.n}")
 
 
+def _scored(obj):
+    """Whether the success check (eval_state) counts the object's angle: a circle's is free."""
+    return obj["shape"] != "circle"
+
+
+def _tests(objs):
+    """The success check's tests in a world of objects objs (stage_world's), as _end_errors keys:
+    each object's position, k, and each angle the check counts, ("angle", k); the agent's
+    position, "agent", is every world's."""
+    return list(range(len(objs))), [("angle", k) for k, o in enumerate(objs) if _scored(o)]
+
+
+def _last_rows(t):
+    """An eval's last row of each episode, in episode order."""
+    last = np.flatnonzero(np.append(t["episode"][1:] != t["episode"][:-1], True))
+    assert len(last) == len(t["success"]), "an episode without rows"
+    return last
+
+
+def _end_errors(col, objs):
+    """An eval's errors at each episode's end state, its last row's last state, by episode, in
+    its world of objects objs (stage_world's), keyed as _tests: k and "agent", px, object k's and
+    the agent's (x, y) to the goal; ("angle", k), deg, object k's shortest arc folded by its
+    symmetry (_fold), for each angle the check counts; "success", the eval's. Raises if the check
+    by its symmetric rule on the end states is not the eval's success: per object, the 4-D norm
+    of the agent's and its (x, y) < TOL px and, if counted, its folded angle < TOL deg."""
+    t = col.t
+    last = _last_rows(t)
+    end, goal = t["states"][last, -1].astype(np.float64), t["goal"][last].astype(np.float64)
+    d = _distances(end, goal, [_period(o) for o in objs])
+    objects, angles = _tests(objs)
+    e = {k: d[k] for k in [*objects, "agent", *angles]}
+    joint = [np.hypot(d[k], d["agent"]) for k in objects]  # each object's position test
+    passed = np.all([v < TOL for v in [*joint, *(e[k] for k in angles)]], axis=0)
+    e["success"] = t["success"][t["episode"][last]]
+    if not np.array_equal(passed, e["success"]):
+        raise ValueError("the success check on the end states is not the eval's success")
+    return e
+
+
+def _causes(e, objs):
+    """Per failed episode of _end_errors e in a world of objects objs, the success check's tests
+    it fails, each alone, in failure_causes' order: each object's position (k), each counted
+    angle (("angle", k)), the folded arc as the check takes it, and the agent's position
+    ("agent"), >= TOL px or deg; "jointly", none of them, so an object's 4-D norm with the agent
+    alone (>= TOL px, as _end_errors checks the eval failed it)."""
+    fail = ~e["success"]
+    objects, angles = _tests(objs)
+    out = {k: e[k][fail] >= TOL for k in [*objects, *angles, "agent"]}
+    out["jointly"] = ~np.any(list(out.values()), axis=0)
+    return out
+
+
+def _end_latent_dist(col):
+    """An eval's goal_latent_dist at each episode's end state (_end_errors'), by episode."""
+    return col.t["goal_latent_dist"][_last_rows(col.t), -1]
+
+
+def _angle_text(obj):
+    """How the results figures show the object's angle error."""
+    period = _period(obj)
+    if period < 360:
+        return f"folded by its {period}-deg symmetry, 0-{period // 2}"
+    return "shortest arc" + (", unfolded: a grown square has no symmetry" if obj["grown"] else "")
+
+
+def _angles_text(objs):
+    """How the results figures take each object's angle error: _angle_text's, or not counted."""
+    return "; ".join(f"the {o['shape']}'s " + (_angle_text(o) if _scored(o) else
+                                               "not counted (a circle's angle is free)")
+                     for o in objs)
+
+
+def _caption(fig, lines):
+    """The lines under the figure, each wrapped to its width."""
+    text = "\n".join(textwrap.fill(line, int(14 * fig.get_figwidth())) for line in lines)
+    fig.text(0.01, -0.01, text, ha="left", va="top", fontsize=7.5, color=MUTED_HEX)
+
+
+def _dots(ax, x, v, success):
+    """An episode's dot per value, green if the eval counts it a success, gray if not."""
+    for won, colour in ((False, FAILED), (True, SUCCEEDED)):  # successes on top
+        ax.scatter(x[success == won], v[success == won], s=5, color=colour, alpha=0.6, lw=0,
+                   clip_on=False)  # whole dots on the floor
+
+
+def _failure_causes(errors, labels, objs, notes):
+    """Figure 1, the failed episodes' tests (see the docstring); errors: {policy: _end_errors},
+    objs: the world's objects (stage_world's)."""
+    fig, ax = plt.subplots(figsize=(max(6.0, 1.6 + 1.3 * len(errors)), 3.6),
+                           layout="constrained")
+    fig.set_facecolor(SURFACE)
+    ax.set_facecolor(SURFACE)
+    objects, angles = _tests(objs)
+    tests = [*objects, *angles, "agent"]  # as _causes orders them
+    width, joint, ticks = 0.81 / len(tests), [], []
+    for k, ((policy, e), label) in enumerate(zip(errors.items(), labels)):
+        c, n = _causes(e, objs), int((~e["success"]).sum())
+        for j, test in enumerate(tests):
+            if test == "agent":
+                text, colour = "agent position ≥ 20 px", LINES["agent"]
+            elif test in angles:
+                text, colour = f"{objs[test[1]]['shape']} angle ≥ 20°", ANGLES[test[1]]
+            else:
+                text, colour = f"{objs[test]['shape']} position ≥ 20 px", LINES[test]
+            ax.bar(k + (j - (len(tests) - 1) / 2) * width, c[test].mean() if n else 0.0,
+                   0.92 * width, color=colour, label=text if k == 0 else None)
+        joint.append(f"{policy} {int(c['jointly'].sum())} of {n}")
+        ticks.append(f"{label}\n{n} failed")
+    ax.set_ylim(0, 1)
+    ax.yaxis.set_major_formatter(ticker.PercentFormatter(1))
+    ax.set_xticks(range(len(errors)), ticks)
+    ax.tick_params(labelsize=8, colors=MUTED_HEX, length=0)
+    ax.tick_params(axis="x", labelcolor=INK_HEX)
+    ax.grid(axis="y", color=GRID, linewidth=0.6)
+    ax.set_axisbelow(True)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    ax.set_ylabel("share of the failed episodes", color=INK_HEX, fontsize=9)
+    ax.legend(loc="lower left", bbox_to_anchor=(0, 1), ncol=len(tests), frameon=False,
+              fontsize=7.5, labelcolor=INK_HEX)
+    ax.set_title("Failure causes", loc="left", fontsize=10, color=INK_HEX, pad=20)
+    _caption(fig, ["Each bar: the share of the policy's failed episodes that fail that test, "
+                   f"alone; they overlap, not stacked. The angle, as the check takes it: "
+                   f"{_angles_text(objs)}.",
+                   "Failed on a 4-D norm alone (the agent and each object < 20 px, each counted "
+                   "angle < 20°, an object's 4-D norm with the agent ≥ 20 px): "
+                   + ", ".join(joint) + "."] + notes)
+    return fig
+
+
+def _end_distance(errors, labels, objs, notes):
+    """Figure 2, the end states' errors (see the docstring); errors: {policy: _end_errors},
+    objs: the world's objects (stage_world's)."""
+    objects, angles = _tests(objs)
+    cols, a0 = [*objects, "agent", *angles], len(objects) + 1  # px, then deg from column a0
+    w = len(cols) + 1  # a policy's stride: its columns and a gap
+    fig, ax = plt.subplots(figsize=(max(6.0, 1.6 + 1.3 * len(errors) * w / 4), 4.4),
+                           layout="constrained")
+    fig.set_facecolor(SURFACE)
+    ax.set_facecolor(SURFACE)
+    right = ax.twinx()
+    rng = np.random.default_rng(0)  # the jitter
+    px = np.concatenate([e[k] for e in errors.values() for k in cols[:a0]])
+    with np.errstate(divide="ignore"):  # a 0 px error: -inf, left out of the decades
+        lo, hi = FLOOR, 10.0 ** _decades(np.log10(px))[1]
+    ax.set_ylim(lo, hi)
+    ax.set_yscale("log")
+    right.set_ylim(*_angle_range([_period(objs[k]) for _, k in angles]))
+    for k, e in enumerate(errors.values()):
+        x0 = w * k  # the policy's columns at x0, x0 + 1, ...
+        right.axvspan(x0 + a0 - 0.45, x0 + len(cols) - 0.55, color=GRID, alpha=0.6, lw=0,
+                      zorder=0)
+        for c, key in enumerate(cols):
+            axis = ax if c < a0 else right
+            x = x0 + c + rng.uniform(-0.3, 0.3, len(e[key]))
+            v = e[key] if axis is right else np.maximum(e[key], lo)  # 0 px on the axis' floor
+            _dots(axis, x, v, e["success"])
+            mean = e[key].mean()  # over all its episodes, succeeded and failed
+            axis.hlines(mean if axis is right else max(mean, lo), x0 + c - 0.45, x0 + c + 0.45,
+                        colors=INK_HEX, lw=1.2, zorder=3)
+        ax.hlines(TOL, x0 - 0.45, x0 + a0 - 0.55, colors=INK_HEX, linestyles="--", lw=0.8)
+        right.hlines(TOL, x0 + a0 - 0.45, x0 + len(cols) - 0.55, colors=INK_HEX,
+                     linestyles="--", lw=0.8)
+    ax.set_xlim(-0.7, w * len(errors) - 1.3)
+    ax.set_xticks([w * k + (len(cols) - 1) / 2 for k in range(len(errors))], labels)
+    names = [*(objs[k]["shape"] for k in objects), "agent",
+             *("angle" if len(angles) == 1 else f"{objs[k]['shape']} angle" for _, k in angles)]
+    ax.set_xticks([w * k + c for k in range(len(errors)) for c in range(len(cols))],
+                  names * len(errors), minor=True)
+    ax.xaxis.remove_overlapping_locs = False  # keep a column's label under the policy's
+    ax.tick_params(axis="x", which="minor", labelsize=7, labelcolor=MUTED_HEX, length=0)
+    ax.tick_params(axis="x", which="major", labelsize=8, labelcolor=INK_HEX, length=0, pad=13)
+    for a in (ax, right):
+        a.tick_params(axis="y", labelsize=8, colors=MUTED_HEX)
+        for side in a.spines.values():
+            side.set_color(AXIS)
+    ax.set_ylabel("position error, px (log)", color=INK_HEX, fontsize=9)
+    texts = "; ".join(f"{objs[k]['shape']}: {_angle_text(objs[k])}" for _, k in angles)
+    right.set_ylabel(f"angle error, deg\n({texts})", color=INK_HEX, fontsize=9)
+    handles = [plt.Line2D([], [], ls="None", marker="o", ms=4, color=SUCCEEDED,
+                          label="succeeded"),
+               plt.Line2D([], [], ls="None", marker="o", ms=4, color=FAILED, label="failed"),
+               plt.Line2D([], [], lw=1.2, color=INK_HEX, label="mean (all episodes)"),
+               plt.Line2D([], [], ls="--", lw=0.8, color=INK_HEX,
+                          label="tolerance: 20 px (left), 20 deg (right)")]
+    ax.legend(handles=handles, loc="lower left", bbox_to_anchor=(0, 1), ncol=4, frameon=False,
+              fontsize=7.5, labelcolor=INK_HEX)
+    ax.set_title("End-state errors", loc="left", fontsize=10, color=INK_HEX, pad=20)
+    below, zeros = int((px < lo).sum()), int((px == 0).sum())
+    free = [o["shape"] for o in objs if not _scored(o)]
+    _caption(fig, ["n: episodes, pooled over the seeds. Shaded: the angle columns, right axis. "
+                   "Solid: each column's arithmetic mean over all its episodes, succeeded and "
+                   "failed; on the log axis the rare very large errors pull it up."]
+             + ([f"No angle column for the {', '.join(free)}: the check leaves a circle's angle "
+                 "out."] if free else [])
+             + ([f"{below} position errors below {lo:g} px"
+                 + (f" ({zeros} of them 0 px)" if zeros else "")
+                 + f" drawn on the axis' floor, {lo:g} px."] if below else []) + notes)
+    return fig
+
+
+def _end_latent(latent, labels, notes):
+    """Figure 3, each episode's latent distance to its goal at its end state (see the docstring);
+    latent: {policy: (_end_latent_dist, the eval's success)}, labels: its strips' labels."""
+    fig, ax = plt.subplots(figsize=(max(6.0, 1.6 + 1.3 * len(latent)), 4.0),
+                           layout="constrained")
+    fig.set_facecolor(SURFACE)
+    ax.set_facecolor(SURFACE)
+    rng = np.random.default_rng(0)  # the jitter
+    dist = np.concatenate([d for d, _ in latent.values()])
+    lo, hi = 10.0 ** np.array(_decades(np.log10(dist)))
+    ax.set_ylim(lo, hi)
+    ax.set_yscale("log")
+    for k, (v, success) in enumerate(latent.values()):
+        _dots(ax, k + rng.uniform(-0.3, 0.3, len(v)), v, success)
+        ax.hlines(v.mean(), k - 0.45, k + 0.45, colors=INK_HEX, lw=1.2, zorder=3)  # all episodes
+    ax.set_xlim(-0.7, len(latent) - 0.3)
+    ax.set_xticks(range(len(latent)), labels)
+    ax.tick_params(axis="x", labelsize=8, labelcolor=INK_HEX, length=0)
+    ax.tick_params(axis="y", labelsize=8, colors=MUTED_HEX)
+    for side in ax.spines.values():
+        side.set_color(AXIS)
+    ax.set_ylabel("latent distance to the goal (log)\n(the planner's objective: visual MSE + "
+                  "proprio MSE)", color=INK_HEX, fontsize=9)
+    handles = [plt.Line2D([], [], ls="None", marker="o", ms=4, color=SUCCEEDED,
+                          label="succeeded"),
+               plt.Line2D([], [], ls="None", marker="o", ms=4, color=FAILED, label="failed"),
+               plt.Line2D([], [], lw=1.2, color=INK_HEX, label="mean (all episodes)")]
+    ax.legend(handles=handles, loc="lower left", bbox_to_anchor=(0, 1), ncol=3, frameon=False,
+              fontsize=7.5, labelcolor=INK_HEX)
+    ax.set_title("End-state latent distance", loc="left", fontsize=10, color=INK_HEX, pad=20)
+    _caption(fig, ["n: episodes, pooled over the seeds with goal_latent_dist. The end state: the "
+                   "episode's last row's last state, as in end_distance. Solid: each strip's "
+                   "arithmetic mean over all its episodes, succeeded and failed; on the log axis "
+                   "the rare very large values pull it up."] + notes)
+    return fig
+
+
+def results(out, args):
+    """The results figures of the arguments (<policy>:<env>=<success npz>, a policy's seeds
+    pooled; pending:<env>=<note>; see the docstring) to <out>/<env>/<figure>.png."""
+    envs = {}
+    for arg in args:
+        key, _, value = arg.partition("=")
+        policy, _, name = key.partition(":")
+        entry = envs.setdefault(name, {"evals": {}, "notes": []})
+        if policy == "pending":
+            entry["notes"].append(value)
+            continue
+        assert _parent(policy) in ORDER, f"{policy}: add it to ORDER"
+        col = _Column(value)
+        assert col.eval and col.env_cfg.name == name, f"{value}: not an eval of {name}"
+        world = stage_world(col.env_cfg, int(col.t["stage"][0]))["objects"]
+        if not _tests(world)[1]:  # end_distance's right axis
+            raise ValueError(f"{value}: results reads worlds with an angle the check counts")
+        entry["evals"].setdefault(policy, []).append((col, world))
+    for name, entry in envs.items():
+        evals = entry["evals"]
+        steps = {col.checkpoint for seeds in evals.values() for col, _ in seeds}
+        worlds = [world for seeds in evals.values() for _, world in seeds]
+        assert len(steps) == 1, f"{name}: evals of checkpoint steps {sorted(steps)}"
+        assert all(w == worlds[0] for w in worlds), f"{name}: evals of other worlds"
+        objs = worlds[0]
+        errors, labels, latent, strips = {}, [], {}, []
+        for p, seeds in evals.items():
+            ends = [(col, _end_errors(col, objs)) for col, _ in seeds]
+            errors[p] = {k: np.concatenate([e[k] for _, e in ends]) for k in ends[0][1]}
+            labels.append(f"{p}\nn={len(errors[p]['success'])}, seed "
+                          f"{', '.join(str(col.seed) for col, _ in seeds)}")
+            have = [(col, e) for col, e in ends if "goal_latent_dist" in col.t]
+            if have:  # the seeds with goal_latent_dist, pooled
+                latent[p] = (np.concatenate([_end_latent_dist(col) for col, _ in have]),
+                             np.concatenate([e["success"] for _, e in have]))
+                strips.append(f"{p}\nn={len(latent[p][0])}, seed "
+                              f"{', '.join(str(col.seed) for col, _ in have)}")
+        figures = {"failure_causes": _failure_causes(errors, labels, objs, entry["notes"]),
+                   "end_distance": _end_distance(errors, labels, objs, entry["notes"])}
+        left_out = [p for p in evals if p not in latent]
+        if latent:
+            notes = ([f"Left out, no goal_latent_dist: {', '.join(left_out)}."] if left_out
+                     else []) + entry["notes"]
+            figures["end_latent"] = _end_latent(latent, strips, notes)
+        (Path(out) / name).mkdir(parents=True, exist_ok=True)
+        for kind, fig in figures.items():
+            fig.savefig(Path(out) / name / f"{kind}.png", dpi=150, bbox_inches="tight")
+            plt.close(fig)
+            print(f"wrote {Path(out) / name / kind}.png")
+
+
 def _angle_error(angle, goal):
     """The shortest arc from angle to goal, degrees, as the env's success check takes it."""
     return np.degrees(np.abs((goal - angle + np.pi) % (2 * np.pi) - np.pi))
 
 
+def _period(obj):
+    """An object's rotational symmetry period, deg, from stage_world's {shape, grown}: its
+    shape's (SYMMETRY) while nothing has grown on it, else 360 (none: a grown square's outline
+    has lost its square's symmetry)."""
+    return 360 if obj["grown"] else SYMMETRY.get(obj["shape"], 360)
+
+
+def _fold(error, period):
+    """An angle error e (_angle_error's, 0-180 deg) folded by a symmetry period p (_period's):
+    the arc to the nearest pose that looks the same, min(e mod p, p - e mod p), 0 to p / 2; a
+    square's 0-45; p = 360 keeps the arc."""
+    m = np.mod(error, period)
+    return np.minimum(m, period - m)
+
+
+def _score_map_windows(run_dir):
+    """A run's score-map accuracy per probe window: the windows' last loop steps (windows,), and
+    per metric (MAP_METRICS) the mean of its probe rows' values (_map_errors), (windows,)."""
+    run_dir = Path(run_dir)
+    cfg = OmegaConf.load(run_dir / ".hydra" / "config.yaml")
+    probe = cfg.probe
+    horizon = OmegaConf.load(run_dir / "cem.yaml").horizon  # the model steps a map's plans run
+    steps, pred, true = _paired_maps(load(run_dir))
+    errors = _map_errors(pred, true, horizon)
+    window = (steps - 1) // probe.every
+    windows, rows = np.unique(window, return_counts=True)
+    assert windows.tolist() == list(range(cfg.steps // probe.every)), f"{run_dir}: a window lacks"
+    assert (rows == probe.rows).all(), f"{run_dir}: windows of {rows} probe rows, not {probe.rows}"
+    means = {k: np.array([v[window == w].mean() for w in windows]) for k, v in errors.items()}
+    return (windows + 1) * probe.every, means
+
+
+def _paired_maps(t):
+    """A trajectory table's probe rows with both score maps: their loop steps (rows,), and
+    cem_score_map and cem_score_map_true there, (rows, cells, cells) float64. The true maps hold
+    the last probe rows; the maps too after #105, before it the table's last rows."""
+    mapped = np.flatnonzero(t["mapped"])
+    pred, true = t["cem_score_map"], t["cem_score_map_true"]
+    rows = np.arange(len(t["step"])) if len(pred) > len(mapped) else mapped  # >: before #105
+    rows, at = rows[len(rows) - len(pred):], mapped[len(mapped) - len(true):]
+    j = np.searchsorted(rows, at)  # each true map's map
+    assert np.array_equal(rows[np.minimum(j, len(rows) - 1)], at), "a true map's row has no map"
+    pred, true = pred[j].astype(np.float64), true.astype(np.float64)
+    assert np.array_equal(np.isnan(pred), np.isnan(true)), "the paired maps' NaN cells differ"
+    assert not (np.isinf(pred).any() or np.isinf(true).any()), "a map overflows float16"
+    return t["step"][at], pred, true
+
+
+def _map_errors(pred, true, horizon):
+    """Per pair of maps (rows, cells, cells), each a score summed over horizon model steps: the
+    gap, the mean over the cells where both are finite of |pred - true| / horizon; the distance,
+    px, between the centres of their best cells (np.nanargmax)."""
+    ok = np.isfinite(pred) & np.isfinite(true)
+    gap = np.where(ok, np.abs(pred - true) / horizon, 0).sum((1, 2)) / ok.sum((1, 2))
+    best = [np.stack(np.unravel_index(np.nanargmax(m.reshape(len(m), -1), 1), m.shape[1:]), -1)
+            for m in (pred, true)]  # (rows, 2): each map's best cell (i, j)
+    distance = ARENA_PX / SCORE_MAP_CELLS * np.linalg.norm(best[0] - best[1], axis=-1)
+    return {"gap": gap, "distance": distance}
+
+
+def scoremap(out, args):
+    """The score-map accuracy figure of the arguments (<arm>:<env>=<run dir>, an arm's dirs its
+    seeds; one environment) to out (.png), its values to out's .json."""
+    runs, envs, lengths = {}, set(), set()
+    for arg in args:
+        key, _, path = arg.partition("=")
+        arm, _, name = key.partition(":")
+        cfg = OmegaConf.load(Path(path) / ".hydra" / "config.yaml")
+        assert cfg.environment.name == name, f"{path}: a run of {cfg.environment.name}"
+        assert int(cfg.seed) not in runs.get(arm, {}), f"{arm}: two runs of seed {cfg.seed}"
+        assert arm in ARM_STYLES, f"{arm}: add it to ARM_STYLES"
+        runs.setdefault(arm, {})[int(cfg.seed)] = path
+        envs.add(name)
+        lengths.add(int(cfg.steps))
+    assert len(envs) == len(lengths) == 1, f"one env, one run length: {envs}, {lengths}"
+    (env,), (steps,) = envs, lengths
+    values = {"env": env, "arms": {}}
+    for arm, seeds in runs.items():
+        windows = [_score_map_windows(seeds[s]) for s in sorted(seeds)]
+        x, n = windows[0][0], len(seeds)
+        assert all(np.array_equal(w[0], x) for w in windows), f"{arm}: seeds with other windows"
+        drawn = {"x": x.tolist(), "n": n, "seeds": sorted(seeds),
+                 "runs": [str(seeds[s]) for s in sorted(seeds)]}
+        for metric in MAP_METRICS:
+            y = np.array([w[1][metric] for w in windows])  # (seeds, windows)
+            drawn[metric] = {"mean": y.mean(0).tolist(),
+                             "std": y.std(0, ddof=1).tolist() if n > 1 else None,
+                             "per_seed": y.tolist()}
+        values["arms"][arm] = drawn
+    fig = _scoremap_figure(values["arms"], steps)
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    Path(out).with_suffix(".json").write_text(json.dumps(values, indent=1))
+    print(f"wrote {out} and its .json")
+
+
+def _scoremap_figure(arms, steps):
+    """The figure of the arms' values ({arm: scoremap's per-arm values}): the gap (log y) above
+    the best-cell distance, each panel 5 times as wide as tall, a curve per arm in its
+    ARM_STYLES, a legend column per family."""
+    fig, axes = plt.subplots(2, 1, figsize=(11, 5.4), sharex=True, layout="constrained")
+    fig.set_facecolor(SURFACE)
+    floor = 10.0 ** np.floor(np.log10(min(min(a["gap"]["mean"]) for a in arms.values())))
+    families = {}  # each family's curves, for the legend
+    for ax, metric in zip(axes, MAP_METRICS):
+        for arm, a in arms.items():
+            family, shade, line, marker = ARM_STYLES[arm]
+            colour = _shade(CATEGORICAL[ORDER.index(FAMILY_HUES[family])], shade)
+            x, mean = a["x"], np.array(a[metric]["mean"])
+            curve, = ax.plot(x, mean, color=colour, ls=line, lw=1.5, marker=marker, ms=5,
+                             label=f"{arm} (n={a['n']})")
+            if a[metric]["std"] is not None:  # shade ±1 std of the seeds, the log axis' floor up
+                lo, hi = mean - a[metric]["std"], mean + a[metric]["std"]
+                lo = np.maximum(lo, floor) if metric == "gap" else lo
+                ax.fill_between(x, lo, hi, color=colour, alpha=0.12, lw=0)
+            if metric == "gap":
+                families.setdefault(family, []).append(curve)
+        _style(ax, steps)
+        ax.set_box_aspect(1 / 5)
+        ax.set_xlim(-steps / 40, steps * 41 / 40)
+        ax.tick_params(labelsize=10)
+        title, label = MAP_METRICS[metric]
+        ax.set_title(title, color=INK_HEX, fontsize=11, loc="left")
+        ax.set_ylabel(label, color=INK_HEX, fontsize=9.5)
+    axes[0].set_yscale("log")
+    axes[0].set_ylim(bottom=floor)
+    axes[1].set_ylim(bottom=0)
+    axes[1].set_xlabel("loop step", color=MUTED_HEX, fontsize=10.5)
+    fig.suptitle("Score-map accuracy", color=INK_HEX, fontsize=12.5, x=0.01, ha="left")
+    rows = 1 + max(len(c) for c in families.values())
+    blank = plt.Line2D([], [], lw=0)
+    entries = []  # pad each family to a column, its name on top: the legend fills by column
+    for family, curves_ in families.items():
+        column = [(blank, family)] + [(c, c.get_label()) for c in curves_]
+        entries += column + [(blank, "")] * (rows - len(column))
+    legend = fig.legend(*zip(*entries), loc="upper center", bbox_to_anchor=(0.5, 0),
+                        ncol=len(families), frameon=False, fontsize=10, labelcolor=INK_HEX,
+                        handlelength=3.2)
+    for text in legend.get_texts():
+        text.set_fontweight("bold" if text.get_text() in families else "normal")
+    return fig
+
+
+def _shade(hex_, t):
+    """hex_'s colour mixed toward white by t > 0, toward black by t < 0."""
+    c = np.array(matplotlib.colors.to_rgb(hex_))
+    return tuple(c + t * (1 - c) if t > 0 else c * (1 + t))
+
+
 def main(argv):
-    commands = {"figure": lambda a: figure(a[0], a[1:]), "video": _video_main}
+    commands = {"figure": lambda a: figure(a[0], a[1:]), "video": _video_main,
+                "pathstats": lambda a: pathstats(a[0], a[1:]),
+                "results": lambda a: results(a[0], a[1:]),
+                "scoremap": lambda a: scoremap(a[0], a[1:])}
     if not argv or argv[0] not in commands:
         sys.exit(f"usage: readout.py {{{'|'.join(commands)}}} ...; see its docstring")
     commands[argv[0]](argv[1:])

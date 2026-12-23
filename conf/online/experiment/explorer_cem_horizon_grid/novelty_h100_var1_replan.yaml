@@ -1,0 +1,11 @@
+# @package _global_
+# novelty planning 100 env steps (20 model steps) ahead at var_scale 1, replanning every model step.
+defaults:
+  - /experiment/explorer_cem_horizon_grid/base
+  - override /policy: novelty
+  - _self_
+
+policy:
+  name: novelty_h100_var1_replan  # its own run dir and wandb run
+  cem: {horizon: 100, var_scale: 1}  # horizon in env steps: 20 model steps
+  execute_full_plan: false    # execute each plan's first model step, then replan
