@@ -1,0 +1,12 @@
+# @package _global_
+# prederror planning 25 env steps (5 model steps) ahead at var_scale 1, executing all 5 model steps
+# of each plan before it replans.
+defaults:
+  - /experiment/explorer_cem_horizon_grid/base
+  - override /policy: prederror
+  - _self_
+
+policy:
+  name: prederror_h25_var1_fullplan  # its own run dir and wandb run
+  cem: {horizon: 25, var_scale: 1}  # horizon in env steps: 5 model steps
+  execute_full_plan: true     # execute all 5 model steps of each plan, then replan

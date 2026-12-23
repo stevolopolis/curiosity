@@ -1,0 +1,16 @@
+# @package _global_
+# The exploration-CEM horizon x spread x execution grid's settings, which every arm includes: the
+# capped sweep's (env_suite/adapting_10k: updater=full, 10000 steps, the oracle-set held-out
+# losses; a 50 px action cap), with a checkpoint and the held-out losses every 1000 steps, not
+# 500. An arm, <policy>_h<horizon>_var<var_scale>_<replan|fullplan>, adds its policy and its
+# exploration CEM (horizon in env steps). The environment and seed come from the command line:
+# environment=<name> seed=<k>.
+defaults:
+  - /experiment/env_suite/adapting_10k  # absolute: resolves the same where included
+  - _self_
+
+max_action: 50                # px: about the p95 of the pretraining actions' norm (#57)
+eval:
+  every: 1000                 # steps: a checkpoint and the held-out losses at 0, every k, the last
+wandb:
+  group: online-explorer-cem-horizon-grid
