@@ -4,9 +4,9 @@ How to get each figure and table of the report *CurioJEPA: Enabling JEPA to Expl
 with this repo, and the numbers of its Policy Variants appendix. [EXPERIMENTS.md](EXPERIMENTS.md)
 covers every other experiment.
 
-- **Drawing needs no model and no GPU.** Figures 1, 2, 3, 5 and 6 are drawn from the runs' npz logs
-  and configs, two kinds of json made from them ([Draw](#draw)), and the environments' configs and
-  goals in git. From the same logs, the commands below give the report's figures pixel for pixel.
+- **Drawing needs no model and no GPU.** Every figure, and Table 1, is made from the runs' npz logs
+  and configs and the environments' configs and goals in git. From the same logs, the commands
+  below give the report's figures pixel for pixel, and the table's counts.
 - **Retraining matches only statistically.** GPU updates are not deterministic, so your models will
   differ from ours. A success eval also varies by GPU type on one checkpoint: the contact run on
   square, seed 0, step 10,000, solved 92 of the 150 contact goals on an H200
@@ -25,7 +25,9 @@ folder's `.hydra/config.yaml`.
 ## The runs
 
 Figures 1, 2, 3, 5 and 6 draw the same 45 runs: 5 policies x 3 environments x seeds 0-2, 10,000
-training steps each.
+training steps each. Figure 4 and Table 1 compare some of them with runs that use another planner
+or another world model; [Figure 4](#figure-4-dns-search) and [Table 1](#table-1-dino-wm) say how to
+train those.
 
 | in the report | in the configs |
 |---|---|
@@ -90,8 +92,8 @@ done
 
 ## Draw
 
-First make the figures' two inputs from the runs: the list of runs with their path statistics,
-`results/path-stats/shortlist/<env>.json`, and the heatmaps' estimation error,
+For Figures 1, 2, 3, 5 and 6, first make two inputs from the runs: the list of runs with their
+path statistics, `results/path-stats/shortlist/<env>.json`, and the heatmaps' estimation error,
 `results/score-map-accuracy/long-plan/square/all.json`.
 
 ```bash
@@ -127,6 +129,7 @@ python analysis/paper/figures.py  # all five, to results/paper-figures/; or name
 
 Each of these five figures has a PDF, a PNG and a JSON of the values it draws.
 `--data <dir>` reads the runs and inputs from another folder. `--out <dir>` writes elsewhere.
+Figure 4 and Table 1 have scripts of their own, below.
 
 ## Figures and tables
 
@@ -135,10 +138,10 @@ Each of these five figures has a PDF, a PNG and a JSON of the values it draws.
 | Figure 1, agent and object paths | `figures.py paths` | seed 0's `trajectory/`, steps 9,001-10,000 |
 | Figure 2, MPC success | `figures.py success` | `success/oracle-short-goals/step<k>.npz` of the 45 runs |
 | Figure 3, teleports | `figures.py teleports` | the path statistics of square_teleport |
-| Figure 4, DNS paths | see [below](#figure-4-dns-search) | `trajectory/` of the prediction-error runs on square_teleport, with CEM and with DNS |
+| [Figure 4](#figure-4-dns-search), DNS paths | `python -m analysis.paper.dns_paths` | `trajectory/` of the prediction-error runs on square_teleport, with CEM and with DNS |
 | Figure 5, curiosity heatmaps | `figures.py scoremap` | `trajectory/` of the 9 curiosity runs on square; the estimation error |
 | Figure 6, interaction statistics | `figures.py pathstats` | the path statistics |
-| Table 1, DINO-WM | see [below](#table-1-dino-wm) | `success/` at step 2,000, seed 0 on square_circle |
+| [Table 1](#table-1-dino-wm), DINO-WM | `python -m analysis.paper.dino_table` | `success/` at step 2,000, seed 0 on square_circle, with AdaJEPA's model and with DINO-WM |
 
 Figure 5's `scoremap.json` also holds, under `checks`, numbers of the section on the heatmaps, per
 policy, seed and probe window, e.g. how often CEM's best candidate beats the predicted heatmap's
@@ -146,8 +149,9 @@ best cell (`analysis/paper/heatmaps.py` defines them).
 
 ### Figure 4: DNS search
 
-Draw the six prediction-error paths from the two groups of Square-teleport runs (seeds 0–2).
-Pass the two group folders directly. For the original logs, use the paths to
+Figure 4 compares two planners for prediction-error exploration on square_teleport: CEM, as in the
+runs above, and dominated novelty search (DNS). It draws seeds 0–2 of each. Pass the two group
+folders directly. For the original logs, use the paths to
 `online-explorers-long-plan-execution` (CEM) and `paper-dns` (DNS). The commands below use
 the group names from fresh training.
 
@@ -181,9 +185,10 @@ The figure uses `sweep/2026-12-19-online-paper-dns`. The other DNS config family
 
 ### Table 1: DINO-WM
 
-Recount the 150 short oracle goals for each policy on Square-circle, seed 0, step 2,000.
-The reader checks the training and evaluation configs, the episode seeds and the goal pairs.
-It scores the last simulator state of each episode and checks it against the saved outcome.
+Table 1 runs the same five policies with the DINO-WM PushT model in place of AdaJEPA's, and counts
+the oracle goals solved (of 150) on square_circle, seed 0, step 2,000. The script checks the
+training and evaluation configs, the episode seeds and the goal pairs. It scores the last
+simulator state of each episode and checks it against the saved outcome.
 
 ```bash
 root=eval_outputs/online
