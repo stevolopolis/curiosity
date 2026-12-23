@@ -1,0 +1,5 @@
+# @package _global_
+# online_eval.py +experiment=eval_objective_horizon/<variant>: the prior-work checkpoints scored
+# one setting at a time. latents: the default eval (alpha 1, a 25-env-step horizon), rerun for the
+# rows' latents (z_*).
+variant: latents
