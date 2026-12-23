@@ -2,7 +2,6 @@
 - adajepa (planning/adajepa.py's AdaJEPATrainer): the predictor's last transformer layer and its
   final norm at lr, the encoder's last submodule at encoder_lr, on AdaJEPA's loss: the
   sliding-window one-step latent MSE on the obs tokens, targets detached;
-- full_layers (AdaJEPATrainer too): the same loss on the whole predictor and the whole encoder;
 - full (FullFinetuner, the default): every module pretraining trained, with train.py's optimizers,
   on pretraining's loss; its config starts them fresh at a hundredth of train.py's lrs, on windows
   drawn from the whole stream (stream_replay_hanqi; ckpt_path resumes a checkpoint's optimizer
@@ -106,10 +105,11 @@ class FullFinetuner(AdaJEPATrainer):
             ),
         }
 
-    def predictor_optimizer(self, params):
-        """A new optimizer over params, of the class and lr the update gives the predictor."""
-        cls, _, lr = self._specs()["predictor_optimizer"]
-        return cls(params, lr=lr)
+    def predictor_optimizer(self, params, lr=None):
+        """A new optimizer over params, of the class the update gives the predictor, at lr (None:
+        the predictor's lr)."""
+        cls, _, predictor_lr = self._specs()["predictor_optimizer"]
+        return cls(params, lr=predictor_lr if lr is None else lr)
 
     def _make_optimizer(self):
         """train.py's optimizers, each over its modules' parameters() in train.py's order; each
@@ -132,7 +132,8 @@ class FullFinetuner(AdaJEPATrainer):
         segments that hold a full window; none while no segment does.
 
         merge=True concatenates temporally contiguous segments into one sequence.
-        Returns the per-step losses.
+        Returns per step the forward's loss_components, each averaged as the loss is: loss (the
+        optimizer's), z_loss, z_visual_loss, z_proprio_loss, curvature_loss_used_for_training.
         """
         if not obs_seqs or self.steps <= 0:
             return []
@@ -159,12 +160,15 @@ class FullFinetuner(AdaJEPATrainer):
         for step in range(self.steps):
             for optimizer in optimizers.values():
                 optimizer.zero_grad()
-            loss = torch.stack([self.wm(o, a)[3] for o, a in windows]).mean()
-            loss.backward()
+            parts = [self.wm(o, a)[4] for o, a in windows]  # loss_components: loss is [3]
+            terms = {k: torch.stack([p[k] for p in parts]).mean() for k in parts[0]}
+            terms["loss"].backward()
             for optimizer in optimizers.values():
                 optimizer.step()
-            step_losses.append(loss.item())
-            log.info("Full finetune step %d/%d  loss=%.6f", step + 1, self.steps, step_losses[-1])
+            values = torch.stack([v.detach() for v in terms.values()]).tolist()  # one sync
+            step_losses.append(dict(zip(terms, values)))
+            log.info("Full finetune step %d/%d  loss=%.6f", step + 1, self.steps,
+                     step_losses[-1]["loss"])
 
         self.wm.train_decoder = train_decoder  # restore it: the evals' terms keep the decoder's
         for module, params in self._adapted():

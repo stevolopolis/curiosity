@@ -1,16 +1,23 @@
 """validate() on every environment yaml with conf/online/train.yaml's steps and
 chunks_per_target; and per check, a copy of square broken in that one part, which must fail it
-(of square_circle, for the check between objects; of square_circle_kick, for the kick's).
+(of square_circle, for the check between objects; of square_circle_kick, for the kick's; of
+square with a teleport, for the teleport's).
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
 
 import json
 
+import numpy as np
 import pytest
 from omegaconf import OmegaConf
+from shapely.geometry import Polygon
+from shapely.ops import unary_union
 
-from online.environment import ENV_DIR, load, validate
+from online import collect_oracle_goals
+from online.environment import (
+    ENV_DIR, MIN_EVAL, block_polygons, load, oracle_split, stage_world, validate,
+)
 
 RUN = OmegaConf.load(ENV_DIR.parent / "train.yaml")
 SQUARE = ENV_DIR / "square.yaml"
@@ -168,6 +175,149 @@ def _object_unknown_field(cfg, goals, heldout):
 )
 def test_broken_kick_fails(tmp_path, break_it, error):
     _fails(tmp_path, SQUARE_CIRCLE_KICK, break_it, error)
+
+
+def _tag(pair):
+    """The tag of a square_circle pair: the objects whose goal pose is not their start's."""
+    moved = [i for i in (0, 1) if pair["start"][2 + 3 * i : 5 + 3 * i]
+             != pair["goal"][2 + 3 * i : 5 + 3 * i]]
+    return {"moved": moved, "teleport": False}
+
+
+def _untagged_object(oracle, goals):
+    oracle["stages"][0]["eval_tags"][0]["moved"] = []
+
+
+def _teleport_tag(oracle, goals):
+    oracle["stages"][0]["eval_tags"][0]["teleport"] = True
+
+
+def _tag_unknown_field(oracle, goals):
+    oracle["stages"][0]["eval_tags"][0]["kind"] = "both"
+
+
+def _tag_missing(oracle, goals):
+    oracle["stages"][0]["eval_tags"].pop()
+
+
+def _no_eval_tags(oracle, goals):
+    del oracle["stages"][0]["eval_tags"]
+
+
+def _two_stage_oracle(oracle, goals):
+    oracle["stages"].append(oracle["stages"][0])
+
+
+def _too_few_oracle(oracle, goals):
+    for split in ("eval", "eval_tags"):
+        oracle["stages"][0][split].pop()
+
+
+def _oracle_shares_train(oracle, goals):
+    pair = goals["stages"][0]["train"][0]
+    oracle["stages"][0]["eval"].append(pair)
+    oracle["stages"][0]["eval_tags"].append(_tag(pair))
+
+
+def _oracle_outside(oracle, goals):
+    pair = oracle["stages"][0]["eval"][0]
+    pair["goal"][2] = 600.0  # the square's x, past the right wall
+    oracle["stages"][0]["eval_tags"][0] = _tag(pair)
+
+
+def _oracle_trivial(oracle, goals):
+    pair = oracle["stages"][0]["eval"][0]
+    pair["goal"] = list(pair["start"])
+    oracle["stages"][0]["eval_tags"][0] = _tag(pair)
+
+
+def _oracle_off_split(oracle, goals):
+    stage = oracle["stages"][0]
+    for split in ("eval", "eval_tags"):  # put a both-move pair in a square-alone pair's place
+        stage[split][0] = stage[split][-1]
+
+
+@pytest.mark.parametrize(
+    "break_it, error",
+    [
+        (_untagged_object, r"oracle_long_goals stage 0 eval_tags 0: .* the pair moves objects \[0"),
+        (_teleport_tag, "oracle_long_goals stage 0 eval_tags 0: .* teleport tag needs a teleport"),
+        (_tag_unknown_field, "oracle_long_goals stage 0 eval_tags 0: "),
+        (_tag_missing, "oracle_long_goals stage 0: 149 eval_tags for 150 eval pairs"),
+        (_no_eval_tags, "oracle_long_goals stage 0: needs eval, eval_tags"),
+        (_two_stage_oracle, "oracle_long_goals: 2 stages; the curriculum gives 1"),
+        (_too_few_oracle, "oracle_long_goals stage 0: 149 eval, fewer than 150"),
+        (_oracle_shares_train, "oracle_long_goals stage 0: eval 150 shares a state with train"),
+        (_oracle_outside, "oracle_long_goals stage 0 eval 0 goal: object 0 lies .* outside the"),
+        (_oracle_trivial, "oracle_long_goals stage 0 eval 0: the start already meets the goal"),
+        (_oracle_off_split, r"oracle_long_goals stage 0: its eval pairs move .*\(0, 1\): 26.*"),
+        (None, None),  # the part whole passes
+    ],
+    ids=lambda x: x.__name__.lstrip("_") if callable(x) else None,
+)
+def test_broken_oracle_goals_fail(tmp_path, break_it, error):
+    """validate checks an oracle_long_goals part, here pairs the sampler draws in square_circle by
+    the standard's split (63 the square alone, 62 the circle alone, 25 both; no oracle plays
+    them: validate asks none), tagged, broken in one way each."""
+    cfg = OmegaConf.load(SQUARE_CIRCLE)
+    goals = load(cfg, "goals")
+    world, rng = stage_world(cfg, 0), np.random.default_rng(0)
+    bodies = [unary_union([Polygon(p) for p in block_polygons(o)]) for o in world["objects"]]
+    pairs = [collect_oracle_goals._pair(rng, bodies, world["objects"], moved, [])
+             for moved, n in oracle_split(len(bodies), MIN_EVAL) for _ in range(n)]
+    pairs = [{"start": start.tolist(), "goal": goal.tolist()} for start, goal in pairs]
+    oracle = {"stages": [{"eval": pairs, "eval_tags": [_tag(p) for p in pairs]}]}
+    path = tmp_path / "oracle.json"
+    cfg.oracle_long_goals = str(path)  # absolute: read in place of a file beside the yaml
+    if break_it is None:
+        path.write_text(json.dumps(oracle))
+        validate(cfg, RUN.steps, RUN.chunks_per_target)
+        return
+    break_it(oracle, goals)
+    path.write_text(json.dumps(oracle))
+    with pytest.raises(ValueError, match=error):
+        validate(cfg, RUN.steps, RUN.chunks_per_target)
+
+
+def _teleport_without_to(cfg, goals, heldout):
+    cfg.setup.teleport = {"marker": [429, 423]}
+
+
+def _marker_not_a_point(cfg, goals, heldout):
+    cfg.setup.teleport = {"marker": [429], "to": [150, 160]}
+
+
+def _marker_past_a_wall(cfg, goals, heldout):
+    cfg.setup.teleport = {"marker": [495, 256], "to": [150, 160]}  # its square 6 px past
+
+
+def _to_on_the_marker(cfg, goals, heldout):
+    cfg.setup.teleport = {"marker": [429, 423], "to": [429, 423]}
+
+
+def _to_against_a_wall(cfg, goals, heldout):
+    cfg.setup.teleport = {"marker": [429, 423], "to": [256, 60]}  # the square reaches 57 px
+
+
+@pytest.mark.parametrize(
+    "break_it, error",
+    [
+        (_teleport_without_to, r"setup teleport: \{marker: \[x, y\], to: \[x, y\]\}, finite"),
+        (_marker_not_a_point, r"setup teleport: \{marker: \[x, y\], to: \[x, y\]\}, finite"),
+        (_marker_past_a_wall, "setup teleport: the marker's square .* lies past a wall"),
+        (_to_on_the_marker, "setup teleport: an object landing at to .* clear of the marker"),
+        (_to_against_a_wall, "setup teleport: an object landing at to .* inside the walls"),
+    ],
+    ids=lambda x: x.__name__.lstrip("_") if callable(x) else None,
+)
+def test_broken_teleport_fails(tmp_path, break_it, error):
+    _fails(tmp_path, SQUARE, break_it, error)
+
+
+def test_square_with_a_teleport_meets_the_standard():
+    cfg = OmegaConf.load(SQUARE)
+    cfg.setup.teleport = {"marker": [429, 423], "to": [150, 160]}
+    validate(cfg, RUN.steps, RUN.chunks_per_target)
 
 
 def _fails(tmp_path, yaml, break_it, error):

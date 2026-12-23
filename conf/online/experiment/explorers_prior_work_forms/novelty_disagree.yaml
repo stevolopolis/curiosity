@@ -1,0 +1,6 @@
+# @package _global_
+# novelty_disagree: NGU's product, novelty_urlb's bonus times the factor of the members' variance.
+defaults:
+  - /experiment/explorers_prior_work_forms/base
+  - override /policy: novelty_disagree
+  - _self_

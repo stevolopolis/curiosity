@@ -1,0 +1,10 @@
+# @package _global_
+# The capped prederror arm with its error head trained on the last 10000 transitions, the whole
+# stream, not the last 2000.
+defaults:
+  - /experiment/explorers_capped_three_seeds/prederror
+  - _self_
+
+policy:
+  name: prederror_replay10k   # its own run dir and wandb run
+  replay_size: 10000

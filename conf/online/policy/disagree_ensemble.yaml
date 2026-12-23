@@ -6,10 +6,15 @@ defaults:
   - contact@contact           # the warm-up policy: contact.yaml's settings, under policy.contact
   - _self_
 
-_target_: online.curiosity.EnsembleDisagreePolicy
+_target_: online.explorers.curiosity.EnsembleDisagreePolicy
 _recursive_: false            # contact is built inside the policy, with its runtime seed
 name: disagree_ensemble
 plan_cfg: adajepa_plan_cem_pushobj.yaml  # under conf/: its planner.sub_planner is the CEM
+cem: {}                       # override plan_cfg's sub_planner keys for this CEM alone, e.g.
+                              # {horizon: 100, var_scale: 4}; horizon in env steps, a multiple
+                              # of frameskip
+execute_steps: 1              # the model steps of each plan executed before the next plan:
+                              # 1 replans every chunk; cem's horizon / frameskip, all of it
 n_members: 5                  # predictors, each randomly initialized from the policy's seed
-min_updates: 32               # until the members have trained this many updates, random actions
+member_lr: null               # the members' lr, in the update's predictor optimizer; null: its lr
 warmup: 100                   # steps of contact play first

@@ -1,5 +1,5 @@
 # scripted contact play: pick a push, go behind the block, push it, repeat
-_target_: online.policies.ContactPolicy
+_target_: online.explorers.contact.ContactPolicy
 name: contact
 approach_speed: 35            # px of PD-target displacement per env step
 push_speed: 20

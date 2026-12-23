@@ -1,7 +1,8 @@
 """Collect an environment's goal pairs and held-out segments: per stage, in the stage's world, its
 collector, a heuristic policy (conf/online/policy/<collector>.yaml), plays episodes from seeded
 random rests: each object at a random pose START_MARGIN px inside the walls, clear of the objects
-placed before it, the agent at rest at a random spot in ARENA clear of them all. The yaml's
+placed before it and of a teleport's marker, the agent at rest at a random spot in ARENA clear of
+them all. The yaml's
 recipe sets the play: `warmup` env steps into the episode, whose state is the start, then, from
 the start loaded as a run loads it, `pair_steps` for a train or eval pair (the start, the state
 it ends in) or SEGMENT_STEPS, the release's length, for a held-out segment (the start, the env
@@ -23,12 +24,12 @@ from omegaconf import OmegaConf
 from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
+from env.pusht.pusht_env import marker_box
 from env.pusht.pusht_wrapper import PushTWrapper
 from online.environment import (
-    AGENT_RADIUS, ENV_DIR, EPISODE_SEED, MIN_EVAL, MIN_HELDOUT, check_state, stage_world, write,
+    AGENT_RADIUS, ARENA, ENV_DIR, EPISODE_SEED, MIN_EVAL, MIN_HELDOUT, WALLS, block_polygons,
+    check_state, stage_world, write,
 )
-from online.policies import ARENA, WALLS
-from online.video import block_polygons
 
 SEGMENT_STEPS = 25  # env steps per held-out segment, as the release's
 START_MARGIN = 20  # px a rest's objects keep from the walls' inner faces
@@ -68,9 +69,10 @@ def _episodes(world, bodies, env_cfg, where, n, steps, seed):
         OmegaConf.load(ENV_DIR.parent / "policy" / f"{env_cfg.collector}.yaml"),
         seed=int(rng.integers(2**31)),
     )
+    keep_off = [] if world.teleport is None else [marker_box(world.teleport["marker"])]
     episodes = []
     while len(episodes) < n:
-        obs, _ = world.prepare(EPISODE_SEED, _rest(bodies, rng))
+        obs, _ = world.prepare(EPISODE_SEED, _rest(bodies, rng, keep_off))
         policy.set_task({})
         for _ in range(env_cfg.recipe.warmup):  # play into the episode
             obs, _, _, _ = world.step(policy.act(world, obs))
@@ -92,19 +94,19 @@ def _episodes(world, bodies, env_cfg, where, n, steps, seed):
     return episodes
 
 
-def _rest(bodies, rng):
+def _rest(bodies, rng, keep_off):
     """A rest state: each body (its polygon in its body frame) at a random pose START_MARGIN px
-    inside the walls' inner faces and clear of the bodies placed before it, the agent at rest at
-    a random spot in ARENA clear of them all."""
+    inside the walls' inner faces and clear of the bodies placed before it and of keep_off's
+    polygons (a teleport's marker), the agent at rest at a random spot in ARENA clear of them
+    all."""
     lo, hi = WALLS[0] + START_MARGIN, WALLS[1] - START_MARGIN
     poses, placed = [], []
     for body in bodies:
         while True:  # draw the pose until the object fits, clear of the others
             x, y, angle = rng.uniform(lo, hi), rng.uniform(lo, hi), rng.uniform(0, 2 * np.pi)
-            c, s = np.cos(angle), np.sin(angle)
-            xy = np.array(body.exterior.coords) @ np.array([[c, s], [-s, c]]) + (x, y)
+            xy = _pose_xy(body, x, y, angle)
             inside, polygon = xy.min() >= lo and xy.max() <= hi, Polygon(xy)
-            if inside and not any(polygon.intersects(p) for p in placed):
+            if inside and not any(polygon.intersects(p) for p in [*keep_off, *placed]):
                 break
         poses += [x, y, angle]
         placed.append(polygon)
@@ -112,6 +114,12 @@ def _rest(bodies, rng):
         agent = rng.uniform(*ARENA, 2)
         if min(p.distance(Point(agent)) for p in placed) >= AGENT_RADIUS:
             return np.array([*agent, *poses, 0, 0], np.float32)
+
+
+def _pose_xy(body, x, y, angle):
+    """The body's polygon (its body frame's, shapely) at the pose (x, y, angle): (n, 2) px."""
+    c, s = np.cos(angle), np.sin(angle)
+    return np.array(body.exterior.coords) @ np.array([[c, s], [-s, c]]) + (x, y)
 
 
 def main():

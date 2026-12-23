@@ -2,6 +2,7 @@ __pycache__
 *.pyc
 figures
 *outputs*
+results
 data
 wandb
 checkpoints

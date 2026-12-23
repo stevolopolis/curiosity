@@ -52,7 +52,7 @@ def _approach(world, seed, start, push, then=(0, 0)):
     touched, xy, kicks = False, [], []
     for t in range(40):
         _, _, _, info = world.step(np.array(then if touched else push, np.float32))
-        touched = touched or info["agent_contacts"][1] > 0
+        touched = touched or not np.isnan(info["contacts"][0, 2, 0])  # the agent, the circle
         xy.append(np.asarray(info["state"][5:7], np.float64))
         kicks += _kicks(t, info)
     return np.stack(xy), kicks
@@ -84,7 +84,7 @@ def _play(objects, steps):
         actions.append(policy.act(world, obs))
         obs, _, _, info = world.step(actions[-1])
         states.append(info["state"])
-        contacts.append(np.asarray(info["agent_contacts"]) > 0)
+        contacts.append(~np.isnan(info["contacts"][0, 1:-1, 0]))  # the agent with each object
         speeds.append(float(np.linalg.norm(world.blocks[1].velocity)))
         kicks += _kicks(t, info)
     return {"actions": actions, "states": np.stack(states), "contacts": np.stack(contacts),

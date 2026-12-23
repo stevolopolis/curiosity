@@ -51,14 +51,11 @@ def position_index(n_objects):
 
 
 def sim_step(env, action):
-    """PushTEnv.step's physics alone: its contact counters, this step's kicks drawn from the
+    """PushTEnv.step's physics alone: its contact record, this step's kicks drawn from the
     last step's contacts, and the PD substeps toward the action's target with each kick's drive,
     without its reward, observation or frame."""
     dt = 1.0 / env.sim_hz
-    env.n_contact_points = 0
-    env.n_agent_contact_points = [0] * len(env.blocks)
-    env.n_block_contact_points = 0
-    env.touched = set()
+    env._clear_contacts()
     env.kicks = np.zeros((len(env.blocks), 2))
     n_steps = env.sim_hz // env.control_hz
     action = np.array(action) * env.action_scale
@@ -73,7 +70,7 @@ def sim_step(env, action):
         if i < n_steps - 1:
             env._drive(drives, dt)
         env.space.step(dt)
-    env._touching = [n > 0 for n in env.n_agent_contact_points]
+    env._touching = (env._n_points[0, 1:-1] > 0).tolist()
 
 
 def cost(states, goal, objects):

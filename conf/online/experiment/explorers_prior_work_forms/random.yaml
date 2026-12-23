@@ -1,0 +1,6 @@
+# @package _global_
+# random: an N(0, 1) model action per chunk, the reference.
+defaults:
+  - /experiment/explorers_prior_work_forms/base
+  - override /policy: random
+  - _self_

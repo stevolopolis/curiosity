@@ -1,0 +1,9 @@
+# @package _global_
+# The capped novelty arm with novelty the distance to the 3rd nearest memory frame, not the 10th.
+defaults:
+  - /experiment/explorers_capped_three_seeds/novelty
+  - _self_
+
+policy:
+  name: novelty_k3            # its own run dir and wandb run
+  k: 3

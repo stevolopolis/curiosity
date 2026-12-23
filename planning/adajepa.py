@@ -191,9 +191,10 @@ class AdaJEPATrainer:
             raise ValueError(f"Unknown AdaJEPA optimizer: {self.optimizer_name!r}")
         return _OPTIMIZERS[self.optimizer_name](param_groups)
 
-    def predictor_optimizer(self, params):
-        """A new optimizer over params, of the class and lr the update gives the predictor."""
-        return _OPTIMIZERS[self.optimizer_name](params, lr=self.lr)
+    def predictor_optimizer(self, params, lr=None):
+        """A new optimizer over params, of the class the update gives the predictor, at lr (None:
+        the predictor's lr)."""
+        return _OPTIMIZERS[self.optimizer_name](params, lr=self.lr if lr is None else lr)
 
     def _prepare_segment(self, obs, act):
         """Move one (obs, act) segment to device and pad a dummy action for the

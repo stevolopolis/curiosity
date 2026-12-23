@@ -4,7 +4,7 @@ defaults:
 
 hydra:
   run:
-    dir: .                    # write nothing but <out_dir>/stage<s>.json
+    dir: .                    # write nothing but <out_dir>'s config.yaml and success/
   output_subdir: null
 
 env_name: null                # a world of conf/online/environment/ (not "environment": that is a config group here)

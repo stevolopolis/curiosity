@@ -19,15 +19,18 @@ update_every: 1               # loop steps per update; the buffer takes every ch
 reset: never                  # never: one world, each target starting where the last ended;
                               # per_task: each target restarts the env at its start state
 max_action: null              # px: cap on each env action's PD-target displacement in the
-                              # planning policies' CEM samples, plans and random draws
+                              # planning policies' CEM samples and plans
                               # (cap_projection); null: uncapped. The eval's MPC stays uncapped
+record_trajectory: true       # the trajectory's rows (trajectory/, online/trajectory.py) also
+                              # hold CEM's candidates, scores, plan and score map (cem_*)
+probe:                        # the probe rows (mapped): the last `rows` loop steps of every
+  every: 1000                 # `every`, the only rows with CEM's score map (cem_score_map); an
+  rows: 100                   # exploration CEM also logs the true one (cem_score_map_true) and
+                              # 20-step candidates (cem_*_long) there
 
 eval:                         # the held-out losses and the checkpoints
   every: 200                  # steps: held-out losses and a checkpoint at step 0, every k, the
                               # last; null: held-out losses at step 0 alone, no checkpoints
-
-video:                        # the stream's frames, x2, with the task's goal drawn in (orange)
-  every: 1000                 # env steps per segment: video/env_step<k>.mp4, wandb video/stream
 
 wandb:
   project: curiosity

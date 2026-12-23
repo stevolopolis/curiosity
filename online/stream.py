@@ -45,17 +45,23 @@ def model_segment(preprocessor, obses, env_actions, frameskip):
 def probe_segments(env, preprocessor, frameskip, heldout, worlds):
     """Per stage (stage<k>), its held-out segments replayed from their start states in its world
     (worlds[k], stage_world's; the env keeps the last), with the seed collect.py played them
-    with, so their kicks replay as collected: their model-stride (obs, act) lists."""
+    with, so their kicks replay as collected: their model-stride (obs, act) lists, and per
+    segment its states, (model steps, frameskip + 1, D), and env actions, (model steps,
+    frameskip, 2), by model step."""
     probes = {}
     for s, held in enumerate(heldout["stages"]):
         env.update_env(worlds[s])
-        obs_seqs, act_seqs = [], []
+        obs_seqs, act_seqs, states, actions = [], [], [], []
         for segment in held["segments"]:
             env_actions = np.asarray(segment["actions"], dtype=np.float32)
             start = np.asarray(segment["start"], np.float32)
-            obses, _ = env.rollout(EPISODE_SEED, start, env_actions)
+            obses, seg_states = env.rollout(EPISODE_SEED, start, env_actions)
             obs, act = model_segment(preprocessor, obses, env_actions, frameskip)
             obs_seqs.append(obs)
             act_seqs.append(act)
-        probes[f"stage{s}"] = (obs_seqs, act_seqs)
+            steps = range(len(env_actions) // frameskip)
+            states.append(np.stack([seg_states[j * frameskip : (j + 1) * frameskip + 1]
+                                    for j in steps]))
+            actions.append(env_actions.reshape(-1, frameskip, env_actions.shape[-1]))
+        probes[f"stage{s}"] = (obs_seqs, act_seqs, states, actions)
     return probes

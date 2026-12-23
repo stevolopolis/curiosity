@@ -1,0 +1,5 @@
+# @package _global_
+# The objective's visual MSE alone: alpha 0 drops the proprio term.
+variant: alpha0
+objective:
+  alpha: 0

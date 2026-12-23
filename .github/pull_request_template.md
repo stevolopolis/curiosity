@@ -30,6 +30,9 @@ behaviour quietly. If stacked: the branch this merges into. -->
       held-out segments >= 100
 - [ ] the held-out file from `python -m online.collect <name> <out>`, or its source in the
       yaml's comment
+- [ ] its oracle goals files, named under `oracle_long_goals` and `oracle_short_goals`, from
+      `python -m online.collect_oracle_goals <name> --set <set> --ckpt-base-path <release model
+      dir>`: per stage 150 eval pairs with their tags
 - [ ] `python -m pytest tests` passes; its counts are in `## Checks`
 
 ## Checks

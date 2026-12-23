@@ -1,0 +1,8 @@
+# prederror with a head on one frame alone, no action: e(z_{t+1}) regresses the log one-step
+# error of the transition that arrived at z_{t+1}; CEM sums e over the predicted frames 1..H
+# (Plan2Explore's prediction-error baseline, DreamerV2's ModelLoss)
+defaults:
+  - prederror                 # prederror.yaml's head, replay, CEM and warm-up, under policy
+  - _self_
+name: prederror_no_action
+action_input: false

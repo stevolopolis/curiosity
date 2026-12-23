@@ -1,0 +1,10 @@
+# CEM toward NGU's bonus: novelty_urlb's bonus of each imagined frame times min(max(alpha, 1), 5),
+# alpha = 1 + (err - mean) / std, err disagree_ensemble's members' variance there, the mean and
+# std those of the variance at the stream's newest transition after each chunk
+defaults:
+  - disagree_ensemble         # disagree_ensemble.yaml's members, CEM and warm-up, under policy
+  - _self_
+_target_: online.explorers.ngu.NoveltyDisagreePolicy
+name: novelty_disagree
+k: 12                         # novelty_urlb.yaml's: the nearest latents averaged
+knn_batch: 1024               # novelty_urlb.yaml's: memory frames drawn per chunk

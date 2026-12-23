@@ -4,16 +4,24 @@ defaults:
 
 hydra:
   run:
-    dir: .                    # write nothing but <run_dir>/success/step<step>.json
+    dir: .                    # write nothing but <run_dir>/success/[<variant>/]step<step>.npz
   output_subdir: null
 
 run_dir: null                 # an online_train.py run dir: its config names the environment
 step: null                    # the checkpoint step to evaluate, or watch: each as it is saved;
                               # null prints the run's table alone
 seed: 100                     # CEM's draws, restarted at every step (plan.py's seed)
+record_trajectory: false      # the rows also hold CEM's candidates, scores and plan (cem_*)
+variant: null                 # a name for settings other than the defaults: the results go to
+                              # <run_dir>/success/<variant>/, beside the settings (config.yaml)
+goal_set: contact             # the eval pairs: contact, the environment's goals file's;
+                              # oracle_short, its oracle_short_goals file's, under
+                              # variant=oracle-short-goals; oracle_long, its
+                              # oracle_long_goals file's, under variant=oracle-long-goals
 
 plan_cfg: adajepa_plan_cem_pushobj.yaml  # under conf/: the MPC over CEM, and the objective
 planner:                      # merged into plan_cfg's planner
   _target_: planning.mpc.MPCPlanner  # frozen: no update between replans
   replay_env: false           # step the envs on from where they stand, no replay per replan
   skip_done: true             # replan only the goals not yet reached
+objective: {}                 # merged into plan_cfg's objective, e.g. {alpha: 0}

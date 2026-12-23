@@ -9,3 +9,5 @@ collector: contact            # the heuristic policy (conf/online/policy/) that 
                               # held-out segments (online/collect.py)
 goals: square.goals.json      # per stage: (start, goal) state pairs, split train / eval
 heldout: square.heldout.json  # per stage: segments, a start state and env actions
+oracle_long_goals: square.oracle_long.goals.json  # eval pairs the oracle reaches, tagged
+oracle_short_goals: square.oracle_short.goals.json  # the same, reached within 25 env steps

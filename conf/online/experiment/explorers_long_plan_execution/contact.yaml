@@ -1,0 +1,6 @@
+# @package _global_
+# contact: scripted contact play, the reference.
+defaults:
+  - /experiment/explorers_long_plan_execution/base
+  - override /policy: contact
+  - _self_

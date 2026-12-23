@@ -1,0 +1,29 @@
+# the new shape with a teleport: one square block, and near the bottom-right corner a green
+# marker; a block pushed onto the marker lands at `to`, across the arena, with the agent moved by
+# the same vector (PushTEnv._teleport). Both spots were calibrated (PR #107):
+# - marker: the corner and the jitter off its diagonal (-4.6 px, of +-10) are default_rng(0)'s
+#   draws; its inset along the diagonal, 110 px from the walls' corner, is the farthest (5 px
+#   steps) at which at most 5% of contact's 100-env-step plays teleport (43 of 1000 seeded
+#   plays);
+# - to: of 8 spots on the diagonal through the centre, the one where the oracle (80 env steps)
+#   needs the teleport on the most trial pairs: 31 of 40 reached with it and on none of
+#   3 CEM seeds without it.
+# The goals and held-out segments are the collector's play from seeded random rests, by the
+# recipe (python -m online.collect square_teleport conf/online/environment/square_teleport
+# --train 200): 200 train and 150 eval pairs, 100 segments.
+name: square_teleport
+setup:                        # the world at step 0
+  objects: [{shape: square}]
+  teleport:                   # px; a block on the marker's 30 px square lands at `to`
+    marker: [429, 423]
+    to: [107, 112]
+curriculum: []                # changes to the world at fractions of `steps`; none yet
+collector: contact            # the heuristic policy (conf/online/policy/) that collects its
+                              # goal pairs and held-out segments (online/collect.py)
+recipe:                       # online/collect.py's play; the held-out segments are 25 steps
+  warmup: 50                  # env steps played from a random rest to a start
+  pair_steps: 25              # env steps from a pair's start to its goal
+goals: square_teleport.goals.json      # per stage: (start, goal) state pairs, split train / eval
+heldout: square_teleport.heldout.json  # per stage: segments, a start state and env actions
+oracle_long_goals: square_teleport.oracle_long.goals.json  # eval pairs the oracle reaches, tagged
+oracle_short_goals: square_teleport.oracle_short.goals.json  # the same, reached within 25 env steps

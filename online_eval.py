@@ -5,24 +5,46 @@ online/environment.py, which checks it first) for the stage current at the step;
 at a change's step is scored on the new stage, before any training in its world. MPC from each
 pair's start state to its goal state, the goal frame rendered from the goal state. CEM's draws
 restart from `seed`, so every step plans with the same draws. The result goes to
-<run_dir>/success/step<step>.json; a step whose file exists is skipped, so one SLURM array task per
-step can be requeued. A new result is also logged into the training's wandb run, while it trains
-or after: the success rate on the stage's goals (success/stage<k>), at its step, as one more
-writer in wandb's shared mode. Not when WANDB_MODE is disabled or offline, or the run did not log
-online. Each row also keeps every goal's final env state and log margin (< 0 iff success; the
-env's eval_state). Then it prints the run's table: per step, successes, the mean margin and the
-paired sign test against step 0. With step=null it prints the table alone. With step=watch it
-scores each checkpoint as it appears, polling the run dir, until <run_dir>/done marks the run's
-end and every checkpoint is scored.
+<run_dir>/success/step<step>.npz (online/trajectory.py's format): per goal its success and log
+margin (< 0 iff success; the env's eval_state), and a row per goal and replan that ran, each
+goal's up to its success; with record_trajectory the rows also hold CEM's candidates. A step whose
+file exists is skipped, so one SLURM array task per step can be requeued. An eval variant
+(`variant`: a name for settings other than the defaults, e.g. a CEM budget) writes under
+<run_dir>/success/<variant>/, beside its config.yaml, the settings it ran (seed, plan_cfg,
+planner, objective, record_trajectory, and goal_set unless contact, so a variant's config.yaml
+from before goal_set still matches); a variant whose config.yaml holds other settings fails (an
+objective that an older dir's config.yaml lacks reads as the default).
+Without a variant, seed, plan_cfg, planner, objective and goal_set must be conf/online/eval.yaml's
+(record_trajectory alone may change: it adds cem_* and changes no result). goal_set picks the
+eval pairs: contact (the default), the environment's goals file's; oracle_short and oracle_long,
+its oracle_short_goals and oracle_long_goals files' (online/collect_oracle_goals.py), under the
+variants oracle-short-goals and oracle-long-goals. A launch scores a checkpoint on the contact
+and the short oracle goals with two calls, step=<k>, then step=<k> goal_set=oracle_short
+variant=oracle-short-goals. A run saved before a goal set (its saved environment lacks the
+set's key) is scored on the file the checkout's yaml of its environment names; that key alone
+is read from the checkout. A new result of
+the default settings is also logged into the training's wandb run, while it trains or after: the
+success rate on the stage's goals (success/stage<k>), at its step, as one more writer in wandb's
+shared mode. Not when WANDB_MODE is disabled or offline, or the run did not log online. Then it
+prints the run's table: per step, successes, the mean margin and the paired sign test against
+step 0. With step=null it prints the table alone. With step=watch it scores each checkpoint as
+it appears, polling the run dir, until <run_dir>/done marks the run's end and every checkpoint
+is scored. The rows hold each state's goal_latent_dist, and the latents of each state and of
+the goal (z_*; online/trajectory.py). With step=backfill it adds goal_latent_dist alone to each
+of the run's eval files with rows written without it (success/ and every variant's dir): a
+replay of the file's rows in the eval's envs, encoded with its checkpoint, under the file's
+settings; the other fields stay as they were.
 
 usage (worktree root, ts env, GPU):
-  python online_eval.py run_dir=<run dir> step=<step | watch>
+  python online_eval.py run_dir=<run dir> step=<step | watch | backfill>
 """
 
 import json
 import logging
 import os
+import re
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import gym
@@ -32,19 +54,54 @@ import wandb
 from omegaconf import OmegaConf
 
 from env.venv import SubprocVectorEnv
-from online.environment import load, stage, stage_world, validate
-from online.success import compare_to_step0, make_workspace, read_successes, success_eval
+from online.environment import ENV_DIR, load, stage, stage_world, validate
+from online.success_eval import (
+    compare_to_step0, make_workspace, replay_goal_latent_dist, success_eval
+)
+from online.trajectory import add_columns, load_steps, save_config, save_success, success_path
+from online.trajectory import load as load_log
 from plan import load_model, segments_dset
 
 log = logging.getLogger(__name__)
 POLL_S = 30  # watch: seconds between looks at the run dir
+VARIANT_KEYS = ("seed", "plan_cfg", "planner", "objective", "record_trajectory")  # config.yaml
+GOAL_SETS = {"contact": "goals", "oracle_long": "oracle_long_goals",  # goal_set: the env's part
+             "oracle_short": "oracle_short_goals"}
 
 
-def _evaluate(cfg, run_dir, run_cfg, step):
-    out = run_dir / "success" / f"step{step}.json"
-    if out.exists():
-        log.info(f"{out} exists, skipped")
-        return False
+def _plan_dict(settings):
+    """settings' plan_cfg (under conf/) with their planner and objective merged into its own, as
+    the plain dict make_workspace takes."""
+    plan_cfg = OmegaConf.load(Path(__file__).resolve().parent / "conf" / settings.plan_cfg)
+    plan_dict = OmegaConf.to_container(
+        OmegaConf.merge(plan_cfg, {"planner": settings.planner, "objective": settings.objective})
+    )
+    for key in ("defaults", "hydra"):
+        plan_dict.pop(key)
+    return plan_dict
+
+
+def _goals_file(env_cfg, part):
+    """The name of the environment's goals file of a part: the run's saved environment's, or,
+    when it lacks the part (a run saved before the oracle goals, PR #106), the one the
+    checkout's yaml of that environment names. That one key alone is read from the checkout:
+    the world and every other part stay the run's own."""
+    if env_cfg.get(part) is not None:
+        return env_cfg[part]
+    path = ENV_DIR / f"{env_cfg.name}.yaml"
+    name = OmegaConf.load(path).get(part) if path.exists() else None
+    if name is None:
+        raise ValueError(f"{env_cfg.name} has no {part}: neither the run's saved environment "
+                         f"nor {path} names one")
+    return name
+
+
+@contextmanager
+def _workspace(settings, run_dir, run_cfg, step):
+    """The eval's workspace (online/success_eval.py's make_workspace) for checkpoint step of the
+    run, with settings' seed, plan_cfg, planner and objective (_plan_dict), on the stage's eval
+    pairs of settings' goal_set (contact when a variant's config.yaml names none); and the stage.
+    Its env workers stop at exit."""
     ckpt = run_dir / "checkpoints" / f"model_step{step}.pth"
     if not ckpt.exists():
         raise FileNotFoundError(ckpt)
@@ -53,13 +110,11 @@ def _evaluate(cfg, run_dir, run_cfg, step):
     wm = load_model(ckpt, model_cfg, model_cfg.num_action_repeat, device=device)
     wm.eval()
     dset = segments_dset(model_cfg)
-    plan_cfg = OmegaConf.load(Path(__file__).resolve().parent / "conf" / cfg.plan_cfg)
-    plan_dict = OmegaConf.to_container(OmegaConf.merge(plan_cfg, {"planner": cfg.planner}))
-    for key in ("defaults", "hydra"):
-        plan_dict.pop(key)
+    plan_dict = _plan_dict(settings)
     env_cfg = run_cfg.environment
     s = stage(env_cfg.curriculum, step, run_cfg.steps)
-    pairs = load(env_cfg, "goals")["stages"][s]["eval"]
+    part = GOAL_SETS[settings.get("goal_set", "contact")]
+    pairs = load({part: _goals_file(env_cfg, part)}, part)["stages"][s]["eval"]
     envs = SubprocVectorEnv(
         [
             lambda: gym.make(model_cfg.env.name, *model_cfg.env.args, **model_cfg.env.kwargs)
@@ -68,25 +123,59 @@ def _evaluate(cfg, run_dir, run_cfg, step):
     )
     try:
         world = stage_world(env_cfg, s)
-        ws = make_workspace(plan_dict, wm, dset, envs, model_cfg, pairs, world, cfg.seed)
-        t0 = time.perf_counter()
-        result = success_eval(ws, cfg.seed)
-        t_eval = time.perf_counter() - t0
+        yield make_workspace(plan_dict, wm, dset, envs, model_cfg, pairs, world, settings.seed), s
     finally:
         envs.close()  # stop the workers, else the exit hangs
-    row = {
-        "step": step,
-        "stage": s,
-        **result,  # per goal: successes, final_states, margin
-        "gpu": torch.cuda.get_device_name() if device == "cuda" else "cpu",
-        "t_eval_s": t_eval,
-    }
-    out.parent.mkdir(exist_ok=True)
-    tmp = out.with_suffix(".tmp")
-    tmp.write_text(json.dumps(row) + "\n")
-    os.replace(tmp, out)  # a killed job leaves no partial file to skip
-    log.info(f"Wrote {out} ({t_eval:.1f}s, {row['gpu']})")
-    return True
+
+
+def _evaluate(cfg, run_dir, run_cfg, step):
+    out = success_path(run_dir, step, cfg.variant)
+    if out.exists():
+        log.info(f"{out} exists, skipped")
+        return None
+    with _workspace(cfg, run_dir, run_cfg, step) as (ws, s):
+        t0 = time.perf_counter()
+        result, rows = success_eval(ws, cfg.seed, cfg.record_trajectory)
+        t_eval = time.perf_counter() - t0
+    gpu = torch.cuda.get_device_name() if torch.cuda.is_available() else "cpu"
+    rows = [{**row, "stage": s} for row in rows]
+    save_success(out, result["success"], rows, margin=result["margin"], gpu=gpu,
+                 t_eval_s=t_eval, ckpt_step=step, ckpt_stage=s)  # in one go: no partial file
+    log.info(f"Wrote {out} ({len(rows)} rows, {t_eval:.1f}s, {gpu})")
+    return result["success"], s
+
+
+def _backfill(run_dir, run_cfg):
+    """Add goal_latent_dist to each of the run's eval files with rows that lacks it (success/ and
+    each variant's dir), from a replay of its rows (online/success_eval.py's
+    replay_goal_latent_dist) with the file's settings (conf/online/eval.yaml's, under its
+    variant's config.yaml) and its checkpoint. A file without rows (converted from an old
+    eval) is listed and skipped."""
+    defaults = OmegaConf.load(Path(__file__).resolve().parent / "conf" / "online" / "eval.yaml")
+    success = run_dir / "success"
+    dirs = [success, *sorted(d for d in success.iterdir() if d.is_dir())] if success.is_dir() \
+        else []
+    for d in dirs:
+        settings = defaults if d == success else OmegaConf.merge(  # fill objective in old dirs
+            defaults, OmegaConf.load(d / "config.yaml"))
+        found = (re.fullmatch(r"step(\d+)\.npz", f.name) for f in d.iterdir())
+        for k in sorted(int(m[1]) for m in found if m):  # load_steps' files, one at a time
+            path = d / f"step{k}.npz"
+            table = load_log(path)
+            if "states" not in table:
+                log.info(f"{path}: no rows, skipped")
+                continue
+            if "goal_latent_dist" in table:
+                log.info(f"{path}: has goal_latent_dist, skipped")
+                continue
+            t0 = time.perf_counter()
+            with _workspace(settings, run_dir, run_cfg, int(table["ckpt_step"])) as (ws, s):
+                if s != table["ckpt_stage"]:
+                    raise ValueError(f"{path}: stage {table['ckpt_stage']}, the run's is {s}")
+                dist = replay_goal_latent_dist(ws, table)
+            add_columns(path, goal_latent_dist=dist)
+            log.info(f"Wrote goal_latent_dist into {path} ({len(dist)} rows, "
+                     f"{time.perf_counter() - t0:.1f}s)")
 
 
 def _attach(run_dir, run_cfg, run_id, step, finish):
@@ -124,7 +213,7 @@ def _summary(latest, done, row):
     }
 
 
-def _log_success(run_dir, run_cfg, step, result):
+def _log_success(run_dir, run_cfg, step, success, stage):
     """Log the step's success rate into the training's wandb run, beside its other writers. Any
     writer's attach shows the run as running, and one that exits without finishing it leaves it
     so, then crashed. So an eval finishes the run once training is done: by online_train.py's done
@@ -144,8 +233,7 @@ def _log_success(run_dir, run_cfg, step, result):
     _attach(run_dir, run_cfg, run_id, step, finished)
     wandb.define_metric("step", summary="none")  # leave the run's summary step to training
     wandb.define_metric("*", step_metric="step")  # plot on the logged step; shared drops step=
-    succ = result["successes"]
-    row = {"step": step, f"success/stage{result['stage']}": sum(succ) / len(succ)}
+    row = {"step": step, f"success/stage{stage}": sum(success) / len(success)}
     wandb.log(row)
     wandb.summary.update(_summary(latest, done, row))
     wandb.finish()
@@ -156,9 +244,11 @@ def _log_success(run_dir, run_cfg, step, result):
 
 
 def _score(cfg, run_dir, run_cfg, step):
-    """Evaluate the step, unless its file exists, and log a new result into the training's run."""
-    if _evaluate(cfg, run_dir, run_cfg, step):
-        _log_success(run_dir, run_cfg, step, read_successes(run_dir)[step])
+    """Evaluate the step, unless its file exists, and log a new result of the default settings
+    into the training's run."""
+    scored = _evaluate(cfg, run_dir, run_cfg, step)  # None if skipped
+    if scored is not None and cfg.variant is None:
+        _log_success(run_dir, run_cfg, step, *scored)
 
 
 def _watch(cfg, run_dir, run_cfg):
@@ -166,7 +256,7 @@ def _watch(cfg, run_dir, run_cfg):
     while True:
         done = (run_dir / "done").exists()  # before the listing: done follows the last save
         saved = sorted(int(p.stem[10:]) for p in (run_dir / "checkpoints").glob("model_step*.pth"))
-        todo = [s for s in saved if not (run_dir / "success" / f"step{s}.json").exists()]
+        todo = [s for s in saved if not success_path(run_dir, s, cfg.variant).exists()]
         for step in todo:
             _score(cfg, run_dir, run_cfg, step)
         if done and not todo:
@@ -175,19 +265,48 @@ def _watch(cfg, run_dir, run_cfg):
             time.sleep(POLL_S)
 
 
+def _changed(cfg):
+    """The settings that change the result (seed, plan_cfg, planner, objective, goal_set) set
+    apart from conf/online/eval.yaml's."""
+    defaults = OmegaConf.load(Path(__file__).resolve().parent / "conf" / "online" / "eval.yaml")
+    keys = ("seed", "plan_cfg", "planner", "objective", "goal_set")
+    return [k for k in keys if cfg[k] != defaults[k]]
+
+
+def _save_variant(cfg, out):
+    """Write the variant's settings to out's config.yaml, or check them against the one there:
+    VARIANT_KEYS, and goal_set unless contact, which leaves a contact variant's config as before
+    goal_set. An objective that file lacks (its dir is older than the setting) reads as
+    conf/online/eval.yaml's; no other setting is filled in."""
+    defaults = OmegaConf.load(Path(__file__).resolve().parent / "conf" / "online" / "eval.yaml")
+    settings = {k: cfg[k] for k in VARIANT_KEYS}
+    if cfg.goal_set != "contact":
+        settings["goal_set"] = cfg.goal_set
+    save_config(out / "config.yaml", settings, {"objective": defaults.objective})
+
+
 @hydra.main(config_path="conf/online", config_name="eval")
 def main(cfg: OmegaConf):
     run_dir = Path(cfg.run_dir)
     run_cfg = OmegaConf.load(run_dir / ".hydra" / "config.yaml")
     validate(run_cfg.environment, run_cfg.steps, run_cfg.chunks_per_target)
+    if cfg.step == "backfill":
+        _backfill(run_dir, run_cfg)
+        return
+    changed = _changed(cfg)
+    if cfg.variant is None and changed:
+        raise ValueError(f"{', '.join(changed)} differ from conf/online/eval.yaml's: name a "
+                         "variant=<name> for them")
+    out = success_path(run_dir, 0, cfg.variant).parent
+    if cfg.variant is not None:  # its settings, or a check against those its dir holds
+        _save_variant(cfg, out)
     if cfg.step == "watch":
         _watch(cfg, run_dir, run_cfg)
     elif cfg.step is not None:
         _score(cfg, run_dir, run_cfg, cfg.step)
-    for row in compare_to_step0(read_successes(run_dir)):
+    for row in compare_to_step0(load_steps(out)):
         line = f"step={row['step']} stage{row['stage']}={row['successes']}/{row['n']}"
-        if row["margin"] is not None:
-            line += f" margin={row['margin']:.3f}"
+        line += f" margin={row['margin']:.3f}"
         if row["p"] is not None:
             line += f" (lost {row['lost']}, gained {row['gained']}, p={row['p']:.2g})"
         log.info(line)

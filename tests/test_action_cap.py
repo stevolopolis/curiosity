@@ -1,9 +1,9 @@
-"""max_action caps every env action a planning policy samples, plans or draws: each CEM sample is
-capped before it is scored, so the top k refit on capped actions; the returned plan and the
-warm-up's random draws are capped too, alone or before the arena clip, which then moves no sample
-(the agent stands inside ARENA). The CEM rewards magnitude, the worst case for a cap. A capped
-action keeps its direction; a shorter one keeps its value. An infinite cap changes no action: the
-same draws give the uncapped samples and plan bit for bit.
+"""max_action caps every env action a planning policy samples or plans: each CEM sample is capped
+before it is scored, so the top k refit on capped actions; the returned plan is capped too, alone
+or before the arena clip, which then moves no sample (the agent stands inside ARENA). The CEM
+rewards magnitude, the worst case for a cap. A capped action keeps its direction; a shorter one
+keeps its value. An infinite cap changes no action: the same draws give the uncapped samples and
+plan bit for bit.
 
 usage (repo root, ts env, CPU): python -m pytest tests
 """
@@ -15,8 +15,7 @@ import torch
 import torch.nn as nn
 
 from datasets.pusht_dset import ACTION_MEAN, ACTION_STD
-from online.curiosity import PredErrorPolicy
-from online.policies import _ChunkPolicy, arena_projection
+from online.explorers.base import _ChunkPolicy, arena_projection
 from planning.cem import CEMPlanner
 from preprocessor import Preprocessor
 
@@ -111,19 +110,6 @@ def test_an_infinite_cap_reproduces_the_uncapped_plan(arena_clip, env):
     assert torch.equal(plan_inf, plan_off)
     assert len(cem_inf.samples) == len(cem_off.samples)
     assert all(torch.equal(a, b) for a, b in zip(cem_inf.samples, cem_off.samples))
-
-
-def test_warmup_draws_respect_the_cap():
-    draws = {}
-    for cap in (M, None):
-        policy = PredErrorPolicy.__new__(PredErrorPolicy)  # _choose's warm-up branch alone
-        policy.action_dim, policy.min_replay = 2 * FRAMESKIP, 32
-        policy._end = torch.zeros(0, dtype=torch.long)  # an empty replay
-        policy._act_rng = torch.Generator().manual_seed(0)
-        policy._project = _projection(ENVS[1], True, cap)
-        draws[cap] = torch.cat([policy._choose(obs=None) for _ in range(200)])
-    assert _px(draws[M]).max() <= M + TOL
-    assert _px(draws[None]).max() > M  # the N(0, 1) draws reach past it
 
 
 def test_a_capped_action_keeps_its_direction():

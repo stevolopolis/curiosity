@@ -16,7 +16,7 @@ _ChunkPolicy (online/policies.py) picks one model step per chunk: a subclass imp
 _plan(obs) -> (1, 1, action_dim), normalized.
 """
 
-from online.policies import RandomPolicy
+from online.explorers.random import RandomPolicy
 
 
 class RandomObservePolicy(RandomPolicy):

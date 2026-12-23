@@ -1,9 +1,11 @@
 """The environment standard: a world is one yaml, conf/online/environment/<name>.yaml, with its
-goal and held-out files beside it, in JSON. Its five parts:
+goal and held-out files beside it, in JSON. Its five parts, and a sixth, oracle_long_goals:
 - setup: the world at step 0; objects: one {shape} per block, a shape of PushTEnv.add_shape
   (square, circle, T, ...), with an optional kick, {p, distance}: at the start of each env step
   after one in which the agent touched the block, with probability p, the env moves the block
-  distance px in a uniformly random direction over that env step;
+  distance px in a uniformly random direction over that env step; an optional teleport,
+  {marker: [x, y], to: [x, y]} px: at the start of each env step, a block whose footprint
+  overlaps the marker's 30 x 30 px square moves to `to`, and the agent by the same vector;
 - curriculum: changes to the world, each {at: <fraction of the run's steps>, change: <type>,
   object: <its index in setup.objects>, ...} (stage_world): grow attaches an equilateral triangle
   outward on a boundary edge of the object, the edge drawn by its `seed`; reshape rebuilds the
@@ -12,18 +14,28 @@ goal and held-out files beside it, in JSON. Its five parts:
   and held-out segments (online/collect.py);
 - goals: per stage, (start, goal) state pairs, split train (the stream's targets) and eval
   (online_eval.py's goals); no episode in both; no start that already meets its goal;
-- heldout: per stage, segments, a start state and env actions (the held-out losses).
+- heldout: per stage, segments, a start state and env actions (the held-out losses);
+- oracle_long_goals: per stage, eval (start, goal) pairs no policy collected, drawn at random and
+  kept when the oracle reaches them (online/collect_oracle_goals.py), each with its tag, {moved:
+  [the objects whose goal pose is not their start pose], teleport: whether the oracle reached it
+  with the world's teleport and, on 3 CEM seeds, never without} (eval_tags), the pairs split
+  over the sets of objects they move as oracle_split says; online_eval.py's goals under
+  goal_set=oracle_long. Every world made from 2026-12-07 on has it; the older worlds may
+  lack it.
 A stage is the world between two curriculum changes. A state is the agent's xy, then x, y and
 angle per object, then the agent's velocity, as the env's state; a grown object's pose is its
 body frame's, the setup object's own.
 
-validate() checks a world before a run uses it: online_train.py and online_eval.py call it."""
+validate() checks a world before a run uses it: online_train.py and online_eval.py call it.
+In a world that never resets, the online loop keeps the objects inside the walls (WALLS): put_back
+moves each escaped object back (escape_shift)."""
 
 import itertools
 import json
 import math
 import random
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -33,20 +45,25 @@ from shapely.geometry import MultiPoint, Point, Polygon, box
 from shapely.geometry.polygon import orient
 from shapely.ops import nearest_points, unary_union
 
-from env.pusht.pusht_env import pymunk_to_shapely
+from env.pusht.pusht_env import block_polygons, marker_box, pymunk_to_shapely
 from env.pusht.pusht_wrapper import PushTWrapper
-from online.policies import ARENA, WALL_WIDTH, WALLS, wall_shift
-from online.video import block_polygons
 
 ENV_DIR = Path(__file__).resolve().parents[1] / "conf" / "online" / "environment"
 PARTS = ("name", "setup", "curriculum", "collector", "goals", "heldout")
 CHANGES = ("grow", "reshape")  # the curriculum's change types
 MIN_EVAL = 150  # eval pairs per stage: the n that separated arms in the October noise study
 MIN_HELDOUT = 100  # held-out segments per stage
+ALL_MOVE = 25  # oracle eval pairs per stage that move every object, of two or more objects
+ORACLE_PARTS = {"oracle_long_goals": True, "oracle_short_goals": False}  # an oracle goals part:
+# whether its pairs include the kind that moves every object (oracle_split's all_move)
 CONTACT_PX = 5.0  # px the agent, or an object, may sink into an object: contact under pushes
 AGENT_RADIUS = 15  # px, as PushTEnv._setup builds the agent
 EPISODE_SEED = 0  # the env seed collect.py plays each episode with, and its replays: kicks replay
 OBJECT_FIELDS = {"shape", "kick"}
+TELEPORT_FIELDS = {"marker", "to"}
+WALLS = (7.0, 504.0)  # inner faces of the arena walls, px
+WALL_WIDTH = 4.0  # the walls' thickness: segments at 5 and 506 px, of radius 2
+ARENA = (25.0, 487.0)  # agent-centre bounds: the walls less the agent's radius (15) and 3 px
 
 
 def load(env_cfg, part):
@@ -55,8 +72,8 @@ def load(env_cfg, part):
 
 
 def write(path, data):
-    """Write a goals or heldout file, {"stages": [{<split>: [<item>, ...]}, ...]}, one pair or
-    segment per line."""
+    """Write a goals, heldout or oracle goals file, {"stages": [{<split>: [<item>, ...]}, ...]},
+    one pair, segment or tag per line."""
     stages = []
     for stage in data["stages"]:
         splits = []
@@ -68,9 +85,14 @@ def write(path, data):
 
 
 def _float32(x):
-    """x with each number as the shortest decimal that reads back as the same float32."""
+    """x with each number as the shortest decimal that reads back as the same float32; a bool or
+    an int (a tag's) as it is."""
     if isinstance(x, dict):
         return {k: _float32(v) for k, v in x.items()}
+    if isinstance(x, (bool, np.bool_)):
+        return bool(x)
+    if isinstance(x, (int, np.integer)):
+        return int(x)
     if np.ndim(x):
         return [_float32(v) for v in x]
     return float(str(np.float32(x)))
@@ -99,9 +121,13 @@ def target_starts(curriculum, steps, chunks_per_target):
 
 def stage_world(env_cfg, s):
     """The world of stage s as the env's update_env takes it, {"objects": [{shape[, kick],
-    grown}, ...]}, plain: the setup's objects, changed by the curriculum's first s changes. A grow
-    adds a triangle [a, apex, b], in its object's body frame, px, to the object's grown; a reshape
-    makes the object its shape alone, as PushTEnv.reshape does."""
+    grown}, ...][, "teleport": {marker, to}]}, plain: the setup's objects, changed by the
+    curriculum's first s changes, and the setup's teleport, if it has one. A grow adds a triangle
+    [a, apex, b], in its object's body frame, px, to the object's grown; a reshape makes the
+    object its shape alone, as PushTEnv.reshape does."""
+    world = {}
+    if env_cfg.setup.get("teleport") is not None:
+        world["teleport"] = OmegaConf.to_container(env_cfg.setup.teleport)
     objects = [{**OmegaConf.to_container(o), "grown": []} for o in env_cfg.setup.objects]
     outlines = [_outline(o["shape"]) for o in objects]
     for change in env_cfg.curriculum[:s]:
@@ -111,7 +137,7 @@ def stage_world(env_cfg, s):
             objects[i]["grown"].append(triangle)
         else:
             objects[i], outlines[i] = {"shape": change.shape, "grown": []}, _outline(change.shape)
-    return {"objects": objects}
+    return {"objects": objects, **world}
 
 
 def _outline(shape):
@@ -240,9 +266,14 @@ def validate(env_cfg, steps, chunks_per_target):
         if not (ok and 0 < kick["p"] <= 1 and kick["distance"] > 0):
             raise ValueError(f"{name} setup object {i}: a kick is {{p in (0, 1], distance > 0 "
                              f"px, finite numbers}}; got {kick}")
+    if env_cfg.setup.get("teleport") is not None:
+        _check_teleport(name, env_cfg)
     goals, heldout = load(env_cfg, "goals"), load(env_cfg, "heldout")
-    for part, data, splits in (("goals", goals, ("train", "eval")),
-                               ("heldout", heldout, ("segments",))):
+    parts = [("goals", goals, ("train", "eval")), ("heldout", heldout, ("segments",))]
+    for part in ORACLE_PARTS:  # the optional sixth and seventh parts
+        if env_cfg.get(part) is not None:
+            parts.append((part, load(env_cfg, part), ("eval", "eval_tags")))
+    for part, data, splits in parts:
         if len(data["stages"]) != len(at):
             raise ValueError(f"{name} {part}: {len(data['stages'])} stages; the curriculum "
                              f"gives {len(at)}")
@@ -253,10 +284,18 @@ def validate(env_cfg, steps, chunks_per_target):
     world = PushTWrapper(with_velocity=True)
     for s, (g, h) in enumerate(zip(goals["stages"], heldout["stages"])):
         world.update_env(stage_world(env_cfg, s))
+        files = {part: data["stages"][s] for part, data, _ in parts}
+        pairs = [(part, split) for part in ("goals", *ORACLE_PARTS) if part in files
+                 for split in ("eval", "train") if split in files[part]]
         train = {tuple(pair[key]) for pair in g["train"] for key in ("start", "goal")}
-        for i, pair in enumerate(g["eval"]):
-            if tuple(pair["start"]) in train or tuple(pair["goal"]) in train:
-                raise ValueError(f"{name} goals stage {s}: eval {i} shares a state with train")
+        for part in (p for p, split in pairs if split == "eval"):
+            for i, pair in enumerate(files[part]["eval"]):
+                if tuple(pair["start"]) in train or tuple(pair["goal"]) in train:
+                    raise ValueError(f"{name} {part} stage {s}: eval {i} shares a state with "
+                                     f"train")
+        for part in ORACLE_PARTS:
+            if part in files:
+                _check_tags(name, env_cfg, s, part, files[part])
         for i, segment in enumerate(h["segments"]):
             actions = np.asarray(segment["actions"], np.float64)
             shaped = actions.ndim == 2 and actions.size and actions.shape[1] == 2
@@ -268,24 +307,109 @@ def validate(env_cfg, steps, chunks_per_target):
             # stage with targets needs a pair; past its pairs the draw repeats them (stream.py)
             ("goals", "eval"): MIN_EVAL,
             ("heldout", "segments"): MIN_HELDOUT,
+            ("oracle_long_goals", "eval"): MIN_EVAL,
+            ("oracle_short_goals", "eval"): MIN_EVAL,
         }
         for (part, split), n in least.items():
-            have = len((g if part == "goals" else h)[split])
+            have = len(files[part][split]) if part in files else n
             if have < n:
                 raise ValueError(f"{name} {part} stage {s}: {have} {split}, fewer than {n}")
-        states = [(f"goals stage {s} {split} {i} {key}", pair[key])
-                  for split in ("eval", "train") for i, pair in enumerate(g[split])
+        states = [(f"{part} stage {s} {split} {i} {key}", pair[key])
+                  for part, split in pairs for i, pair in enumerate(files[part][split])
                   for key in ("start", "goal")]
         states += [(f"heldout stage {s} segment {i} start", segment["start"])
                    for i, segment in enumerate(h["segments"])]
         for where, state in states:
             check_state(world, env_cfg, f"{name} {where}", state)
-        for split in ("eval", "train"):
-            for i, pair in enumerate(g[split]):
+        for part, split in pairs:
+            for i, pair in enumerate(files[part][split]):
                 start, goal = np.asarray(pair["start"]), np.asarray(pair["goal"])
                 if world.eval_state(goal, start)["success"]:  # the success eval's own check
-                    raise ValueError(f"{name} goals stage {s} {split} {i}: the start already "
+                    raise ValueError(f"{name} {part} stage {s} {split} {i}: the start already "
                                      f"meets the goal (eval_state), a trivial goal")
+        for part in ORACLE_PARTS:
+            if part in files:
+                _check_split(name, env_cfg, s, part, files[part])
+
+
+def oracle_split(n_objects, n, all_move=True):
+    """The oracle goals' split of n eval pairs over the sets of objects a pair moves, [(moved,
+    count)]. all_move False (the short set): each pair moves one object, the pairs split evenly
+    over the objects (square_circle's 150: 75 the square, 75 the circle), no pair moves two.
+    Else: One object: every pair moves it. Two or more: ALL_MOVE pairs move every object (the
+    oracle reaches about 2% of square_circle's such pairs within its 80 env steps) and the
+    others split evenly over the other nonempty sets, the earlier sets taking the remainder:
+    square_circle's 150 are 63 the square alone, 62 the circle alone, 25 both."""
+    sets = [list(c) for k in range(1, n_objects + 1)
+            for c in itertools.combinations(range(n_objects), k)]
+    if n_objects == 1:
+        return [(sets[0], n)]
+    if not all_move:  # the short set: one object a pair, no pair moves two or more
+        some = sets[:n_objects]
+        return [(m, n // len(some) + (j < n % len(some))) for j, m in enumerate(some)]
+    some, rest = sets[:-1], n - ALL_MOVE
+    return [(m, rest // len(some) + (j < rest % len(some))) for j, m in enumerate(some)] \
+        + [(sets[-1], ALL_MOVE)]
+
+
+def _check_split(name, env_cfg, s, part, oracle):
+    """An oracle goals stage's eval pairs move the sets of objects the standard's split of its
+    part names (oracle_split), each set as many pairs."""
+    have = Counter(tuple(tag["moved"]) for tag in oracle["eval_tags"])
+    split = oracle_split(len(env_cfg.setup.objects), len(oracle["eval"]), ORACLE_PARTS[part])
+    want = {tuple(m): n for m, n in split}
+    if have != want:
+        raise ValueError(f"{name} {part} stage {s}: its eval pairs move {dict(have)}; "
+                         f"the standard's split is {want}")
+
+
+def _check_tags(name, env_cfg, s, part, oracle):
+    """An oracle goals stage's tags match its eval pairs: one each, {moved: the objects whose goal
+    pose is not their start pose, in index order; teleport: a bool, true only in a world with a
+    teleport}."""
+    if len(oracle["eval_tags"]) != len(oracle["eval"]):
+        raise ValueError(f"{name} {part} stage {s}: {len(oracle['eval_tags'])} "
+                         f"eval_tags for {len(oracle['eval'])} eval pairs")
+    n = len(env_cfg.setup.objects)
+    for i, (pair, tag) in enumerate(zip(oracle["eval"], oracle["eval_tags"])):
+        start, goal = pair["start"], pair["goal"]
+        moved = [k for k in range(n) if start[2 + 3 * k : 5 + 3 * k] != goal[2 + 3 * k : 5 + 3 * k]]
+        teleport = tag.get("teleport")
+        ok = set(tag) == {"moved", "teleport"} and tag["moved"] == moved
+        if not (ok and isinstance(teleport, bool)
+                and (not teleport or env_cfg.setup.get("teleport") is not None)):
+            raise ValueError(f"{name} {part} stage {s} eval_tags {i}: {tag}; the pair "
+                             f"moves objects {moved}, and a teleport tag needs a teleport")
+
+
+def _check_teleport(name, env_cfg):
+    """The setup's teleport is {marker: [x, y], to: [x, y]} in finite px, its marker's square
+    lies inside the walls' inner faces, and every object of every stage landing at `to`, at any
+    angle, lies inside them and clear of the marker, so no landing teleports again."""
+    teleport = env_cfg.setup.teleport
+    ok = isinstance(teleport, Mapping) and set(teleport) == TELEPORT_FIELDS
+    for point in [teleport[k] for k in TELEPORT_FIELDS] if ok else []:
+        ok = ok and isinstance(point, Sequence) and len(point) == 2 and all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+            for v in point)
+    if not ok:
+        raise ValueError(f"{name} setup teleport: {{marker: [x, y], to: [x, y]}}, finite px; "
+                         f"got {teleport}")
+    marker = marker_box(teleport.marker)
+    x0, y0, x1, y1 = marker.bounds
+    if min(x0, y0) < WALLS[0] or max(x1, y1) > WALLS[1]:
+        raise ValueError(f"{name} setup teleport: the marker's square {marker.bounds} lies past "
+                         f"a wall's inner face")
+    objects = [o for s in range(len(env_cfg.curriculum) + 1)
+               for o in stage_world(env_cfg, s)["objects"]]
+    reach = max(np.linalg.norm(p, axis=1).max()  # an object's farthest point from its position
+                for o in objects for p in block_polygons(o))
+    to = np.array(teleport.to, np.float64)
+    inside = (to - reach >= WALLS[0]).all() and (to + reach <= WALLS[1]).all()
+    if not inside or marker.distance(Point(to)) <= reach:
+        raise ValueError(f"{name} setup teleport: an object landing at to {list(teleport.to)} "
+                         f"must lie inside the walls and clear of the marker at any angle: "
+                         f"{reach:.1f} px from both")
 
 
 def check_state(world, env_cfg, where, state):
@@ -327,3 +451,50 @@ def _is_shape(shape):
     except ValueError:
         return False
     return True
+
+
+def put_back(env):
+    """Move each object (env.blocks) that escape_shift finds outside the walls back inside,
+    keeping its angle, and by the same shift each object it would land in (deeper than
+    WALL_WIDTH), so the moved ones keep their layout and the physics pushes none apart. Returns
+    [(object index, shift)], empty if none escaped."""
+    shifts = []
+    for i, block in enumerate(env.blocks):
+        shift = escape_shift(block)
+        moving = [] if shift is None else [i]
+        while moving:  # move the object, then each one it lands in
+            j = moving.pop()
+            env.blocks[j].position += tuple(shift)
+            env.space.reindex_shapes_for_body(env.blocks[j])  # reindex: frames show the new pose
+            shifts.append((j, shift))
+            moving += _landed_in(env, j, [k for k, _ in shifts] + moving)
+    return shifts
+
+
+def _landed_in(env, j, moved):
+    """The objects not in moved that object j overlaps by more than WALL_WIDTH px."""
+    footprints = [pymunk_to_shapely(b, b.shapes) for b in env.blocks]
+    inner = footprints[j].buffer(-WALL_WIDTH)
+    return [k for k, f in enumerate(footprints) if k not in moved and inner.intersects(f)]
+
+
+def escape_shift(block):
+    """If a vertex of the block (a body) is outside the walls (past an outer face), the smallest
+    translation that puts every vertex back inside the inner faces; else None. A resting contact
+    sits about 0.1 px inside a wall (pymunk's collision slop), and hard pushes go deeper and
+    recover."""
+    shift = wall_shift(_block_vertices(block))
+    return shift if np.abs(shift).max() > WALL_WIDTH else None
+
+
+def wall_shift(verts):
+    """The smallest translation that puts every vertex (n, 2) inside the walls' inner faces: zero
+    when they all are."""
+    return np.maximum(WALLS[0] - verts.min(0), 0) + np.minimum(WALLS[1] - verts.max(0), 0)
+
+
+def _block_vertices(block):
+    """The block's outline points, px: a polygon's vertices, as pymunk holds them; a circle's,
+    its footprint's 64."""
+    geom = pymunk_to_shapely(block, block.shapes)
+    return np.array([xy for g in geom.geoms for xy in g.exterior.coords[:-1]])  # open rings

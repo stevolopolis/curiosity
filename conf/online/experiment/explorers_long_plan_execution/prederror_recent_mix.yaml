@@ -1,0 +1,6 @@
+# @package _global_
+# prederror_recent_mix: prederror whose head batches hold the newest 32 transitions (#101).
+defaults:
+  - /experiment/explorers_long_plan_execution/base
+  - override /policy: prederror_recent_mix
+  - _self_
