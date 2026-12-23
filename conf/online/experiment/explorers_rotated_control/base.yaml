@@ -1,0 +1,13 @@
+# @package _global_
+# The rotated-control sweep's settings, which every arm includes: the long-plan execution
+# sweep's (explorers_long_plan_execution/base: env_suite/adapting_10k, max_action 50, a
+# checkpoint and the oracle-set held-out losses every 1000 steps, the contact warm-up and the
+# probe rows), in its own wandb group. An arm adds its policy. The environment, seed and start
+# come from the command line: environment=square_rotated_control seed=<k>
+# ckpt_base_path=<release> (checkpoints/pushobj_shape_shift).
+defaults:
+  - /experiment/explorers_long_plan_execution/base  # absolute: resolves the same where included
+  - _self_
+
+wandb:
+  group: online-explorers-rotated-control

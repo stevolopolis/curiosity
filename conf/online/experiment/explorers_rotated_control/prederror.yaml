@@ -1,0 +1,6 @@
+# @package _global_
+# prederror: a head regresses the log one-step error, on the visual dims, of (z_t, a_t).
+defaults:
+  - /experiment/explorers_rotated_control/base
+  - override /policy: prederror
+  - _self_

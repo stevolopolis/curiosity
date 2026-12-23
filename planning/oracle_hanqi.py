@@ -52,15 +52,13 @@ def position_index(n_objects):
 
 def sim_step(env, action):
     """PushTEnv.step's physics alone: its contact record, this step's kicks drawn from the
-    last step's contacts, and the PD substeps toward the action's target with each kick's drive,
-    without its reward, observation or frame."""
+    last step's contacts, and the PD substeps toward the action's target (env._target, a rotated
+    control's turn included) with each kick's drive, without its reward, observation or frame."""
     dt = 1.0 / env.sim_hz
     env._clear_contacts()
     env.kicks = np.zeros((len(env.blocks), 2))
     n_steps = env.sim_hz // env.control_hz
-    action = np.array(action) * env.action_scale
-    if env.relative:
-        action = env.agent.position + action
+    action = env._target(action)
     drives = env._draw_kicks(n_steps)
     for i in range(n_steps):
         acceleration = env.k_p * (action - env.agent.position) + env.k_v * (

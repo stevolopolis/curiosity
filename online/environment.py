@@ -5,7 +5,10 @@ goal and held-out files beside it, in JSON. Its five parts, and a sixth, oracle_
   after one in which the agent touched the block, with probability p, the env moves the block
   distance px in a uniformly random direction over that env step; an optional teleport,
   {marker: [x, y], to: [x, y]} px: at the start of each env step, a block whose footprint
-  overlaps the marker's 30 x 30 px square moves to `to`, and the agent by the same vector;
+  overlaps the marker's 30 x 30 px square moves to `to`, and the agent by the same vector; an
+  optional rotated control, {x: px, amplitude: deg}: while the agent's x exceeds x at an env
+  step's start, the step's relative action turns by amplitude x sin(4 phi), phi the first
+  block's angle, its PD target clipped into ARENA; nothing is drawn;
 - curriculum: changes to the world, each {at: <fraction of the run's steps>, change: <type>,
   object: <its index in setup.objects>, ...} (stage_world): grow attaches an equilateral triangle
   outward on a boundary edge of the object, the edge drawn by its `seed`; reshape rebuilds the
@@ -18,7 +21,8 @@ goal and held-out files beside it, in JSON. Its five parts, and a sixth, oracle_
 - oracle_long_goals: per stage, eval (start, goal) pairs no policy collected, drawn at random and
   kept when the oracle reaches them (online/collect_oracle_goals.py), each with its tag, {moved:
   [the objects whose goal pose is not their start pose], teleport: whether the oracle reached it
-  with the world's teleport and, on 3 CEM seeds, never without} (eval_tags), the pairs split
+  with the world's teleport and, on 3 CEM seeds, never without[, half: in a world with a
+  rotated control, the side of x the pair lies in, left or right]} (eval_tags), the pairs split
   over the sets of objects they move as oracle_split says; online_eval.py's goals under
   goal_set=oracle_long. Every world made from 2026-12-07 on has it; the older worlds may
   lack it.
@@ -45,7 +49,7 @@ from shapely.geometry import MultiPoint, Point, Polygon, box
 from shapely.geometry.polygon import orient
 from shapely.ops import nearest_points, unary_union
 
-from env.pusht.pusht_env import block_polygons, marker_box, pymunk_to_shapely
+from env.pusht.pusht_env import ARENA, block_polygons, marker_box, pymunk_to_shapely
 from env.pusht.pusht_wrapper import PushTWrapper
 
 ENV_DIR = Path(__file__).resolve().parents[1] / "conf" / "online" / "environment"
@@ -54,16 +58,15 @@ CHANGES = ("grow", "reshape")  # the curriculum's change types
 MIN_EVAL = 150  # eval pairs per stage: the n that separated arms in the October noise study
 MIN_HELDOUT = 100  # held-out segments per stage
 ALL_MOVE = 25  # oracle eval pairs per stage that move every object, of two or more objects
-ORACLE_PARTS = {"oracle_long_goals": True, "oracle_short_goals": False}  # an oracle goals part:
-# whether its pairs include the kind that moves every object (oracle_split's all_move)
+ORACLE_PARTS = {"oracle_long_goals": True, "oracle_short_goals": False}  # a part: its all_move
 CONTACT_PX = 5.0  # px the agent, or an object, may sink into an object: contact under pushes
 AGENT_RADIUS = 15  # px, as PushTEnv._setup builds the agent
 EPISODE_SEED = 0  # the env seed collect.py plays each episode with, and its replays: kicks replay
 OBJECT_FIELDS = {"shape", "kick"}
 TELEPORT_FIELDS = {"marker", "to"}
+ROTATED_CONTROL_FIELDS = {"x", "amplitude"}
 WALLS = (7.0, 504.0)  # inner faces of the arena walls, px
 WALL_WIDTH = 4.0  # the walls' thickness: segments at 5 and 506 px, of radius 2
-ARENA = (25.0, 487.0)  # agent-centre bounds: the walls less the agent's radius (15) and 3 px
 
 
 def load(env_cfg, part):
@@ -85,12 +88,14 @@ def write(path, data):
 
 
 def _float32(x):
-    """x with each number as the shortest decimal that reads back as the same float32; a bool or
-    an int (a tag's) as it is."""
+    """x with each number as the shortest decimal that reads back as the same float32; a bool, an
+    int or a str (a tag's) as it is."""
     if isinstance(x, dict):
         return {k: _float32(v) for k, v in x.items()}
     if isinstance(x, (bool, np.bool_)):
         return bool(x)
+    if isinstance(x, str):  # a half tag
+        return x
     if isinstance(x, (int, np.integer)):
         return int(x)
     if np.ndim(x):
@@ -121,13 +126,16 @@ def target_starts(curriculum, steps, chunks_per_target):
 
 def stage_world(env_cfg, s):
     """The world of stage s as the env's update_env takes it, {"objects": [{shape[, kick],
-    grown}, ...][, "teleport": {marker, to}]}, plain: the setup's objects, changed by the
-    curriculum's first s changes, and the setup's teleport, if it has one. A grow adds a triangle
+    grown}, ...][, "teleport": {marker, to}][, "rotated_control": {x, amplitude}]}, plain: the
+    setup's objects, changed by the curriculum's first s changes, and the setup's teleport and
+    rotated control, if it has them. A grow adds a triangle
     [a, apex, b], in its object's body frame, px, to the object's grown; a reshape makes the
     object its shape alone, as PushTEnv.reshape does."""
     world = {}
     if env_cfg.setup.get("teleport") is not None:
         world["teleport"] = OmegaConf.to_container(env_cfg.setup.teleport)
+    if env_cfg.setup.get("rotated_control") is not None:
+        world["rotated_control"] = OmegaConf.to_container(env_cfg.setup.rotated_control)
     objects = [{**OmegaConf.to_container(o), "grown": []} for o in env_cfg.setup.objects]
     outlines = [_outline(o["shape"]) for o in objects]
     for change in env_cfg.curriculum[:s]:
@@ -268,6 +276,8 @@ def validate(env_cfg, steps, chunks_per_target):
                              f"px, finite numbers}}; got {kick}")
     if env_cfg.setup.get("teleport") is not None:
         _check_teleport(name, env_cfg)
+    if env_cfg.setup.get("rotated_control") is not None:
+        _check_rotated_control(name, env_cfg)
     goals, heldout = load(env_cfg, "goals"), load(env_cfg, "heldout")
     parts = [("goals", goals, ("train", "eval")), ("heldout", heldout, ("segments",))]
     for part in ORACLE_PARTS:  # the optional sixth and seventh parts
@@ -366,20 +376,47 @@ def _check_split(name, env_cfg, s, part, oracle):
 def _check_tags(name, env_cfg, s, part, oracle):
     """An oracle goals stage's tags match its eval pairs: one each, {moved: the objects whose goal
     pose is not their start pose, in index order; teleport: a bool, true only in a world with a
-    teleport}."""
+    teleport; and in a world with a rotated control alone, half: the side of its x the whole
+    pair lies in (_half), left or right}."""
     if len(oracle["eval_tags"]) != len(oracle["eval"]):
         raise ValueError(f"{name} {part} stage {s}: {len(oracle['eval_tags'])} "
                          f"eval_tags for {len(oracle['eval'])} eval pairs")
-    n = len(env_cfg.setup.objects)
+    n, rule = len(env_cfg.setup.objects), env_cfg.setup.get("rotated_control")
+    fields = {"moved", "teleport"} | ({"half"} if rule is not None else set())
     for i, (pair, tag) in enumerate(zip(oracle["eval"], oracle["eval_tags"])):
         start, goal = pair["start"], pair["goal"]
         moved = [k for k in range(n) if start[2 + 3 * k : 5 + 3 * k] != goal[2 + 3 * k : 5 + 3 * k]]
         teleport = tag.get("teleport")
-        ok = set(tag) == {"moved", "teleport"} and tag["moved"] == moved
+        half = None if rule is None else _half(start, goal, moved, rule.x)
+        ok = set(tag) == fields and tag["moved"] == moved and tag.get("half") == half
+        ok = ok and (rule is None or half is not None)  # a rotated control's pair in one half
         if not (ok and isinstance(teleport, bool)
                 and (not teleport or env_cfg.setup.get("teleport") is not None)):
             raise ValueError(f"{name} {part} stage {s} eval_tags {i}: {tag}; the pair "
-                             f"moves objects {moved}, and a teleport tag needs a teleport")
+                             f"moves objects {moved}, a teleport tag needs a teleport, and a "
+                             f"half tag a rotated control, the pair's side of it ({half})")
+
+
+def _half(start, goal, moved, x):
+    """The side of the midline x a pair lies in, at both ends the agent and each object it
+    moves (their x): "left" all below x, "right" all above, None neither."""
+    xs = np.array([state[k] for state in (start, goal) for k in (0, *(2 + 3 * i for i in moved))])
+    return "left" if (xs < x).all() else "right" if (xs > x).all() else None
+
+
+def _check_rotated_control(name, env_cfg):
+    """The setup's rotated control is {x: px, amplitude: deg}, finite numbers, x between the
+    walls' inner faces and amplitude in (0, 180]; and the setup has no teleport, whose pairs
+    the oracle goals' sampler draws by a recipe that ignores the halves."""
+    rule = env_cfg.setup.rotated_control
+    if env_cfg.setup.get("teleport") is not None:  # no world holds both: no half teleport pairs
+        raise ValueError(f"{name} setup: a rotated control and a teleport; a world has one")
+    ok = isinstance(rule, Mapping) and set(rule) == ROTATED_CONTROL_FIELDS and all(
+        isinstance(rule[k], (int, float)) and not isinstance(rule[k], bool)
+        and math.isfinite(rule[k]) for k in ROTATED_CONTROL_FIELDS)
+    if not (ok and WALLS[0] < rule.x < WALLS[1] and 0 < rule.amplitude <= 180):
+        raise ValueError(f"{name} setup rotated_control: {{x: px between the walls' inner faces, "
+                         f"amplitude: deg in (0, 180]}}, finite; got {rule}")
 
 
 def _check_teleport(name, env_cfg):
