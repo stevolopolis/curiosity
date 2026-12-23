@@ -34,20 +34,24 @@ of the contact heuristic. The report uses three environments: `square` (one bloc
 
 ![Planning success of each policy over training](assets/planning_success.png)
 
-*Share of held-out goals that the trained model reaches with model-predictive control (MPC): mean of
-three seeds, the range shaded. Top: an example goal, outlined in orange.*
+*Share of held-out goals that the trained model reaches with model-predictive control (MPC): 150 per
+environment, and in (d) the 50 that need the teleport. Mean of three seeds, the range shaded. A goal
+is a target pose for the blocks and the agent, one that a planner using the true simulator can reach
+within 25 actions ("oracle goals"). Top: an example of each task, the goal outlined in orange.*
 
 - Novelty and disagreement improve planning in `square` and `square_teleport`. On the goals that
-  need the teleport (d), both end above the contact heuristic.
+  need the teleport (d), all three curiosity policies end above the contact heuristic, novelty by
+  the most.
 - The contact heuristic remains the best policy in `square` and `square_circle`.
-- Prediction error helps little, and training on random actions makes the model worse.
+- Prediction error helps little elsewhere, and training on random actions makes the model worse.
 
-[EXPERIMENTS.md](EXPERIMENTS.md) has every experiment, including those the report leaves out.
+[EXPERIMENTS.md](EXPERIMENTS.md) has the numbers, and every experiment that the report leaves out.
 
 ## Installation
 
-You need Linux, conda and an NVIDIA GPU that PyTorch 2.3 (CUDA 12.1) supports, so not a Blackwell
-one. We used L40S, A100 and H200 cards.
+You need Linux, conda and an NVIDIA GPU that PyTorch 2.3 (CUDA 12.1) supports, which excludes the
+RTX 50 series and the B200. We used L40S, A100 and H200 cards, with 16 CPUs and 96 GB of memory per
+run.
 
 ```bash
 git clone https://github.com/stevolopolis/curiosity.git
@@ -88,21 +92,24 @@ python online_train.py +experiment=report policy=$POLICY environment=square seed
   ckpt_base_path=$PWD/checkpoints/pushobj_shape_shift
 
 # 2. score every checkpoint with MPC, then print the table of successes per step
-python online_eval.py run_dir=$RUN step=watch
+python online_eval.py run_dir=$RUN step=watch goal_set=oracle_short variant=oracle-short-goals
 
 # 3. render the exploration as a video
 python analysis/readout.py video $POLICY.mp4 $RUN --chart contact
 ```
 
-- A run's folder holds its checkpoints, its trajectory and its scores (`success/step<k>.npz`).
-- Step 2 can also run beside step 1, in a second shell: it scores each checkpoint as it is saved.
+- A run's folder holds its checkpoints, its trajectory and its scores, here in
+  `success/oracle-short-goals/`.
+- Step 2 can also run beside step 1, to score each checkpoint as it is saved. Start it once training
+  has begun, in a second shell with the same three variables. Both fit on one 48 GB GPU.
 - To repeat a run, change `seed` or `wandb.group`, or delete its folder first.
+- The warning that the `point_maze` environments are unavailable is harmless.
 
 ## Reproducing the report
 
 [REPRODUCE.md](REPRODUCE.md) has the commands behind every figure and table. The main comparison is
-45 runs of 10,000 steps (5 policies, 3 environments, 3 seeds). Our run logs are not included, so
-train the runs first.
+45 runs of 10,000 steps (5 policies, 3 environments, 3 seeds). Our run logs and trained checkpoints
+are not included, so train the runs first.
 
 ## Repository structure
 

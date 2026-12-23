@@ -30,8 +30,9 @@ oracle_short_goals: square.oracle_short.goals.json  # eval pairs an oracle reach
 oracle_long_goals: square.oracle_long.goals.json    # the same, in 80 env steps
 ```
 
-The two oracle files are optional. Distances are in pixels of the 512 x 512 arena. An env step is
-one agent action; a training step is five of them.
+The two oracle files are optional. `square` itself has no `recipe`, as its contact goals come from
+AdaJEPA's release. Distances are in pixels of the 512 x 512 arena. An env step is one agent action;
+a training step is five of them.
 
 ### Changes during a run: `curriculum`
 
@@ -80,7 +81,7 @@ Each file has one entry per stage:
 | File | Contents of `{"stages": [...]}` |
 |---|---|
 | `<name>.goals.json` | `{"train": [pair, ...], "eval": [pair, ...]}`, a pair being `{"start": state, "goal": state}` |
-| `<name>.heldout.json` | `{"segments": [{"start": state, "actions": [[x, y], ...]}, ...]}` |
+| `<name>.heldout.json`, `<name>.oracle.heldout.json` | `{"segments": [{"start": state, "actions": [[x, y], ...]}, ...]}` |
 | `<name>.oracle_short.goals.json`, `<name>.oracle_long.goals.json` | `{"eval": [pair, ...], "eval_tags": [tag, ...]}` |
 
 - **Contact goals** (`goals`) come from the scripted contact policy, so they favour a model trained
@@ -111,7 +112,15 @@ Each file has one entry per stage:
 
    Of the checkpoint, it reads the config alone. `--kind` and `--parts` split the work over several
    jobs. The docstring of `online/collect_oracle_goals.py` has the sampling recipe.
-4. Name the files in the yaml, then run `python -m pytest tests`, which checks every environment.
+4. Collect the held-out segments that the report's configs read, `<name>.oracle.heldout.json`. The
+   oracle planner plays them, not the contact policy:
+
+   ```bash
+   python -m online.collect_oracle_hanqi <name> --ckpt-base-path checkpoints/pushobj_shape_shift
+   ```
+
+5. Name the files of steps 2 and 3 in the yaml, then run `python -m pytest tests`, which checks
+   every environment.
 
 `validate` in `online/environment.py` makes these checks, also at the start of every run. Each stage
 needs:

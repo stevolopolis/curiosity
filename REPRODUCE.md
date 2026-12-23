@@ -5,7 +5,7 @@ Itself*. For every other experiment, see [EXPERIMENTS.md](EXPERIMENTS.md).
 
 | In the report | Runs it needs | Drawn in |
 |---|---|---|
-| Figure 1, agent and object paths | the 45 main runs (seed 0) | [Step 3](#step-3-draw-figures-1-2-3-5-and-6) |
+| Figure 1, agent and object paths | the 45 main runs (it shows seed 0) | [Step 3](#step-3-draw-figures-1-2-3-5-and-6) |
 | Figure 2, planning success | the 45 main runs | [Step 3](#step-3-draw-figures-1-2-3-5-and-6) |
 | Figure 3, teleports | the 45 main runs (`square_teleport`) | [Step 3](#step-3-draw-figures-1-2-3-5-and-6) |
 | Figure 4, paths with another planner | main runs, and 3 more | [Figure 4](#figure-4-dns-search) |
@@ -20,6 +20,8 @@ Itself*. For every other experiment, see [EXPERIMENTS.md](EXPERIMENTS.md).
   in `checkpoints/pushobj_shape_shift`. Run every command from the repo root.
 - **Our run logs are not included**, as they are too large for git. Train the runs first, then draw.
   Drawing needs no GPU.
+- **Logging:** training logs to Weights & Biases. Run `wandb login` first, or turn it off with
+  `export WANDB_MODE=disabled`.
 - **Cost of the 45 main runs:** about 120 GPU-hours of training, plus the evaluations, and 100 GB of
   disk. One run took 0.5 to 1.3 hours with `contact` or `random`, 2 to 3.5 with `prederror` or
   `novelty`, and 4 to 7 with `disagree`, on an L40S, A100 or H200.
@@ -77,12 +79,13 @@ python online_eval.py run_dir=$PWD/eval_outputs/online/report/novelty-square_see
 ```
 
 Runs are saved in `eval_outputs/online/report/<policy>-<environment>_seed<k>/`. To repeat one,
-delete its folder or add `wandb.group=<new name>`, which saves it under that name instead of
-`report`.
+delete its folder first.
 
 ## Step 3: Draw Figures 1, 2, 3, 5 and 6
 
-Once every run has finished, compute the path statistics and the heatmaps' estimation error:
+Once every run has finished, compute two inputs: statistics of the paths, and how far each policy's
+predicted heatmap is from the true one (Figure 5b; a heatmap gives the curiosity score across the
+arena). Keep the output paths, as `figures.py` reads them:
 
 ```bash
 run() {  # <policy> <environment> <seed>: its folder, as trained above
@@ -182,7 +185,6 @@ As with AdaJEPA's model, first train a starting model for 10,000 steps with the 
 All five policies start from it. Run in Bash:
 
 ```bash
-set -e
 export NVIDIA_TF32_OVERRIDE=0 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 export SDL_VIDEODRIVER=dummy
 D="$PWD/eval_outputs/online/paper-dino"
@@ -224,8 +226,9 @@ python -m analysis.paper.dino_table "$root/report" "$root/paper-dino" --other-se
 
 ## Policy variants (appendix)
 
-Goals solved (of 150) at step 10,000. The first three rows use the oracle goals, the last the
-contact goals.
+Goals solved (of 150) at step 10,000. The first three rows use the oracle goals, as the figures do.
+The last uses the contact goals, taken from scripted contact play ([the
+difference](docs/environments.md#goal-and-held-out-files)).
 
 | Variant | Runs | Solved |
 |---|---|---|
@@ -235,7 +238,8 @@ contact goals.
 | Evaluation with plans of 5, 10 or 20 steps | the policies of `explorers_prior_work_forms`, `square`, seed 0 | `contact` 88, 37, 14; `novelty` 83, 17, 9 |
 
 Train and evaluate a variant with its config. `prederror_no_action` is in
-`explorers_prior_work_forms/`, the other two in `explorers_long_plan_execution/`:
+`explorers_prior_work_forms/`, the other two in `explorers_long_plan_execution/`. In
+`square_circle`, start from step 1's model, as in step 2:
 
 ```bash
 python online_train.py +experiment=explorers_long_plan_execution/prederror_plan20_do5 \
@@ -244,9 +248,10 @@ RUN=$PWD/eval_outputs/online/online-explorers-long-plan-execution/prederror_plan
 python online_eval.py run_dir=$RUN step=10000 goal_set=oracle_short variant=oracle-short-goals
 ```
 
-For the last row, evaluate a run three times:
+For the last row, evaluate a main run three times:
 
 ```bash
+RUN=$PWD/eval_outputs/online/report/contact-square_seed0  # or novelty-square_seed0
 python online_eval.py run_dir=$RUN step=10000  # plans of 5 steps
 python online_eval.py run_dir=$RUN step=10000 +experiment=eval_objective_horizon/h10
 python online_eval.py run_dir=$RUN step=10000 +experiment=eval_objective_horizon/h20
@@ -259,13 +264,13 @@ solved() {  # <success npz> ...
   python -c 'import sys, numpy as np
 for f in sys.argv[1:]: print(int(np.load(f)["success"].sum()), f)' "$@"
 }
-solved $RUN/success/step10000.npz $RUN/success/{oracle-short-goals,h10,h20}/step10000.npz
+solved $RUN/success/step10000.npz $RUN/success/*/step10000.npz
 ```
 
 ## The original runs
 
-The report's figures come from runs made in several sweeps, each launched from a tagged commit. From
-their logs, the commands above draw the report's figures pixel for pixel.
+The report's figures come from several batches of runs (sweeps), each launched from a tagged commit.
+From their logs, the commands above draw the report's figures pixel for pixel.
 
 | Runs | Folder in `eval_outputs/online/` | Sweep tag | PR |
 |---|---|---|---|

@@ -6,7 +6,7 @@ leaves out. [REPRODUCE.md](REPRODUCE.md) has the commands behind the report's fi
 | Question | Short answer |
 |---|---|
 | [1. Which policy collects the best data?](#1-which-policy-collects-the-best-data-in-the-report) | the contact heuristic, then novelty and disagreement; novelty leads on the teleport environment's oracle goals |
-| [2. Which form of each objective works?](#2-which-form-of-each-objective-works) | the ones in the report; no variant beats them by more than the noise |
+| [2. Which form of each objective works?](#2-which-form-of-each-objective-works) | the ones in the report; no variant clearly beats them |
 | [3. Does planning further ahead help exploration?](#3-does-planning-further-ahead-help-exploration) | not clearly |
 | [4. Does the evaluation's planner matter?](#4-does-the-evaluations-planner-matter) | yes: longer plans score much lower |
 | [5. How should the world model be updated?](#5-how-should-the-world-model-be-updated) | with low learning rates, on data from the whole run |
@@ -26,10 +26,10 @@ leaves out. [REPRODUCE.md](REPRODUCE.md) has the commands behind the report's fi
   other names when they ran, which the sweep tags keep: [AGENTS.md](AGENTS.md) has the table. The
   curiosity policies plan with the cross-entropy method (CEM), as the evaluation does.
 - **Environments:** S = `square`, SC = `square_circle`, T = `square_teleport`.
-- **To rerun an experiment,** check out its sweep tag, the commit it was launched from, and use its
-  configs in `conf/online/experiment/<configs>/`. The configs are kept as launched, but some
-  settings have changed name since. A run is saved in `eval_outputs/online/<run
-  folder>/<arm>-<environment>_seed<k>/`; our own runs are too large for git and are not included.
+- **To rerun an experiment,** check out its sweep tag, the commit that its batch of runs (a sweep)
+  was launched from, and use its configs in `conf/online/experiment/<configs>/`. At a tag, use the
+  old policy names. A run is saved in `eval_outputs/online/<folder>/<arm>-<environment>_seed<k>/`;
+  our own runs are too large for git and are not included.
 - **Numbers like [#97]** link to the pull request with an experiment's full record.
 
 | Run folder | Configs | Sweep tag | PR |
@@ -93,14 +93,15 @@ Contact goals, S / SC. (n) is the number of seeds.
 | | the world model's learning rate (`disagree_wm_lr`) | 63 / 29 (1) | [#97] |
 | | the same, in an earlier implementation | 64.0 / 22.0 (3) | [#61] |
 | Prediction error | used in the report (`prederror`) | 43.7 / 25.0 (3) | [#97], [#108] |
-| | 32 of the head's 256 samples always the newest (`prederror_recent_mix`) | 43.7 / 27.7 (3) | [#108] |
+| | the head, the network that estimates the error, always trains on the 32 newest transitions (`prederror_recent_mix`) | 43.7 / 27.7 (3) | [#108] |
 | | head without the action (`prederror_no_action`) | 38 / 28 (1) | [#97] |
 | | both (`prederror_no_action_recent_mix`) | 55.5 / 26.5 (2) | [#108] |
 | | an earlier implementation, no contact warm-up | 34.3 / 19.3 (3) | [#61] |
 | | the same, head replay of 10,000 (`prederror_replay10k`) | 33.3 / 18.3 (3) | [#61] |
 | Empowerment | (`empowerment`) | 39.3 / 16.7 (3) | [#61] |
 
-- No variant of an objective beats the report's form by more than the noise.
+- No variant clearly beats the report's form. The largest gain is prediction error with both
+  changes: 12 goals on S and 2 on SC, over two seeds.
 - On the growing square ([#61], 3 seeds): `novelty_kth` 109.0, 3rd neighbour 102.3, disagreement
   77.3, prediction error 66.7, empowerment 48.3.
 
@@ -138,9 +139,11 @@ The same checkpoints, evaluated again with other planner settings.
 | `disagree` | 75 / 32 | 16 / 7 | 9 / 1 |
 | `prederror` | 44 / 24 | 11 / 7 | 7 / 3 |
 
-- **Objective weight** ([#104], `alpha0`, `alpha-dims`): no arm gains more than the noise.
-- **Search budget** ([#55], contact's model, S): 80 to 90 across eight budgets, the default's 82
-  among them.
+- **Objective weight** ([#104]): dropping the agent's position from the planner's distance to the
+  goal (`alpha0`), or weighting it by its number of dimensions (`alpha-dims`), gains no arm more
+  than the noise.
+- **Search budget** ([#55], contact's model, S): 80 to 90 goals with eight settings of CEM's
+  samples, its iterations and the number of replans, 82 with the default.
 - **Adapting during the evaluation** ([#55], contact's model, S): 92.
 
 ## 5. How should the world model be updated?
@@ -169,7 +172,7 @@ counted a square turned by 90 degrees as a miss, so they are not comparable with
 | `stream_replay` | whole-stream replay | 68.8 | no |
 | `lr_div3` | every learning rate / 3 | 67.3 | no |
 | `ema` | averaged weights | 59.3 | yes |
-| `base` | none: a tenth of `train.py`'s learning rates, the last 66 chunks | 50.4 | yes |
+| `base` | none: a tenth of `train.py`'s learning rates, on the last 66 training steps' data | 50.4 | yes |
 
 - `lr_div10` and `stream_replay` together became the default of `updater=full` in [#54].
 - The configs build on that default, so in the current code they no longer give the settings above.

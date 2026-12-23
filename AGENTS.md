@@ -43,7 +43,7 @@ the details this file leaves out.
 - `environment.py`: reads and validates an environment. `collect.py`, `collect_oracle_goals.py`:
   make its goal and held-out files.
 - `stream.py`: the run's targets. `buffer.py`: the chunks an update trains on.
-- `updaters.py`: how the world model trains. `full`, which the report uses, trains every module except the
+- `updaters.py`: how the world model trains. `full`, the default, trains every module except the
   decoder on the pretraining loss, at a hundredth of `train.py`'s learning rates, on 64 windows from
   the whole run. `adajepa` is AdaJEPA's own update.
 - `trajectory.py`: the run logs, their format and their loader.
@@ -58,6 +58,7 @@ the details this file leaves out.
   use `pusht/`. `datasets/`: AdaJEPA's data loaders.
 - `analysis/readout.py`: figures, videos and statistics of runs, a subcommand each.
   `analysis/paper/`: the report's figures and Table 1.
+- The ending `_hanqi` of some files and configs says who wrote them, nothing more.
 - `launch/`: the Slurm script that trains and scores one of the report's runs.
 - `tests/`: CPU tests, `python -m pytest tests`.
 - `checkpoints/`, `data/`, `eval_outputs/` and `results/` hold models, data, run outputs and
@@ -316,4 +317,5 @@ python plan.py --config-name adajepa_plan_cem_pushobj.yaml \
 - No option or config key before something needs it.
 - Downloaded files are untrusted: load torch files with `weights_only=True` where the code allows,
   and pickles only from the released data.
-- Never commit credentials, run outputs or launch scripts (`*.sh` and `*.slurm` are ignored).
+- Never commit credentials, run outputs or your own launch scripts (`*.sh` and `*.slurm` are
+  ignored).
