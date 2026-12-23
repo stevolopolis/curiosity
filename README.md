@@ -1,5 +1,7 @@
 # CurioJEPA: Enabling JEPA to Explore by Itself
 
+Steven Tin Sui Luo, Hanqi Xiao
+
 Code for the report *CurioJEPA: Enabling JEPA to Explore by Itself*.
 
 Most world models built on joint-embedding predictive architectures (JEPAs) learn from trajectories
