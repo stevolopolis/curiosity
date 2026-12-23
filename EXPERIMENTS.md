@@ -10,7 +10,8 @@ uses it. `REPRODUCE.md` says how to run and redraw the report's.
 - **Noise.** One stored checkpoint (#55's contact run on `square`) solved 82 contact goals on an
   L40S and 93 on an H200, a day apart and on two versions of the eval code. Read one-seed
   differences under about 15 goals as ties.
-- **Where a run is.** `eval_outputs/online/<run folder>/<arm>-<environment>_seed<k>/`. The configs
+- **Where a run is.** `eval_outputs/online/<run folder>/<arm>-<environment>_seed<k>/`. The folders
+  and sweep tags keep an arm's old name: [AGENTS.md](AGENTS.md)'s old-to-new table. The configs
   are kept as launched, in `conf/online/experiment/<configs>/`. To launch one again, check out its
   sweep tag: some settings changed name since.
 - Environments: S = `square`, SC = `square_circle`, T = `square_teleport`.
@@ -32,8 +33,8 @@ Three seeds. Seed 0 of S and SC is #97's; every other run is #108's, under the s
 | Arm | S oracle | S contact | SC oracle | SC contact | T oracle | T contact |
 |---|---|---|---|---|---|---|
 | `contact` (heuristic) | 102.7 | 88.7 | 58.0 | 48.7 | 78.3 | 84.0 |
-| `novelty_urlb` (novelty) | 91.0 | 79.0 | 42.7 | 31.7 | 84.3 | 69.7 |
-| `disagree_ensemble_p2e_lr` (disagreement) | 95.3 | 73.3 | 44.3 | 34.3 | 63.7 | 62.0 |
+| `novelty` (novelty) | 91.0 | 79.0 | 42.7 | 31.7 | 84.3 | 69.7 |
+| `disagree` (disagreement) | 95.3 | 73.3 | 44.3 | 34.3 | 63.7 | 62.0 |
 | `prederror` (prediction error) | 63.0 | 43.7 | 30.7 | 25.0 | 51.3 | 45.0 |
 | `random` | 24.0 | 18.7 | 14.0 | 9.7 | 17.0 | 16.3 |
 
@@ -46,8 +47,8 @@ angle that depends on the block's. Three seeds; `random` was not run.
 | Arm | oracle | contact |
 |---|---|---|
 | `contact` | 70.7 | 81.7 |
-| `novelty_urlb` | 61.0 | 61.0 |
-| `disagree_ensemble_p2e_lr` | 55.7 | 55.7 |
+| `novelty` | 61.0 | 61.0 |
+| `disagree` | 55.7 | 55.7 |
 | `prederror` | 41.0 | 48.7 |
 
 **Other environments** (#55, seed 0, contact goals, an earlier version of the arms without the
@@ -56,8 +57,8 @@ angle that depends on the block's. Three seeds; `random` was not run.
 | Arm | `square` | `square_circle` | `square_growing` | `square_circle_kick` | `square_circle_triangle` |
 |---|---|---|---|---|---|
 | `contact` | 82 | 35 | 93 | 26 | 31 |
-| `novelty` | 69 | 22 | 96 | 22 | 20 |
-| `disagree_ensemble` | 53 | 30 | 70 | 11 | 17 |
+| `novelty_kth` | 69 | 22 | 96 | 22 | 20 |
+| `disagree_wm_lr` | 53 | 30 | 70 | 11 | 17 |
 | `prederror` | 32 | 15 | 68 | 19 | 20 |
 | `empowerment` | 35 | 10 | 53 | 3 | 13 |
 
@@ -67,13 +68,13 @@ Contact goals, S / SC. (n) is the number of seeds.
 
 | Objective | Variant | S / SC | PR |
 |---|---|---|---|
-| Novelty | APT mean over neighbours (`novelty_urlb`, the report's) | 79.0 / 31.7 (3) | #97, #108 |
-| | 10th nearest neighbour, no contact warm-up (`novelty`) | 78.0 / 21.0 (3) | #61 |
+| Novelty | APT mean over neighbours (`novelty`, the report's) | 79.0 / 31.7 (3) | #97, #108 |
+| | 10th nearest neighbour, no contact warm-up (`novelty_kth`) | 78.0 / 21.0 (3) | #61 |
 | | 3rd nearest neighbour, no contact warm-up (`novelty_k3`) | 68.0 / 24.0 (3) | #61 |
 | | times prediction error (`novelty_prederror`) | 76 / 34 (1) | #97 |
 | | times disagreement (`novelty_disagree`) | 75 / 26 (1) | #97 |
-| Disagreement | Plan2Explore's learning rate (`disagree_ensemble_p2e_lr`, the report's) | 73.3 / 34.3 (3) | #97, #108 |
-| | the world model's learning rate (`disagree_ensemble`) | 63 / 29 (1) | #97 |
+| Disagreement | Plan2Explore's learning rate (`disagree`, the report's) | 73.3 / 34.3 (3) | #97, #108 |
+| | the world model's learning rate (`disagree_wm_lr`) | 63 / 29 (1) | #97 |
 | | the same, before the prior-work forms | 64.0 / 22.0 (3) | #61 |
 | Prediction error | the report's (`prederror`) | 43.7 / 25.0 (3) | #97, #108 |
 | | 32 of the head's 256 samples always the newest (`prederror_recent_mix`) | 43.7 / 27.7 (3) | #108 |
@@ -117,8 +118,8 @@ The same checkpoints scored again under other planner settings.
 | Arm | 5 steps (default) | 10 steps | 20 steps |
 |---|---|---|---|
 | `contact` | 88 / 43 | 37 / 13 | 14 / 1 |
-| `novelty_urlb` | 83 / 35 | 17 / 5 | 9 / 1 |
-| `disagree_ensemble_p2e_lr` | 75 / 32 | 16 / 7 | 9 / 1 |
+| `novelty` | 83 / 35 | 17 / 5 | 9 / 1 |
+| `disagree` | 75 / 32 | 16 / 7 | 9 / 1 |
 | `prederror` | 44 / 24 | 11 / 7 | 7 / 3 |
 
 - **Objective weight** (#104, `alpha0`, `alpha-dims`): no arm gains more than the noise.
@@ -181,7 +182,7 @@ posted; #110's and #113's also here.
 |---|---|---|---|---|
 | `novelty_contact75`: novelty, 75 contact chunks (5) | 85.9 | 68.4 | 34.1 | 24.3 |
 | `novelty_contact50`: novelty, 25 contact chunks (3) | 83.7 | 68.5 | 27.8 | 20.4 |
-| `novelty` alone (3) | 74.9 | 62.1 | 23.1 | 14.1 |
+| `novelty_kth` alone (3) | 74.9 | 62.1 | 23.1 | 14.1 |
 | `contact` alone (5) | 80.8 | 56.2 | 37.2 | 23.3 |
 | `prederror_contact_dns50`: prediction error with dominated novelty search, 25 contact chunks (3) | 77.2 | 63.8 | 23.3 | 19.3 |
 

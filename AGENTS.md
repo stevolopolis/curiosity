@@ -211,9 +211,10 @@ and merged like any other change.
   standard.
 - Checkpoints go in `checkpoints/`, data in `data/`, outputs in `eval_outputs/`, readouts in
   `results/`; all are gitignored. `README.md` links the downloads.
-- Explorer arms renamed on 2026-12-10 (the Python classes kept their names). Runs before it
+- Explorer arms renamed in #116 (the Python classes kept their names). Runs from before it
   keep the old names in their run dirs, `eval_outputs/`, `results/` and wandb; an old
-  `novelty-*` run is `novelty_kth`, not today's `novelty`:
+  `novelty-*` run is `novelty_kth`, not today's `novelty`. `analysis/arm_names.py` reads a stored
+  run's arm as its name now:
 
   | old name | name now |
   |---|---|
@@ -222,6 +223,7 @@ and merged like any other change.
   | `disagree_ensemble` | `disagree_wm_lr` |
   | `novelty_urlb` | `novelty` |
   | `novelty` | `novelty_kth` |
+  | `disagree_ensemble_h*`, `novelty_h*` (`explorer_cem_horizon_grid`) | `disagree_wm_lr_h*`, `novelty_kth_h*` |
 
 ## Running
 
