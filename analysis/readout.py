@@ -1,5 +1,5 @@
 """Readouts of runs and evals from their logs: online/trajectory.py's npz files, read through its
-load and load_steps. Four groups, a subcommand each.
+load and load_steps. Five groups, a subcommand each.
 
 1. figure: the environment suite's figure, `<out>.png`: a column per environment, a curve per
    policy against the step, in six rows:
@@ -166,6 +166,27 @@ load and load_steps. Four groups, a subcommand each.
    `pending:<env>=<note>` adds a note to the env's captions, e.g. the seeds still to come. An
    eval whose end states the check above does not pass exactly as the eval did is refused, as
    is one of a world with no angle the check counts (a lone circle).
+5. scoremap: how well an explorer's world model predicts what it tracks, `<out .png>`: every
+   arm given in one environment ("Score-map accuracy"), two panels, each 5 times as wide as
+   tall, one above the other against the loop step, from each probe row's cem_score_map (pred:
+   the score the model predicts for the held-action plan ending in each cell) and
+   cem_score_map_true (true: the same plans run in env copies, scored on the real frames),
+   paired by row as online/trajectory.py indexes them, before #105 or after:
+   1. top, log y ("Score-map gap"): the mean, over the cells where both maps are finite, of
+      |pred - true| / T, T the run's exploration CEM horizon (cem.yaml), the model steps each
+      map sums its score over: a score per model step, in each family's own units;
+   2. below, linear y ("Best-cell distance"), px: between the centres of pred's and true's best
+      cells (each map's np.nanargmax, as the score-map videos' white square), a cell 512 / 40 =
+      12.8 px.
+   Per run, the mean over each probe window's rows (the probe.rows of every probe.every loop
+   steps), at the window's last loop step; per arm, its seeds' mean in a band of ±1 std (ddof=1;
+   none for one seed), on the log axis clipped below at the axis' floor (the decade under the
+   lowest mean). An arm keeps one style in every scoremap figure (ARM_STYLES): its family's hue,
+   the suite figure's colour of the family's policy (FAMILY_HUES), the family's standard arm in
+   it and each variant in a lighter or darker shade, with a line and marker of its own. The
+   legend below gives a column per family. <out>.json, beside the png, holds the values drawn:
+   per arm, x, n, the seeds and runs, and per metric the mean, the std and each seed's window
+   means.
 
 usage (repo root, ts env):
   python analysis/readout.py figure <out> [<policy>:<env>=<run dir> ...]
@@ -177,6 +198,7 @@ usage (repo root, ts env):
   python analysis/readout.py pathstats <out .png> <policy>=<run dir> ...
   python analysis/readout.py results <out dir> <policy>:<env>=<success npz> ...
       [pending:<env>=<note> ...]
+  python analysis/readout.py scoremap <out .png> <arm>:<env>=<run dir> ...
 """
 
 import argparse
@@ -207,7 +229,7 @@ import env  # noqa: E402,F401  registers the gym ids
 from env.pusht import pusht_env  # noqa: E402
 from online.environment import (AGENT_RADIUS, ENV_DIR, WALLS, block_polygons, stage,  # noqa
                                 stage_world)
-from online.trajectory import heldout_means, load, load_steps  # noqa: E402
+from online.trajectory import SCORE_MAP_CELLS, heldout_means, load, load_steps  # noqa: E402
 
 ORDER = ["contact", "prederror", "disagree_ensemble", "novelty", "goal",
          "empowerment"]  # a policy's colour: CATEGORICAL at its index, in every figure
@@ -238,6 +260,26 @@ HUE = 10 / 360  # the most a family's shades stray from its base's hue (long-pla
 PATH_WINDOW = 1000  # loop steps per point of pathstats' curves
 JUMP = 200  # px: an object moving farther in one env step was teleported (marker to `to`: 448)
 CELLS = 40  # pathstats' coverage grid: cells per side of the arena (WALLS)
+FAMILY_HUES = {"prederror": "prederror", "disagree": "disagree_ensemble",
+               "novelty": "novelty"}  # scoremap's families: the ORDER policy giving each its hue
+ARM_STYLES = {  # scoremap's arms: family, shade (< 0 darker, > 0 lighter), line, marker
+    "prederror": ("prederror", 0, "-", "o"),
+    "prederror_no_action": ("prederror", -0.3, "-", "s"),
+    "prederror_recent_mix": ("prederror", 0.25, "--", "^"),
+    "prederror_no_action_recent_mix": ("prederror", -0.6, "--", "v"),
+    "prederror_plan20_do5": ("prederror", 0.45, ":", "D"),
+    "prederror_plan20_do20": ("prederror", -0.45, ":", "X"),
+    "disagree_ensemble_p2e_lr": ("disagree", 0, "-", "o"),
+    "disagree_ensemble": ("disagree", 0, "--", "s"),
+    "disagree_ensemble_p2e_lr_plan20_do5": ("disagree", 0.45, ":", "D"),
+    "disagree_ensemble_p2e_lr_plan20_do20": ("disagree", -0.45, ":", "X"),
+    "novelty_urlb": ("novelty", 0, "-", "P"),
+    "novelty_prederror": ("novelty", 0.35, "-.", "d"),
+    "novelty_disagree": ("novelty", -0.45, "-.", "*")}
+MAP_METRICS = {  # scoremap's panels: title, y label
+    "gap": ("Score-map gap",
+            "score-map gap\nper model step, log\n(mean over cells of\n|pred − true| / T)"),
+    "distance": ("Best-cell distance", "best-cell\ndistance, px\n(pred's best cell\nto true's)")}
 
 FPS, CRF = 25, 28  # frames a second; the MP4's default quality (--crf)
 SIZE = 320  # px, a panel's side and a chart's width
@@ -1711,10 +1753,146 @@ def _fold(error, period):
     return np.minimum(m, period - m)
 
 
+def _score_map_windows(run_dir):
+    """A run's score-map accuracy per probe window: the windows' last loop steps (windows,), and
+    per metric (MAP_METRICS) the mean of its probe rows' values (_map_errors), (windows,)."""
+    run_dir = Path(run_dir)
+    cfg = OmegaConf.load(run_dir / ".hydra" / "config.yaml")
+    probe = cfg.probe
+    horizon = OmegaConf.load(run_dir / "cem.yaml").horizon  # the model steps a map's plans run
+    steps, pred, true = _paired_maps(load(run_dir))
+    errors = _map_errors(pred, true, horizon)
+    window = (steps - 1) // probe.every
+    windows, rows = np.unique(window, return_counts=True)
+    assert windows.tolist() == list(range(cfg.steps // probe.every)), f"{run_dir}: a window lacks"
+    assert (rows == probe.rows).all(), f"{run_dir}: windows of {rows} probe rows, not {probe.rows}"
+    means = {k: np.array([v[window == w].mean() for w in windows]) for k, v in errors.items()}
+    return (windows + 1) * probe.every, means
+
+
+def _paired_maps(t):
+    """A trajectory table's probe rows with both score maps: their loop steps (rows,), and
+    cem_score_map and cem_score_map_true there, (rows, cells, cells) float64. The true maps hold
+    the last probe rows; the maps too after #105, before it the table's last rows."""
+    mapped = np.flatnonzero(t["mapped"])
+    pred, true = t["cem_score_map"], t["cem_score_map_true"]
+    rows = np.arange(len(t["step"])) if len(pred) > len(mapped) else mapped  # >: before #105
+    rows, at = rows[len(rows) - len(pred):], mapped[len(mapped) - len(true):]
+    j = np.searchsorted(rows, at)  # each true map's map
+    assert np.array_equal(rows[np.minimum(j, len(rows) - 1)], at), "a true map's row has no map"
+    pred, true = pred[j].astype(np.float64), true.astype(np.float64)
+    assert np.array_equal(np.isnan(pred), np.isnan(true)), "the paired maps' NaN cells differ"
+    assert not (np.isinf(pred).any() or np.isinf(true).any()), "a map overflows float16"
+    return t["step"][at], pred, true
+
+
+def _map_errors(pred, true, horizon):
+    """Per pair of maps (rows, cells, cells), each a score summed over horizon model steps: the
+    gap, the mean over the cells where both are finite of |pred - true| / horizon; the distance,
+    px, between the centres of their best cells (np.nanargmax)."""
+    ok = np.isfinite(pred) & np.isfinite(true)
+    gap = np.where(ok, np.abs(pred - true) / horizon, 0).sum((1, 2)) / ok.sum((1, 2))
+    best = [np.stack(np.unravel_index(np.nanargmax(m.reshape(len(m), -1), 1), m.shape[1:]), -1)
+            for m in (pred, true)]  # (rows, 2): each map's best cell (i, j)
+    distance = ARENA_PX / SCORE_MAP_CELLS * np.linalg.norm(best[0] - best[1], axis=-1)
+    return {"gap": gap, "distance": distance}
+
+
+def scoremap(out, args):
+    """The score-map accuracy figure of the arguments (<arm>:<env>=<run dir>, an arm's dirs its
+    seeds; one environment) to out (.png), its values to out's .json."""
+    runs, envs, lengths = {}, set(), set()
+    for arg in args:
+        key, _, path = arg.partition("=")
+        arm, _, name = key.partition(":")
+        cfg = OmegaConf.load(Path(path) / ".hydra" / "config.yaml")
+        assert cfg.environment.name == name, f"{path}: a run of {cfg.environment.name}"
+        assert int(cfg.seed) not in runs.get(arm, {}), f"{arm}: two runs of seed {cfg.seed}"
+        assert arm in ARM_STYLES, f"{arm}: add it to ARM_STYLES"
+        runs.setdefault(arm, {})[int(cfg.seed)] = path
+        envs.add(name)
+        lengths.add(int(cfg.steps))
+    assert len(envs) == len(lengths) == 1, f"one env, one run length: {envs}, {lengths}"
+    (env,), (steps,) = envs, lengths
+    values = {"env": env, "arms": {}}
+    for arm, seeds in runs.items():
+        windows = [_score_map_windows(seeds[s]) for s in sorted(seeds)]
+        x, n = windows[0][0], len(seeds)
+        assert all(np.array_equal(w[0], x) for w in windows), f"{arm}: seeds with other windows"
+        drawn = {"x": x.tolist(), "n": n, "seeds": sorted(seeds),
+                 "runs": [str(seeds[s]) for s in sorted(seeds)]}
+        for metric in MAP_METRICS:
+            y = np.array([w[1][metric] for w in windows])  # (seeds, windows)
+            drawn[metric] = {"mean": y.mean(0).tolist(),
+                             "std": y.std(0, ddof=1).tolist() if n > 1 else None,
+                             "per_seed": y.tolist()}
+        values["arms"][arm] = drawn
+    fig = _scoremap_figure(values["arms"], steps)
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    Path(out).with_suffix(".json").write_text(json.dumps(values, indent=1))
+    print(f"wrote {out} and its .json")
+
+
+def _scoremap_figure(arms, steps):
+    """The figure of the arms' values ({arm: scoremap's per-arm values}): the gap (log y) above
+    the best-cell distance, each panel 5 times as wide as tall, a curve per arm in its
+    ARM_STYLES, a legend column per family."""
+    fig, axes = plt.subplots(2, 1, figsize=(11, 5.4), sharex=True, layout="constrained")
+    fig.set_facecolor(SURFACE)
+    floor = 10.0 ** np.floor(np.log10(min(min(a["gap"]["mean"]) for a in arms.values())))
+    families = {}  # each family's curves, for the legend
+    for ax, metric in zip(axes, MAP_METRICS):
+        for arm, a in arms.items():
+            family, shade, line, marker = ARM_STYLES[arm]
+            colour = _shade(CATEGORICAL[ORDER.index(FAMILY_HUES[family])], shade)
+            x, mean = a["x"], np.array(a[metric]["mean"])
+            curve, = ax.plot(x, mean, color=colour, ls=line, lw=1.5, marker=marker, ms=5,
+                             label=f"{arm} (n={a['n']})")
+            if a[metric]["std"] is not None:  # shade ±1 std of the seeds, the log axis' floor up
+                lo, hi = mean - a[metric]["std"], mean + a[metric]["std"]
+                lo = np.maximum(lo, floor) if metric == "gap" else lo
+                ax.fill_between(x, lo, hi, color=colour, alpha=0.12, lw=0)
+            if metric == "gap":
+                families.setdefault(family, []).append(curve)
+        _style(ax, steps)
+        ax.set_box_aspect(1 / 5)
+        ax.set_xlim(-steps / 40, steps * 41 / 40)
+        ax.tick_params(labelsize=10)
+        title, label = MAP_METRICS[metric]
+        ax.set_title(title, color=INK_HEX, fontsize=11, loc="left")
+        ax.set_ylabel(label, color=INK_HEX, fontsize=9.5)
+    axes[0].set_yscale("log")
+    axes[0].set_ylim(bottom=floor)
+    axes[1].set_ylim(bottom=0)
+    axes[1].set_xlabel("loop step", color=MUTED_HEX, fontsize=10.5)
+    fig.suptitle("Score-map accuracy", color=INK_HEX, fontsize=12.5, x=0.01, ha="left")
+    rows = 1 + max(len(c) for c in families.values())
+    blank = plt.Line2D([], [], lw=0)
+    entries = []  # pad each family to a column, its name on top: the legend fills by column
+    for family, curves_ in families.items():
+        column = [(blank, family)] + [(c, c.get_label()) for c in curves_]
+        entries += column + [(blank, "")] * (rows - len(column))
+    legend = fig.legend(*zip(*entries), loc="upper center", bbox_to_anchor=(0.5, 0),
+                        ncol=len(families), frameon=False, fontsize=10, labelcolor=INK_HEX,
+                        handlelength=3.2)
+    for text in legend.get_texts():
+        text.set_fontweight("bold" if text.get_text() in families else "normal")
+    return fig
+
+
+def _shade(hex_, t):
+    """hex_'s colour mixed toward white by t > 0, toward black by t < 0."""
+    c = np.array(matplotlib.colors.to_rgb(hex_))
+    return tuple(c + t * (1 - c) if t > 0 else c * (1 + t))
+
+
 def main(argv):
     commands = {"figure": lambda a: figure(a[0], a[1:]), "video": _video_main,
                 "pathstats": lambda a: pathstats(a[0], a[1:]),
-                "results": lambda a: results(a[0], a[1:])}
+                "results": lambda a: results(a[0], a[1:]),
+                "scoremap": lambda a: scoremap(a[0], a[1:])}
     if not argv or argv[0] not in commands:
         sys.exit(f"usage: readout.py {{{'|'.join(commands)}}} ...; see its docstring")
     commands[argv[0]](argv[1:])
