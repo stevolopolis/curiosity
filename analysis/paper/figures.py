@@ -11,8 +11,8 @@ commands that made them.
   of each panel.
 - teleports, pathstats: readout.py pathstats' values, ±1 std (ddof=1) over the seeds.
 - scoremap: a probe row's predicted and true heatmaps per curiosity policy (_snapshot), seed 0;
-  the estimation error, readout.py scoremap's gap, and the CEM planning error (heatmaps.py's
-  plan_to_pred), ±1 std (ddof=1) over the seeds. The json also holds heatmaps.py's checks.
+  the estimation error, readout.py scoremap's gap, ±1 std (ddof=1) over the seeds. The json also
+  holds heatmaps.py's checks.
 
 They read, under --data: the runs, eval_outputs/online/<group>/<arm>-<env>_seed<k>, which the
 path-stats files name; results/path-stats/shortlist/<env>.json (readout.py pathstats); and
@@ -465,39 +465,24 @@ def scoremap(data, out):
         assert np.allclose(checks["optimum_distance"], d[arm]["distance"]["per_seed"]), arm
         values["checks"][arm] = {key: v.tolist() for key, v in checks.items()}
     floor = 10.0 ** np.floor(np.log10(min(min(d[a]["gap"]["mean"]) for a, *_ in arms)))
-    hb = (2 * side + vgap - 0.2) / 2  # in: a (b) panel; 0.2 between them for the lower's title
-    axes = []
-    for r, (metric, title, ylabel) in enumerate(
-            (("gap", "Estimation error", "curiosity metric\nestimation error"),
-             ("plan_to_pred", "CEM planning error", "distance to optimal\ndestination (px)"))):
-        y0 = h - top - hb if r == 0 else bottom
-        ax = fig.add_axes([b_left / WIDTH, y0 / h, b_w / WIDTH, hb / h],
-                          sharex=axes[0] if axes else None)
-        for arm, _, colour in arms:
-            x = d[arm]["x"]
-            if metric == "gap":
-                mean, std = np.array(d[arm]["gap"]["mean"]), np.array(d[arm]["gap"]["std"])
-            else:
-                per_seed = np.array(values["checks"][arm][metric])
-                mean, std = per_seed.mean(0), per_seed.std(0, ddof=1)
-            lo, hi = mean - std, mean + std
-            if metric == "gap":
-                lo = np.maximum(lo, floor)
-            ax.plot(x, mean, color=colour, lw=1.1, marker="o", ms=2, zorder=3)
-            ax.fill_between(x, lo, hi, color=colour, alpha=0.15, lw=0, zorder=2)
-            values["curves"].setdefault(metric, {})[arm] = {"x": x, "mean": mean.tolist(),
-                                                            "std": std.tolist()}
-        _grid(ax)
-        ax.set_title(title, loc="left")
-        ax.set_ylabel(ylabel)
-        axes.append(ax)
-    axes[0].set_yscale("log")
-    axes[0].set_ylim(bottom=floor)
-    axes[0].yaxis.set_major_locator(ticker.LogLocator(numticks=10))
-    axes[0].yaxis.set_minor_formatter(ticker.NullFormatter())
-    axes[0].tick_params(labelbottom=False)
-    axes[1].set_ylim(bottom=0)
-    axes[1].set_xlabel("training steps")
+    hb = 2 * side + vgap  # in: the (b) panel, as tall as (a)'s two rows
+    ax = fig.add_axes([b_left / WIDTH, bottom / h, b_w / WIDTH, hb / h])
+    for arm, _, colour in arms:
+        x = np.array(d[arm]["x"])
+        mean, std = np.array(d[arm]["gap"]["mean"]), np.array(d[arm]["gap"]["std"])
+        ax.plot(x, mean, color=colour, lw=1.1, marker="o", ms=2, zorder=3)
+        ax.fill_between(x, np.maximum(mean - std, floor), mean + std, color=colour, alpha=0.15,
+                        lw=0, zorder=2)
+        values["curves"].setdefault("gap", {})[arm] = {"x": x.tolist(), "mean": mean.tolist(),
+                                                       "std": std.tolist()}
+    _grid(ax)
+    ax.set_title("Estimation error", loc="left")
+    ax.set_ylabel("curiosity metric estimation error")
+    ax.set_yscale("log")
+    ax.set_ylim(bottom=floor)
+    ax.yaxis.set_major_locator(ticker.LogLocator(numticks=10))
+    ax.yaxis.set_minor_formatter(ticker.NullFormatter())
+    ax.set_xlabel("training steps")
     fig.legend(handles=_arm_handles(arms, lw=1.1), loc="upper center", ncol=1, frameon=False,
                fontsize=6.5, bbox_to_anchor=((b_left + b_w / 2) / WIDTH, (bottom - 0.34) / h),
                handlelength=1.4, handletextpad=0.4, labelspacing=0.2, borderaxespad=0)
