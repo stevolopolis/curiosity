@@ -1,7 +1,8 @@
 # Reproducing the report
 
 How to get each figure and table of the report *CurioJEPA: Enabling JEPA to Explore by Itself*
-from this repo, and the numbers of its Policy Variants appendix.
+from this repo, and the numbers of its Policy Variants appendix. [EXPERIMENTS.md](EXPERIMENTS.md)
+lists every other experiment.
 
 - **Redrawing from the stored logs is exact.** The figures read stored files alone, no model and
   no GPU: the runs' npz logs and configs, two kinds of json made from them ([Draw](#draw)), and
@@ -142,7 +143,7 @@ best cell (`analysis/paper/heatmaps.py` defines them).
 
 ### Figure 4: DNS search
 
-Hanqi's experiment, PRs #118 to #122, which land in a separate PR: the search on the code of the
+Hanqi's experiment, PRs #118 to #122, which land in #127: the search on the code of the
 two sweeps (#118, #119), its runs' configs (#120, #121; tags
 `sweep/2026-12-19-online-paper-dns` and `sweep/2026-12-19-online-paper-dns-prior`) and the paired
 comparison (#122). The DNS runs' data is not in this repo's `eval_outputs/`. The CEM runs beside
@@ -150,7 +151,7 @@ them are the 45 above.
 
 ### Table 1: DINO-WM
 
-Hanqi's experiment, PRs #123 and #124, which land in a separate PR (tags
+Hanqi's experiment, PRs #123 and #124, which land in #127 (tags
 `sweep/2026-12-20-paper-dino*`). The DINO-WM runs' data is not in this repo's `eval_outputs/`.
 The JEPA row is the runs above: seed 0 on square_circle at step 2,000, the oracle goals.
 

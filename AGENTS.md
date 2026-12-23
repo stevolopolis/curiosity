@@ -189,7 +189,8 @@ and merged like any other change.
   `conf/online/experiment/report.yaml` and scores its checkpoints; `check_success.py` checks a
   run's success files.
 - `REPRODUCE.md`: per figure and table of the report, its runs and the commands to train, score
-  and draw them.
+  and draw them. `EXPERIMENTS.md`: every experiment, by question, with its results, configs, run
+  folder and sweep tag.
 - `planning/`:
   - `adajepa.py`: `AdaJEPATrainer`, the test-time update. Each `finetune` call builds a fresh
     optimizer, unless `persistent_optimizer` keeps one across calls until `reset()`.

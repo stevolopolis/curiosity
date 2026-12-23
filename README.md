@@ -3,7 +3,8 @@
 Which exploration policy teaches a JEPA world model best (issue #12)? The pretrained model
 explores a never-reset world with a curiosity policy, adapts on what it collects, and is scored
 by MPC on held-out goals. The AdaJEPA README follows below.
-[REPRODUCE.md](REPRODUCE.md) has the commands behind each figure and table of the report.
+[REPRODUCE.md](REPRODUCE.md) has the commands behind each figure and table of the report, and
+[EXPERIMENTS.md](EXPERIMENTS.md) lists every experiment, by the question it answers.
 
 ## Get started with a contact policy baseline
 
