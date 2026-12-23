@@ -1,5 +1,5 @@
 # @package _global_
-# novelty_prederror: NGU's product, novelty_urlb's bonus times the factor of prederror's error.
+# novelty_prederror: NGU's product, novelty's bonus times the factor of prederror's error.
 defaults:
   - /experiment/explorers_prior_work_forms/base
   - override /policy: novelty_prederror

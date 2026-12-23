@@ -1,0 +1,6 @@
+# @package _global_
+# disagree_wm_lr: Plan2Explore's members' variance on the visual dims, at the update's lr.
+defaults:
+  - /experiment/explorers_prior_work_forms/base
+  - override /policy: disagree_wm_lr
+  - _self_

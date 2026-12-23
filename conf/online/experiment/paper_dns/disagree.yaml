@@ -1,6 +1,6 @@
 # @package _global_
 defaults:
-  - /experiment/explorers_prior_work_forms/disagree_ensemble_p2e_lr
+  - /experiment/explorers_long_plan_execution/disagree
   - _self_
 
 policy:

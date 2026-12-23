@@ -1,6 +1,6 @@
 # @package _global_
 defaults:
-  - /experiment/explorers_long_plan_execution/novelty_urlb
+  - /experiment/explorers_prior_work_forms/disagree
   - _self_
 
 policy:

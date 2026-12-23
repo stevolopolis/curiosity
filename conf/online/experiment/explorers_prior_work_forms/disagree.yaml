@@ -1,0 +1,6 @@
+# @package _global_
+# disagree: disagree_wm_lr with the members at Plan2Explore's lr, 6e-4.
+defaults:
+  - /experiment/explorers_prior_work_forms/base
+  - override /policy: disagree
+  - _self_

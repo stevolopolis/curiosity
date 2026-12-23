@@ -1,6 +1,6 @@
 # @package _global_
 defaults:
-  - /experiment/explorers_prior_work_forms/novelty_urlb
+  - /experiment/explorers_long_plan_execution/novelty
   - _self_
 
 policy:
