@@ -1,10 +1,15 @@
 # CurioJEPA: Enabling JEPA to Explore by Itself
 
-Which exploration policy teaches a JEPA world model best (issue #12)? The pretrained model
-explores a never-reset world with a curiosity policy, adapts on what it collects, and is scored
-by MPC on held-out goals.
-[REPRODUCE.md](REPRODUCE.md) has the commands behind each figure and table of the report, and
-[EXPERIMENTS.md](EXPERIMENTS.md) lists every experiment, by the question it answers.
+Most JEPA world models learn from trajectories that people or simple heuristics collected offline.
+Here a pretrained JEPA world model collects its own training data, with no task and no reward. It
+plans actions that maximize a curiosity objective (prediction error, ensemble disagreement or
+novelty), carries them out in a simulated block-pushing world, and keeps training on what it
+observes. We compare these curiosity policies with a scripted contact heuristic and with random
+actions, by how often the trained model reaches held-out goals when it plans.
+
+- [REPRODUCE.md](REPRODUCE.md): the commands behind each figure and table of the report.
+- [EXPERIMENTS.md](EXPERIMENTS.md): every experiment, by the question it answers.
+- [AGENTS.md](AGENTS.md): how the code is laid out, and how to contribute.
 
 ## Installation
 
